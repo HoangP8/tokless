@@ -14,7 +14,7 @@ func NodeAgeAlreadyChecked() bool { return nodeAgeChecked }
 // EnsureDeps detects missing deps up front and offers one combined install.
 // minNode prompts y/n upgrade when installed Node is too old for native packages.
 func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
-	nodeOK = !needNode || nodeToolsReady()
+	nodeOK = !needNode || nodeToolsReady() || usingBun()
 	gitOK = !needGit || Which("git") != ""
 	if nodeOK && gitOK {
 		if needNode && minNode > 0 && NodeMajor() > 0 && NodeMajor() < minNode {
@@ -72,6 +72,15 @@ func installGit() bool {
 	}
 	L.Info("Install git with your package manager (apt/dnf/brew), then re-run: tokless")
 	return false
+}
+
+// usingBun reports whether Bun stands in for a missing Node.js.
+func usingBun() bool {
+	bun := BunFallback()
+	if bun != "" {
+		L.Info("Node.js not found; using Bun (" + bun + ")")
+	}
+	return bun != ""
 }
 
 // nodeToolsReady reports usable npm+npx.

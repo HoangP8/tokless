@@ -122,6 +122,9 @@ func EnsureNodeAtLeast(min string, install bool) (string, error) {
 	if p := findNodeAtLeast(min); p != "" {
 		return p, nil
 	}
+	if p := BunFallback(); p != "" {
+		return p, nil
+	}
 	if !install {
 		return "", errors.New("node >= " + min + " required")
 	}
@@ -349,8 +352,10 @@ func ResolveContextMode() (CtxRuntime, error) {
 	}
 	rt.CLI = filepath.Join(dir, rel)
 	if rt.Node = findNodeAtLeast(rt.MinNode); rt.Node == "" {
-		rt.Node = ResolveNodeBinary()
-		rt.Degraded = true
+		if rt.Node = BunFallback(); rt.Node == "" {
+			rt.Node = ResolveNodeBinary()
+			rt.Degraded = true
+		}
 	}
 	return rt, nil
 }

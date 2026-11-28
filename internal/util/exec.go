@@ -342,6 +342,31 @@ func ResolveCodegraphBin() string {
 	return ""
 }
 
+// BunFallback returns bun when no Node.js is installed, else "". Bun runs the
+// npm packages tokless installs (codegraph, context-mode) in place of Node.
+var BunFallback = func() string {
+	if ResolveNodeBinary() != "" {
+		return ""
+	}
+	return ResolveBunBinary()
+}
+
+// IsNodeShebangScript reports a script that names node in its shebang. Such a
+// script cannot start on its own without a node binary on PATH.
+func IsNodeShebangScript(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 32)
+	n, _ := f.Read(buf)
+	prefix := string(buf[:n])
+	return strings.HasPrefix(prefix, "#!/usr/bin/env node") ||
+		strings.HasPrefix(prefix, "#!/usr/bin/env -S node") ||
+		strings.HasPrefix(prefix, "#!/usr/bin/node")
+}
+
 // ResolveBunBinary finds bun, surviving PATH drift.
 func ResolveBunBinary() string {
 	if p := Which("bun"); p != "" {

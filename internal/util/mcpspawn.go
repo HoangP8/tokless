@@ -140,7 +140,17 @@ func codegraphProbeCommand(p string) (string, []string) {
 			return "cmd", []string{"/c", p}
 		}
 	}
-	return p, nil
+	return BunScriptCommand(p, nil)
+}
+
+// BunScriptCommand runs a node-shebang script through Bun when Node.js is missing.
+func BunScriptCommand(cmd string, args []string) (string, []string) {
+	if IsNodeShebangScript(cmd) {
+		if bun := BunFallback(); bun != "" {
+			return bun, append([]string{cmd}, args...)
+		}
+	}
+	return cmd, args
 }
 
 func CodegraphBinaryHealthy(p string) bool {
@@ -170,6 +180,7 @@ func CodegraphSpawnHealthy(command string, prefixArgs []string) bool {
 	if command == "" {
 		return false
 	}
+	command, prefixArgs = BunScriptCommand(command, prefixArgs)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	version := Run(command, append(append([]string{}, prefixArgs...), "--version"), RunOptions{Capture: true, Ctx: ctx})

@@ -780,16 +780,22 @@ func doctorToolDependencies(tool *core.ToolManifest) []string {
 		if rt, err := util.ResolveContextMode(); err == nil {
 			if rt.Degraded {
 				deps = append(deps, fmt.Sprintf("context-mode running degraded: Node %s < %s", util.NodeFullVersion(rt.Node), rt.MinNode))
+			} else if rt.Node == util.BunFallback() {
+				deps = append(deps, "Bun OK (no Node.js)")
 			} else {
 				deps = append(deps, "Node.js OK (>= "+rt.MinNode+")")
 			}
+		} else if util.ResolveNodeBinary() == "" && util.BunFallback() != "" {
+			deps = append(deps, "Bun OK (no Node.js)")
 		} else if util.ResolveNodeBinary() == "" {
 			deps = append(deps, "Node.js missing")
 		} else {
 			deps = append(deps, "Node.js OK")
 		}
 	} else if toolNeedsNode(tool) {
-		if node := util.ResolveNodeBinary(); node == "" {
+		if node := util.ResolveNodeBinary(); node == "" && util.BunFallback() != "" {
+			deps = append(deps, "Bun OK (no Node.js)")
+		} else if node == "" {
 			deps = append(deps, "Node.js missing")
 		} else if tool.MinNodeMajor > 0 && util.NodeMajor() < tool.MinNodeMajor {
 			deps = append(deps, fmt.Sprintf("Node.js v%d required", tool.MinNodeMajor))
