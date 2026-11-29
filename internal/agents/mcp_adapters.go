@@ -284,14 +284,36 @@ func dshBlock(raw, toolID string) (start, end int, ok bool) {
 	return start, end, true
 }
 
-// dshUpstreamBlock reports whether the mcp-<toolID> block is not tokless-owned
-// and, without Node, cannot start. Only meaningful when Bun stands in for Node.
+// dshUpstreamBlock reports whether the mcp-codegraph block is exactly what
+// upstream's installer writes (bare `codegraph serve --mcp`, no other keys).
+// That block cannot start without Node, so it is replaced when Bun stands in
+// for Node. Any other block, including a user's own, is left alone.
 func dshUpstreamBlock(raw, toolID string) bool {
-	if !util.BunOnlyUnix() {
+	if toolID != "codegraph" || !util.BunOnlyUnix() {
 		return false
 	}
 	start, end, ok := dshBlock(raw, toolID)
-	return ok && !strings.Contains(raw[start:end], "tokless")
+	if !ok {
+		return false
+	}
+	var lines []string
+	for _, l := range strings.Split(raw[start:end], "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 8 {
+		return false
+	}
+	fixed := []string{"- insert:", "- id: mcp-codegraph", "name: '@deepseek-ai/dsh-mcp-client'", "config:", "serverName: codegraph", "transport: stdio"}
+	for i, want := range fixed {
+		if lines[i] != want {
+			return false
+		}
+	}
+	cmd := strings.Trim(strings.TrimPrefix(lines[6], "command:"), " \"'")
+	args := strings.NewReplacer(" ", "", "\"", "", "'", "").Replace(strings.TrimPrefix(lines[7], "args:"))
+	return strings.HasPrefix(lines[6], "command:") && filepath.Base(cmd) == "codegraph" && strings.HasPrefix(lines[7], "args:") && args == "[serve,--mcp]"
 }
 
 func dshMcpAdapter() agentMcpAdapter {

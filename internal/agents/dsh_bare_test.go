@@ -61,3 +61,39 @@ func TestDshReplacesUpstreamCodegraphBlockWithoutNode(t *testing.T) {
 		t.Fatal("replaced block not accepted")
 	}
 }
+
+func TestDshKeepsUserOwnedCodegraphBlockWithoutNode(t *testing.T) {
+	if util.IsWin {
+		t.Skip("Bun-only wiring is Unix-only")
+	}
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	path := filepath.Join(home, ".dsh", "cordis.patch.yml")
+	_ = util.EnsureDir(filepath.Dir(path))
+	user := `- insert:
+    - id: mcp-codegraph
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: codegraph
+        transport: stdio
+        command: bun
+        args: ["/home/u/.bun/bin/codegraph","serve","--mcp"]
+        env: {A: "1"}
+`
+	if err := util.WriteFile(path, user); err != nil {
+		t.Fatal(err)
+	}
+	orig := util.BunFallback
+	t.Cleanup(func() { util.BunFallback = orig })
+	util.BunFallback = func() string { return "/fake/bun" }
+	a := dshMcpAdapterValue
+	a.ConfigureMcp("codegraph", core.WithCommand([]string{"/usr/bin/tokless", "run-mcp"}))
+	a.RemoveMcp("codegraph")
+	if raw, _ := os.ReadFile(path); string(raw) != user {
+		t.Fatalf("user block changed: %s", raw)
+	}
+	if !a.HasMcp("codegraph") {
+		t.Fatal("user-owned block rejected")
+	}
+}
