@@ -96,7 +96,7 @@ func EnsureNodeOnPath(runtime string) {
 	if p := Which("node"); p != "" && sameFile(p, runtime) {
 		return
 	}
-	dir := filepath.Join(filepath.Dir(PortableRuntimeDir()), "node-shim")
+	dir := NodeShimDir()
 	link := filepath.Join(dir, "node")
 	if cur, err := os.Readlink(link); err != nil || cur != runtime {
 		_ = os.MkdirAll(dir, 0o755)
@@ -169,4 +169,9 @@ func BunBinDir() string {
 		}
 	}
 	return filepath.Join(BunHome(), "bin")
+}
+
+// NodeShimDir holds the private `node` symlink EnsureNodeOnPath creates.
+func NodeShimDir() string {
+	return filepath.Join(filepath.Dir(PortableRuntimeDir()), "node-shim")
 }

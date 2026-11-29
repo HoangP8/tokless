@@ -427,7 +427,7 @@ func codegraphWire(agent string) core.AgentFn {
 
 func codegraphWireCopilot(opts core.RunOpts) (bool, error) {
 	err := withCopilotTransaction(func() error {
-		if !isTest() && !util.BunOnlyUnix() && !codegraphRealInstall(opts, "copilot") {
+		if !isTest() && !util.BunOnlyUnix() && !codegraphUpstreamInstall(opts, "copilot") {
 			util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
 		}
 		if _, _, err := agents.ConfigureCopilotMcpSafe("codegraph"); err != nil {

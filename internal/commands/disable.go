@@ -144,6 +144,10 @@ func runPurgeWith(ops purgeOps) int {
 			failed = true
 		}
 	}
+	if err := ops.removeAll(util.NodeShimDir()); err != nil {
+		util.L.Sub("node shim: " + err.Error())
+		failed = true
+	}
 	if util.Which("pi") != "" {
 		for _, src := range agents.PiPackageList() {
 			if agents.PiSourceHas(src) {

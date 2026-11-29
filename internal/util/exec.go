@@ -393,7 +393,7 @@ func BunHome() string {
 
 // ResolveBunBinary finds bun, surviving PATH drift.
 func ResolveBunBinary() string {
-	if p := Which("bun"); p != "" {
+	if p := Which("bun"); p != "" && BinaryHealthy(p) {
 		return p
 	}
 	// The installer puts bun in $BUN_INSTALL or ~/.bun; packages may live under XDG_CACHE_HOME.
@@ -402,7 +402,7 @@ func ResolveBunBinary() string {
 		if IsWin {
 			p += ".exe"
 		}
-		if Exists(p) {
+		if Exists(p) && BinaryHealthy(p) {
 			PrependProcessPath(filepath.Dir(p))
 			return p
 		}

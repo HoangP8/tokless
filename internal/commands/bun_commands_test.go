@@ -45,7 +45,7 @@ func TestRunPurgeRemovesBunGlobalPackages(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bun := "#!/bin/sh\n[ \"$1 $2\" = \"remove -g\" ] && /bin/rm -rf \"" + root + "/install/global/node_modules/$3\"\n"
+	bun := "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.4.5; exit 0; }\n[ \"$1 $2\" = \"remove -g\" ] && /bin/rm -rf \"" + root + "/install/global/node_modules/$3\"\n"
 	if err := os.WriteFile(filepath.Join(root, "bin", "bun"), []byte(bun), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -68,4 +68,32 @@ func TestRunPurgeRemovesBunGlobalPackages(t *testing.T) {
 	if util.Exists(pkg) {
 		t.Fatal("bun-installed context-mode still present after purge")
 	}
+}
+
+func TestRunPurgeRemovesNodeShim(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("PATH", home)
+	var removed []string
+	_ = runPurgeWith(purgeOps{
+		proxyRunning:                 func() bool { return false },
+		proxyAutostartEnabled:        func() bool { return false },
+		startProxy:                   func() error { return nil },
+		enableAutostart:              func() error { return nil },
+		copilotRunning:               func() bool { return false },
+		startCopilotProxy:            func() error { return nil },
+		acquireLifecycle:             func() (func(), error) { return func() {}, nil },
+		stopProxyPreservingAutostart: func() error { return nil },
+		stopCopilotProxy:             func() error { return nil },
+		disableAutostart:             func() error { return nil },
+		removeAll:                    func(p string) error { removed = append(removed, p); return nil },
+		removeFile:                   os.Remove,
+	})
+	for _, p := range removed {
+		if p == util.NodeShimDir() {
+			return
+		}
+	}
+	t.Fatalf("node-shim dir %s not removed; removed %v", util.NodeShimDir(), removed)
 }
