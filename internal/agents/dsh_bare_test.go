@@ -66,34 +66,41 @@ func TestDshKeepsUserOwnedCodegraphBlockWithoutNode(t *testing.T) {
 	if util.IsWin {
 		t.Skip("Bun-only wiring is Unix-only")
 	}
-	home := t.TempDir()
-	util.SetHomeOverride(home)
-	t.Cleanup(func() { util.SetHomeOverride("") })
-	path := filepath.Join(home, ".dsh", "cordis.patch.yml")
-	_ = util.EnsureDir(filepath.Dir(path))
-	user := `- insert:
+	const head = `- insert:
     - id: mcp-codegraph
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         serverName: codegraph
         transport: stdio
-        command: bun
-        args: ["/home/u/.bun/bin/codegraph","serve","--mcp"]
-        env: {A: "1"}
 `
-	if err := util.WriteFile(path, user); err != nil {
-		t.Fatal(err)
-	}
-	orig := util.BunFallback
-	t.Cleanup(func() { util.BunFallback = orig })
-	util.BunFallback = func() string { return "/fake/bun" }
-	a := dshMcpAdapterValue
-	a.ConfigureMcp("codegraph", core.WithCommand([]string{"/usr/bin/tokless", "run-mcp"}))
-	a.RemoveMcp("codegraph")
-	if raw, _ := os.ReadFile(path); string(raw) != user {
-		t.Fatalf("user block changed: %s", raw)
-	}
-	if !a.HasMcp("codegraph") {
-		t.Fatal("user-owned block rejected")
+	for name, tail := range map[string]string{
+		"bun with env":     "        command: bun\n        args: [\"/home/u/.bun/bin/codegraph\",\"serve\",\"--mcp\"]\n        env: {A: \"1\"}\n",
+		"extra arg":        "        command: codegraph\n        args: [\"serve\",\"--mcp\",\"--path\",\"/x\"]\n",
+		"extra key":        "        command: codegraph\n        args: [\"serve\",\"--mcp\"]\n        env: {A: \"1\"}\n",
+		"other executable": "        command: mycodegraph\n        args: [\"serve\",\"--mcp\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			util.SetHomeOverride(home)
+			t.Cleanup(func() { util.SetHomeOverride("") })
+			path := filepath.Join(home, ".dsh", "cordis.patch.yml")
+			_ = util.EnsureDir(filepath.Dir(path))
+			user := head + tail
+			if err := util.WriteFile(path, user); err != nil {
+				t.Fatal(err)
+			}
+			orig := util.BunFallback
+			t.Cleanup(func() { util.BunFallback = orig })
+			util.BunFallback = func() string { return "/fake/bun" }
+			a := dshMcpAdapterValue
+			a.ConfigureMcp("codegraph", core.WithCommand([]string{"/usr/bin/tokless", "run-mcp"}))
+			a.RemoveMcp("codegraph")
+			if raw, _ := os.ReadFile(path); string(raw) != user {
+				t.Fatalf("user block changed: %s", raw)
+			}
+			if !a.HasMcp("codegraph") {
+				t.Fatal("user-owned block rejected")
+			}
+		})
 	}
 }

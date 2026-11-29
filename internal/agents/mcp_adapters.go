@@ -289,7 +289,7 @@ func dshBlock(raw, toolID string) (start, end int, ok bool) {
 // That block cannot start without Node, so it is replaced when Bun stands in
 // for Node. Any other block, including a user's own, is left alone.
 func dshUpstreamBlock(raw, toolID string) bool {
-	if toolID != "codegraph" || !util.BunOnlyUnix() {
+	if !util.BunOnlyUnix() {
 		return false
 	}
 	start, end, ok := dshBlock(raw, toolID)
