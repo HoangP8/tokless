@@ -717,11 +717,11 @@ func mcpChildEnv(env []string) []string {
 
 func resolveMcpCommand(path string, argv []string) (string, []string) {
 	if util.IsNodeShebangScript(path) {
-		if nodePath, err := exec.LookPath("node"); err == nil {
-			return nodePath, append([]string{path}, argv[1:]...)
-		}
 		if bun := util.BunFallback(); bun != "" {
 			return bun, append([]string{path}, argv[1:]...)
+		}
+		if nodePath, err := exec.LookPath("node"); err == nil {
+			return nodePath, append([]string{path}, argv[1:]...)
 		}
 	}
 	return path, normalizedCmdBatchArgs(path, argv[1:], runtime.GOOS == "windows")

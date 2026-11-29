@@ -133,8 +133,11 @@ func npmViewLatest(pkg string) *string {
 }
 
 func npmViewFields(spec string, fields ...string) map[string]string {
-	npmBin := ResolveNpmBinary()
+	npmBin := resolveNpmBinary()
 	if npmBin == "" {
+		if bun := BunFallback(); bun != "" {
+			return bunViewFields(bun, spec, fields...)
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -241,10 +244,9 @@ func NpmInstalledVersionExported(pkg string) *string { return npmInstalledVersio
 // bunInstalledVersion resolves a bun-linked bin (e.g. ~/.bun/bin/<pkg>) to its
 // package.json and reads the version. Also checks ~/.bun/install/global.
 func bunInstalledVersion(pkg string) *string {
-	h := Home()
 
 	// 1. Resolve symlink: ~/.bun/bin/<pkg> -> ../../node_modules/<pkg>/...
-	binLink := filepath.Join(h, ".bun", "bin", pkg)
+	binLink := filepath.Join(BunHome(), "bin", pkg)
 	if real, err := filepath.EvalSymlinks(binLink); err == nil && real != "" {
 		dir := filepath.Dir(real)
 		if v := readPkgVersion(filepath.Join(dir, "package.json")); v != nil {
@@ -252,7 +254,7 @@ func bunInstalledVersion(pkg string) *string {
 		}
 	}
 	// 2. Bun global install: ~/.bun/install/global/node_modules/<pkg>/package.json
-	if v := readPkgVersion(filepath.Join(h, ".bun", "install", "global", "node_modules", pkg, "package.json")); v != nil {
+	if v := readPkgVersion(filepath.Join(BunHome(), "install", "global", "node_modules", pkg, "package.json")); v != nil {
 		return v
 	}
 	return nil
@@ -404,7 +406,7 @@ func npmPkgDirFromPrefixes(pkg, npmPrefix, userPrefix string) string {
 			dirs = append(dirs, filepath.Join(prefix, "lib", "node_modules", pkg))
 		}
 	}
-	dirs = append(dirs, filepath.Join(Home(), ".bun", "install", "global", "node_modules", pkg))
+	dirs = append(dirs, filepath.Join(BunHome(), "install", "global", "node_modules", pkg))
 	if npmBin := resolveNpmBinary(); npmBin != "" && filepath.Base(filepath.Dir(npmBin)) == "bin" {
 		prefix := filepath.Dir(filepath.Dir(npmBin))
 		if IsWin {

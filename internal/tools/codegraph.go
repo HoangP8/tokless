@@ -383,7 +383,10 @@ func codegraphWire(agent string) core.AgentFn {
 			writeCodegraphBlock(agent)
 			return codegraphVerify(agent), nil
 		}
-		if ran := codegraphRealInstall(opts, agent); !ran {
+		if bunOnlyUnix() {
+			// Upstream writes a bare `codegraph` entry and hook; their node shebang cannot start without node.
+			util.L.Debug("no Node.js: writing the run-mcp entry instead of codegraph's own installer")
+		} else if ran := codegraphRealInstall(opts, agent); !ran {
 			util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
 		}
 		if agent == "grok" {
@@ -416,9 +419,13 @@ func codegraphWire(agent string) core.AgentFn {
 	}
 }
 
+// bunOnlyUnix reports Bun standing in for a missing Node.js on a shebang platform.
+func bunOnlyUnix() bool {
+	return !util.IsWin && util.BunFallback() != ""
+}
 func codegraphWireCopilot(opts core.RunOpts) (bool, error) {
 	err := withCopilotTransaction(func() error {
-		if !isTest() && !codegraphRealInstall(opts, "copilot") {
+		if !isTest() && !bunOnlyUnix() && !codegraphRealInstall(opts, "copilot") {
 			util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
 		}
 		if _, _, err := agents.ConfigureCopilotMcpSafe("codegraph"); err != nil {

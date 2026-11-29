@@ -288,6 +288,7 @@ func codegraphBinCandidates() []string {
 	h := Home()
 	return []string{
 		filepath.Join(h, ".local", "bin"),
+		filepath.Join(BunHome(), "bin"),
 		filepath.Join(h, ".bun", "bin"),
 	}
 }
@@ -305,7 +306,10 @@ func ResolveCodegraphBin() string {
 		}
 		p := filepath.Join(d, "codegraph")
 		if IsWin {
-			p += ".cmd"
+			// Bun writes .exe shims; npm writes .cmd.
+			if p += ".exe"; !Exists(p) {
+				p = strings.TrimSuffix(p, ".exe") + ".cmd"
+			}
 		}
 		if Exists(p) && CodegraphBinaryHealthy(p) {
 			PrependProcessPath(d)
@@ -367,15 +371,32 @@ func IsNodeShebangScript(path string) bool {
 		strings.HasPrefix(prefix, "#!/usr/bin/node")
 }
 
+// BunHome is bun's install root: $BUN_INSTALL, else $XDG_CACHE_HOME/.bun, else ~/.bun.
+func BunHome() string {
+	if d := os.Getenv("BUN_INSTALL"); d != "" {
+		return d
+	}
+	if d := os.Getenv("XDG_CACHE_HOME"); d != "" {
+		return filepath.Join(d, ".bun")
+	}
+	return filepath.Join(Home(), ".bun")
+}
+
 // ResolveBunBinary finds bun, surviving PATH drift.
 func ResolveBunBinary() string {
 	if p := Which("bun"); p != "" {
 		return p
 	}
-	p := filepath.Join(Home(), ".bun", "bin", "bun")
-	if Exists(p) {
-		PrependProcessPath(filepath.Dir(p))
-		return p
+	// The installer puts bun in $BUN_INSTALL or ~/.bun; packages may live under XDG_CACHE_HOME.
+	for _, root := range []string{BunHome(), filepath.Join(Home(), ".bun")} {
+		p := filepath.Join(root, "bin", "bun")
+		if IsWin {
+			p += ".exe"
+		}
+		if Exists(p) {
+			PrependProcessPath(filepath.Dir(p))
+			return p
+		}
 	}
 	return ""
 }

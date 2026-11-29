@@ -41,7 +41,7 @@ func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
 	}
 	L.Warn("Missing: " + strings.Join(missing, ", "))
 	if !Confirm("Install now?", true) {
-		L.Info("Skipping. Node: https://nodejs.org/en/download · git: https://git-scm.com/downloads")
+		L.Info("Skipping. Node: https://nodejs.org/en/download (or Bun: https://bun.sh) · git: https://git-scm.com/downloads")
 		return
 	}
 	if !nodeOK {
@@ -49,7 +49,7 @@ func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
 			L.Ok("Node.js installed.")
 			nodeOK = true
 		} else {
-			L.Err("Node install didn't complete. Manual: https://nodejs.org/en/download")
+			L.Err("Node install didn't complete. Manual: https://nodejs.org/en/download or Bun: https://bun.sh")
 		}
 	}
 	if !gitOK {

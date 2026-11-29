@@ -1112,3 +1112,24 @@ func TestResolveMcpCommandFallsBackToBun(t *testing.T) {
 		t.Fatalf("resolveMcpCommand = %q %v, want /fake/bun [%s serve --mcp]", exe, args, script)
 	}
 }
+
+func TestResolveMcpCommandPrefersBunOverBrokenNode(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "codegraph")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// an unhealthy node on PATH, like the oven/bun image's node -> bun symlink
+	if err := os.WriteFile(filepath.Join(dir, "node"), []byte("#!/bin/sh\nexit 126\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	orig := util.BunFallback
+	util.BunFallback = func() string { return "/fake/bun" }
+	defer func() { util.BunFallback = orig }()
+
+	exe, _ := resolveMcpCommand(script, []string{script, "serve", "--mcp"})
+	if exe != "/fake/bun" {
+		t.Fatalf("resolveMcpCommand = %q, want /fake/bun", exe)
+	}
+}

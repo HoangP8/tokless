@@ -55,6 +55,9 @@ func NodeFullVersion(bin string) string {
 	if bin == "" {
 		return ""
 	}
+	if isBunBinary(bin) {
+		return bunNodeVersion(bin)
+	}
 	r := Run(bin, []string{"--version"}, RunOptions{Capture: true})
 	if r.Code != 0 {
 		return ""
@@ -122,7 +125,7 @@ func EnsureNodeAtLeast(min string, install bool) (string, error) {
 	if p := findNodeAtLeast(min); p != "" {
 		return p, nil
 	}
-	if p := BunFallback(); p != "" {
+	if p := BunFallback(); p != "" && bunNodeAtLeast(p, min) {
 		return p, nil
 	}
 	if !install {
@@ -352,9 +355,9 @@ func ResolveContextMode() (CtxRuntime, error) {
 	}
 	rt.CLI = filepath.Join(dir, rel)
 	if rt.Node = findNodeAtLeast(rt.MinNode); rt.Node == "" {
-		if rt.Node = BunFallback(); rt.Node == "" {
-			rt.Node = ResolveNodeBinary()
-			rt.Degraded = true
+		rt.Node, rt.Degraded = ResolveNodeBinary(), true
+		if bun := BunFallback(); bun != "" {
+			rt.Node, rt.Degraded = bun, !bunNodeAtLeast(bun, rt.MinNode)
 		}
 	}
 	return rt, nil

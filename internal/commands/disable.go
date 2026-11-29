@@ -130,14 +130,18 @@ func runPurgeWith(ops purgeOps) int {
 		}
 	}
 	npm := util.ResolveNpmBinary()
-	if npm != "" {
-		for _, pkg := range []string{"context-mode", "@colbymchenry/codegraph"} {
-			if util.NpmInstalledVersionExported(pkg) != nil {
-				if r := util.Run(npm, []string{"uninstall", "-g", pkg}, util.RunOptions{Capture: true}); r.Code == 0 {
-					continue
-				}
+	for _, pkg := range []string{"context-mode", "@colbymchenry/codegraph"} {
+		if util.BunGlobalInstalled(pkg) {
+			if !util.BunGlobalRemove(pkg) {
 				failed = true
 			}
+			continue
+		}
+		if npm != "" && util.NpmInstalledVersionExported(pkg) != nil {
+			if r := util.Run(npm, []string{"uninstall", "-g", pkg}, util.RunOptions{Capture: true}); r.Code == 0 {
+				continue
+			}
+			failed = true
 		}
 	}
 	if util.Which("pi") != "" {

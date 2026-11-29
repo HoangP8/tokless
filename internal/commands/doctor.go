@@ -779,7 +779,11 @@ func doctorToolDependencies(tool *core.ToolManifest) []string {
 	if tool.ID == "context-mode" && toolNeedsNode(tool) {
 		if rt, err := util.ResolveContextMode(); err == nil {
 			if rt.Degraded {
-				deps = append(deps, fmt.Sprintf("context-mode running degraded: Node %s < %s", util.NodeFullVersion(rt.Node), rt.MinNode))
+				runtime := "Node"
+				if rt.Node == util.BunFallback() {
+					runtime = "Bun's Node"
+				}
+				deps = append(deps, fmt.Sprintf("context-mode running degraded: %s %s < %s", runtime, util.NodeFullVersion(rt.Node), rt.MinNode))
 			} else if rt.Node == util.BunFallback() {
 				deps = append(deps, "Bun OK (no Node.js)")
 			} else {
