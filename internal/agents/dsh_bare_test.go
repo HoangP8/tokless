@@ -1,0 +1,63 @@
+package agents
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/HoangP8/tokless/internal/core"
+	"github.com/HoangP8/tokless/internal/util"
+)
+
+const dshUpstreamCodegraph = `- insert:
+    - id: mcp-codegraph
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: codegraph
+        transport: stdio
+        command: codegraph
+        args: ["serve","--mcp"]
+- insert:
+    - id: other
+`
+
+func TestDshReplacesUpstreamCodegraphBlockWithoutNode(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	path := filepath.Join(home, ".dsh", "cordis.patch.yml")
+	_ = util.EnsureDir(filepath.Dir(path))
+	if err := util.WriteFile(path, dshUpstreamCodegraph); err != nil {
+		t.Fatal(err)
+	}
+	orig := util.BunFallback
+	t.Cleanup(func() { util.BunFallback = orig })
+	a := dshMcpAdapterValue
+	cmd := core.WithCommand([]string{"/usr/bin/tokless", "run-mcp", "--agent", "dsh"})
+
+	util.BunFallback = func() string { return "" }
+	if !a.HasMcp("codegraph") {
+		t.Fatal("upstream block rejected although Node works")
+	}
+	a.ConfigureMcp("codegraph", cmd)
+	if raw, _ := os.ReadFile(path); string(raw) != dshUpstreamCodegraph {
+		t.Fatalf("block rewritten although Node works: %s", raw)
+	}
+
+	util.BunFallback = func() string { return "/fake/bun" }
+	if util.IsWin {
+		return
+	}
+	if a.HasMcp("codegraph") {
+		t.Fatal("upstream block accepted with Bun only")
+	}
+	a.ConfigureMcp("codegraph", cmd)
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), "tokless") || strings.Contains(string(raw), "command: codegraph") || !strings.Contains(string(raw), "id: other") {
+		t.Fatalf("block not replaced cleanly: %s", raw)
+	}
+	if !a.HasMcp("codegraph") {
+		t.Fatal("replaced block not accepted")
+	}
+}

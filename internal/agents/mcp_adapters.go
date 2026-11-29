@@ -258,6 +258,42 @@ func loadMcpJson(path string) *util.OrderedMap {
 	return util.NewOrderedMap()
 }
 
+// dshBlock locates the `- insert:` block that holds mcp-<toolID> in raw.
+func dshBlock(raw, toolID string) (start, end int, ok bool) {
+	id := "    - id: mcp-" + toolID + "\n"
+	idx := strings.Index(raw, id)
+	if idx < 0 {
+		return 0, 0, false
+	}
+	start = strings.LastIndex(raw[:idx], "\n- insert:")
+	if start < 0 {
+		if !strings.HasPrefix(raw, "- insert:") {
+			return 0, 0, false
+		}
+		start = 0
+	} else {
+		start++
+	}
+	lineEnd := idx + len(id)
+	end = strings.Index(raw[lineEnd:], "\n- ")
+	if end < 0 {
+		end = len(raw)
+	} else {
+		end += lineEnd
+	}
+	return start, end, true
+}
+
+// dshUpstreamBlock reports whether the mcp-<toolID> block is not tokless-owned
+// and, without Node, cannot start. Only meaningful when Bun stands in for Node.
+func dshUpstreamBlock(raw, toolID string) bool {
+	if !util.BunOnlyUnix() {
+		return false
+	}
+	start, end, ok := dshBlock(raw, toolID)
+	return ok && !strings.Contains(raw[start:end], "tokless")
+}
+
 func dshMcpAdapter() agentMcpAdapter {
 	return agentMcpAdapter{id: "dsh",
 		configure: func(req core.McpRequest) core.McpReply {
@@ -265,6 +301,15 @@ func dshMcpAdapter() agentMcpAdapter {
 			cmd := req.Command
 			entry := fmt.Sprintf("\n- insert:\n    - id: mcp-%s\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: %s\n        transport: stdio\n        command: %s\n        args: %s\n", req.ToolID, req.ToolID, yamlQuote(cmd[0]), yamlStringList(cmd[1:]))
 			raw, _ := util.ReadFileSafe(path)
+			if dshUpstreamBlock(raw, req.ToolID) {
+				start, end, _ := dshBlock(raw, req.ToolID)
+				result := raw[:start] + strings.Trim(entry, "\n") + raw[end:]
+				if end == len(raw) {
+					result += "\n"
+				}
+				err := util.WriteFile(path, result)
+				return core.McpReply{Changed: err == nil, File: path, Err: err}
+			}
 			if strings.Contains(raw, "serverName: "+req.ToolID) {
 				return core.McpReply{File: path}
 			}
@@ -314,7 +359,7 @@ func dshMcpAdapter() agentMcpAdapter {
 		has: func(req core.McpRequest) bool {
 			path := filepath.Join(util.Home(), ".dsh", "cordis.patch.yml")
 			raw, _ := util.ReadFileSafe(path)
-			return strings.Contains(raw, "serverName: "+req.ToolID)
+			return strings.Contains(raw, "serverName: "+req.ToolID) && !dshUpstreamBlock(raw, req.ToolID)
 		},
 	}
 }

@@ -270,3 +270,18 @@ func TestBrokenNpmStillUsesBunForViewAndPreflight(t *testing.T) {
 		t.Fatal("usingBun false with a broken npm and a working bun")
 	}
 }
+
+func TestResolveBunBinarySkipsBrokenCandidate(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, filepath.Join(root, "bin"), "bun", "exit 126")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("BUN_INSTALL", root)
+	SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { SetHomeOverride("") })
+	if got := ResolveBunBinary(); got != "" {
+		t.Fatalf("broken candidate resolved as %q", got)
+	}
+}
