@@ -302,7 +302,7 @@ func dshUpstreamBlock(raw, toolID string) bool {
 			lines = append(lines, l)
 		}
 	}
-	if len(lines) != 8 {
+	if len(lines) < 8 || !strings.HasPrefix(lines[6], "command:") || !strings.HasPrefix(lines[7], "args:") {
 		return false
 	}
 	fixed := []string{"- insert:", "- id: mcp-codegraph", "name: '@deepseek-ai/dsh-mcp-client'", "config:", "serverName: codegraph", "transport: stdio"}
@@ -311,9 +311,14 @@ func dshUpstreamBlock(raw, toolID string) bool {
 			return false
 		}
 	}
+	// args is either inline (`["serve","--mcp"]`) or a YAML block list.
+	args := strings.TrimPrefix(lines[7], "args:")
+	for _, l := range lines[8:] {
+		args += "," + strings.TrimPrefix(l, "- ")
+	}
+	args = strings.NewReplacer(" ", "", "\"", "", "'", "", "[", "", "]", "").Replace(args)
 	cmd := strings.Trim(strings.TrimPrefix(lines[6], "command:"), " \"'")
-	args := strings.NewReplacer(" ", "", "\"", "", "'", "").Replace(strings.TrimPrefix(lines[7], "args:"))
-	return strings.HasPrefix(lines[6], "command:") && filepath.Base(cmd) == "codegraph" && strings.HasPrefix(lines[7], "args:") && args == "[serve,--mcp]"
+	return filepath.Base(cmd) == "codegraph" && strings.TrimPrefix(args, ",") == "serve,--mcp"
 }
 
 func dshMcpAdapter() agentMcpAdapter {

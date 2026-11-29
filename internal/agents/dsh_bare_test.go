@@ -10,6 +10,8 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
+// dshUpstreamCodegraph is verbatim codegraph 1.6.5 `install --target dsh` output,
+// followed by an unrelated block.
 const dshUpstreamCodegraph = `- insert:
     - id: mcp-codegraph
       name: '@deepseek-ai/dsh-mcp-client'
@@ -17,7 +19,9 @@ const dshUpstreamCodegraph = `- insert:
         serverName: codegraph
         transport: stdio
         command: codegraph
-        args: ["serve","--mcp"]
+        args:
+          - serve
+          - --mcp
 - insert:
     - id: other
 `
@@ -76,6 +80,7 @@ func TestDshKeepsUserOwnedCodegraphBlockWithoutNode(t *testing.T) {
 	for name, tail := range map[string]string{
 		"bun with env":     "        command: bun\n        args: [\"/home/u/.bun/bin/codegraph\",\"serve\",\"--mcp\"]\n        env: {A: \"1\"}\n",
 		"extra arg":        "        command: codegraph\n        args: [\"serve\",\"--mcp\",\"--path\",\"/x\"]\n",
+		"extra list item":  "        command: codegraph\n        args:\n          - serve\n          - --mcp\n          - --path\n          - /x\n",
 		"extra key":        "        command: codegraph\n        args: [\"serve\",\"--mcp\"]\n        env: {A: \"1\"}\n",
 		"other executable": "        command: mycodegraph\n        args: [\"serve\",\"--mcp\"]\n",
 	} {
