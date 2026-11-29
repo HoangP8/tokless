@@ -4,6 +4,7 @@ package util
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -86,8 +87,8 @@ func TestBunGlobalRemoveRunsBunRemove(t *testing.T) {
 
 func TestBunViewFieldsReadsBunPmView(t *testing.T) {
 	bun := writeScript(t, t.TempDir(), "bun", `[ -f package.json ] || exit 1
-case "$4" in version) echo '"2.2.4"';; engines.node) echo '">=24.15.0"';; esac
-[ "$1 $2 $3 $5" = "pm view ctx@latest --json" ] || exit 2`)
+[ "$1 $2 $3 $4" = "pm view ctx@latest --json" ] || exit 2
+echo '{"version":"2.2.4","engines":{"node":">=24.15.0"}}'`)
 	got := bunViewFields(bun, "ctx@latest", "version", "engines.node")
 	if got["version"] != "2.2.4" || got["engines.node"] != ">=24.15.0" {
 		t.Fatalf("bunViewFields = %v", got)
@@ -95,7 +96,7 @@ case "$4" in version) echo '"2.2.4"';; engines.node) echo '">=24.15.0"';; esac
 }
 
 func TestNpmViewFieldsUsesBunWithoutNpm(t *testing.T) {
-	bun := writeScript(t, t.TempDir(), "bun", `echo '"9.9.9"'`)
+	bun := writeScript(t, t.TempDir(), "bun", `echo '{"version":"9.9.9"}'`)
 	fakeBun(t, bun)
 	origNpm := resolveNpmBinary
 	t.Cleanup(func() { resolveNpmBinary = origNpm })
@@ -106,8 +107,79 @@ func TestNpmViewFieldsUsesBunWithoutNpm(t *testing.T) {
 	}
 }
 
+func TestBrokenNpmShimRoutesToBun(t *testing.T) {
+	dir := t.TempDir()
+	npm := writeScript(t, dir, "npm", "echo 'No version is set for command npm' >&2; exit 126")
+	bun := writeScript(t, dir, "bun", "exit 0")
+	writeScript(t, dir, "npx", "exit 0")
+	t.Setenv("PATH", dir)
+	origNpm := resolveNpmBinary
+	t.Cleanup(func() { resolveNpmBinary = origNpm })
+	resolveNpmBinary = func() string { return npm }
+	// node works, so BunFallback is empty; the broken npm alone must pick Bun.
+	origFB := BunFallback
+	t.Cleanup(func() { BunFallback = origFB })
+	BunFallback = func() string { return "" }
+	if npmWorks() {
+		t.Fatal("npmWorks true for a shim that exits 126")
+	}
+	if got := installerBun(); got != bun {
+		t.Fatalf("installerBun = %q, want %q", got, bun)
+	}
+	if nodeToolsReady() {
+		t.Fatal("nodeToolsReady true with a broken npm")
+	}
+}
+
+func TestBunBinDirHonorsEnvAndBunPmBin(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUN_INSTALL", root)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("BUN_INSTALL_BIN", "")
+	custom := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, filepath.Join(root, "bin"), "bun", `[ "$1 $2 $3" = "pm bin -g" ] && echo `+custom)
+	if got := BunBinDir(); got != custom {
+		t.Fatalf("BunBinDir via bun pm bin = %q, want %q", got, custom)
+	}
+	t.Setenv("BUN_INSTALL_BIN", "/env/bin")
+	if got := BunBinDir(); got != "/env/bin" {
+		t.Fatalf("BunBinDir via env = %q", got)
+	}
+}
+
+func TestEnsureNodeOnPathLinksRuntimeAsNode(t *testing.T) {
+	home := t.TempDir()
+	SetHomeOverride(home)
+	t.Cleanup(func() { SetHomeOverride("") })
+	t.Setenv("PATH", "/usr/bin")
+	bun := writeScript(t, t.TempDir(), "bun", "exit 0")
+	EnsureNodeOnPath(bun)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("node not on PATH after EnsureNodeOnPath: %v", err)
+	}
+	if target, _ := os.Readlink(node); target != bun {
+		t.Fatalf("node -> %q, want %q", target, bun)
+	}
+}
+
+func TestPickCtxNodeGatesBunOnItsNodeVersion(t *testing.T) {
+	bun := writeScript(t, t.TempDir(), "bun", `case "$1" in -e) echo 99.1.0;; *) echo 1.4.5;; esac`)
+	fakeBun(t, bun)
+	if n, deg := pickCtxNode("999.0.0"); !deg || n == "" {
+		t.Fatalf("pickCtxNode(999) = %q,%v; want degraded", n, deg)
+	}
+	if n, deg := pickCtxNode("99.0.0"); n != bun || deg {
+		// a real Node >= 26 would win; only Bun can satisfy this here
+		t.Fatalf("pickCtxNode(99) = %q,%v; want bun, not degraded", n, deg)
+	}
+}
+
 func TestBunNodeVersionGatesEnsureNodeAtLeast(t *testing.T) {
-	old := writeScript(t, t.TempDir(), "bun", `echo 24.3.0`)
+	old := writeScript(t, t.TempDir(), "bun", `case "$1" in -e) echo 24.3.0;; *) echo 1.3.12;; esac`)
 	fakeBun(t, old)
 	if bunNodeAtLeast(old, "24.15.0") {
 		t.Fatal("Bun reporting Node 24.3.0 must not satisfy >=24.15.0")
@@ -118,12 +190,40 @@ func TestBunNodeVersionGatesEnsureNodeAtLeast(t *testing.T) {
 	if _, err := EnsureNodeAtLeast("999.0.0", false); err == nil {
 		t.Fatal("old Bun accepted for min 999.0.0")
 	}
-	newer := writeScript(t, t.TempDir(), "bun", `echo 26.3.0`)
+	newer := writeScript(t, t.TempDir(), "bun", `echo 99.1.0`)
 	fakeBun(t, newer)
-	if got, err := EnsureNodeAtLeast("26.0.0", false); err != nil || got != newer {
+	if got, err := EnsureNodeAtLeast("99.0.0", false); err != nil || got != newer {
 		// a real Node >= 26 on the machine would win; only Bun counts here
 		if _, perr := os.Stat(got); perr != nil {
 			t.Fatalf("EnsureNodeAtLeast = %q, %v", got, err)
 		}
+	}
+}
+
+func TestNpmGlobalInstallFallsBackToBunWhenNpmBroken(t *testing.T) {
+	dir := t.TempDir()
+	npm := writeScript(t, dir, "npm", "exit 126")
+	bun := writeScript(t, dir, "bun", "exit 0")
+	t.Setenv("PATH", dir)
+	origNpm, origResolve, origRead, origRun, origFB := resolveNpmBinary, npmResolve, npmReadInstalled, runBun, BunFallback
+	t.Cleanup(func() {
+		resolveNpmBinary, npmResolve, npmReadInstalled, runBun, BunFallback = origNpm, origResolve, origRead, origRun, origFB
+	})
+	resolveNpmBinary = func() string { return npm }
+	BunFallback = func() string { return "" } // a working node exists; only npm is broken
+	npmResolve = func(pkg, spec string) (string, string, bool) { return "1.2.3", "", true }
+	npmReadInstalled = func(pkg string) *string { return strp("1.2.3") }
+	var called []string
+	runBun = func(b string, args []string) ExecResult {
+		if called == nil {
+			called = append([]string{b}, args...)
+		}
+		return ExecResult{Code: 0}
+	}
+	if v, ok, err := NpmGlobalInstall("demo", "latest"); err != nil || !ok || v != "1.2.3" {
+		t.Fatalf("NpmGlobalInstall = %q, %v, %v", v, ok, err)
+	}
+	if want := []string{bun, "add", "-g", "demo@1.2.3"}; !reflect.DeepEqual(called, want) {
+		t.Fatalf("bun call = %v, want %v", called, want)
 	}
 }

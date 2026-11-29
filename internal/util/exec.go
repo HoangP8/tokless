@@ -288,7 +288,7 @@ func codegraphBinCandidates() []string {
 	h := Home()
 	return []string{
 		filepath.Join(h, ".local", "bin"),
-		filepath.Join(BunHome(), "bin"),
+		BunBinDir(),
 		filepath.Join(h, ".bun", "bin"),
 	}
 }
@@ -369,6 +369,15 @@ func IsNodeShebangScript(path string) bool {
 	return strings.HasPrefix(prefix, "#!/usr/bin/env node") ||
 		strings.HasPrefix(prefix, "#!/usr/bin/env -S node") ||
 		strings.HasPrefix(prefix, "#!/usr/bin/node")
+}
+
+// BunOnlyUnix reports Bun standing in for a missing Node.js on a shebang platform.
+func BunOnlyUnix() bool {
+	return bunOnlyUnix(IsWin, BunFallback())
+}
+
+func bunOnlyUnix(isWin bool, bun string) bool {
+	return !isWin && bun != ""
 }
 
 // BunHome is bun's install root: $BUN_INSTALL, else $XDG_CACHE_HOME/.bun, else ~/.bun.

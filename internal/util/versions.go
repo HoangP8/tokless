@@ -133,11 +133,11 @@ func npmViewLatest(pkg string) *string {
 }
 
 func npmViewFields(spec string, fields ...string) map[string]string {
+	if bun := installerBun(); bun != "" {
+		return bunViewFields(bun, spec, fields...)
+	}
 	npmBin := resolveNpmBinary()
 	if npmBin == "" {
-		if bun := BunFallback(); bun != "" {
-			return bunViewFields(bun, spec, fields...)
-		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

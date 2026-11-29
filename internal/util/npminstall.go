@@ -157,14 +157,12 @@ func NpmGlobalInstall(pkg, spec string) (string, bool, error) {
 		}
 	}
 
-	if resolveNpmBinary() == "" {
-		if bun := BunFallback(); bun != "" {
-			token := pkg + "@" + spec
-			if resolvedVersion != "" {
-				token = pkg + "@" + resolvedVersion
-			}
-			return bunGlobalInstall(bun, pkg, token, target)
+	if bun := installerBun(); bun != "" {
+		token := pkg + "@" + spec
+		if resolvedVersion != "" {
+			token = pkg + "@" + resolvedVersion
 		}
+		return bunGlobalInstall(bun, pkg, token, target)
 	}
 
 	cacheDir := freshCacheDir()

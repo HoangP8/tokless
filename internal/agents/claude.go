@@ -30,6 +30,9 @@ func claudeMcpDesired(toolID string) *util.OrderedMap {
 // whatever target path or tokless binary location it records.
 func ClaudeMcpOwned(toolID string, existing any) bool {
 	em, ok := existing.(*util.OrderedMap)
+	if ok && toolID == "codegraph" && util.BunOnlyUnix() {
+		return bareCodegraphEntry(em)
+	}
 	if !ok || (toolID != "context-mode" && toolID != "projectmem") {
 		return false
 	}
@@ -879,4 +882,13 @@ func orEmptyObj(v any) any {
 		return map[string]any{}
 	}
 	return v
+}
+
+// bareCodegraphEntry matches the `codegraph serve --mcp` entry upstream's installer writes.
+func bareCodegraphEntry(em *util.OrderedMap) bool {
+	cmd, _ := em.Get("command")
+	args, _ := em.Get("args")
+	list, _ := args.([]any)
+	c, _ := cmd.(string)
+	return filepath.Base(c) == "codegraph" && argsEq(list, []string{"serve", "--mcp"})
 }

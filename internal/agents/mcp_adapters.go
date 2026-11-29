@@ -386,7 +386,7 @@ func claudeMcpHas(toolID string, command []string) bool {
 	}
 	// Accept unwrapped codegraph (pre-Phase-2 shape) in ~/.claude.json.
 	// Live config may use bare "codegraph", the resolved spawn path, or its base.
-	if toolID == "codegraph" {
+	if toolID == "codegraph" && !util.BunOnlyUnix() {
 		unwrapped := util.PickMcpSpawn("codegraph", "serve", "--mcp")
 		if (cmd == "codegraph" || cmd == unwrapped.Command || cmd == filepath.Base(unwrapped.Command)) && argsEq(args, unwrapped.Args) {
 			return true

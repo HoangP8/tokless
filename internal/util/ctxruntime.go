@@ -354,13 +354,20 @@ func ResolveContextMode() (CtxRuntime, error) {
 		return CtxRuntime{}, errors.New("context-mode package.json has no bin")
 	}
 	rt.CLI = filepath.Join(dir, rel)
-	if rt.Node = findNodeAtLeast(rt.MinNode); rt.Node == "" {
-		rt.Node, rt.Degraded = ResolveNodeBinary(), true
-		if bun := BunFallback(); bun != "" {
-			rt.Node, rt.Degraded = bun, !bunNodeAtLeast(bun, rt.MinNode)
-		}
-	}
+	rt.Node, rt.Degraded = pickCtxNode(rt.MinNode)
 	return rt, nil
+}
+
+// pickCtxNode picks the runtime for context-mode: a Node >= min, else Bun when
+// its reported Node version is enough, else the best Node there is (degraded).
+func pickCtxNode(min string) (node string, degraded bool) {
+	if node = findNodeAtLeast(min); node != "" {
+		return node, false
+	}
+	if bun := BunFallback(); bun != "" {
+		return bun, !bunNodeAtLeast(bun, min)
+	}
+	return ResolveNodeBinary(), true
 }
 
 func ctxBinTarget(raw json.RawMessage) string {

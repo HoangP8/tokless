@@ -774,21 +774,25 @@ func listToolVersionLine(tool *core.ToolManifest, info util.VersionInfo, widths 
 	return line + util.C.Dim("  [dependencies: "+deps+"]")
 }
 
+// ctxRuntimeDep is the doctor dependency label for context-mode's resolved runtime.
+func ctxRuntimeDep(rt util.CtxRuntime, bun, nodeVer string) string {
+	isBun := bun != "" && rt.Node == bun
+	switch {
+	case rt.Degraded && isBun:
+		return fmt.Sprintf("context-mode running degraded: Bun's Node %s < %s", nodeVer, rt.MinNode)
+	case rt.Degraded:
+		return fmt.Sprintf("context-mode running degraded: Node %s < %s", nodeVer, rt.MinNode)
+	case isBun:
+		return "Bun OK (no Node.js)"
+	}
+	return "Node.js OK (>= " + rt.MinNode + ")"
+}
+
 func doctorToolDependencies(tool *core.ToolManifest) []string {
 	var deps []string
 	if tool.ID == "context-mode" && toolNeedsNode(tool) {
 		if rt, err := util.ResolveContextMode(); err == nil {
-			if rt.Degraded {
-				runtime := "Node"
-				if rt.Node == util.BunFallback() {
-					runtime = "Bun's Node"
-				}
-				deps = append(deps, fmt.Sprintf("context-mode running degraded: %s %s < %s", runtime, util.NodeFullVersion(rt.Node), rt.MinNode))
-			} else if rt.Node == util.BunFallback() {
-				deps = append(deps, "Bun OK (no Node.js)")
-			} else {
-				deps = append(deps, "Node.js OK (>= "+rt.MinNode+")")
-			}
+			deps = append(deps, ctxRuntimeDep(rt, util.BunFallback(), util.NodeFullVersion(rt.Node)))
 		} else if util.ResolveNodeBinary() == "" && util.BunFallback() != "" {
 			deps = append(deps, "Bun OK (no Node.js)")
 		} else if util.ResolveNodeBinary() == "" {

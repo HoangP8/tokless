@@ -34,7 +34,7 @@ func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
 	}
 	var missing []string
 	if !nodeOK {
-		missing = append(missing, "Node.js/npm")
+		missing = append(missing, "Node.js/npm (or Bun)")
 	}
 	if !gitOK {
 		missing = append(missing, "git")
@@ -76,9 +76,13 @@ func installGit() bool {
 
 // usingBun reports whether Bun stands in for a missing Node.js.
 func usingBun() bool {
-	bun := BunFallback()
+	bun := installerBun()
 	if bun != "" {
-		L.Info("Node.js not found; using Bun (" + bun + ")")
+		why := "npm not working"
+		if BunFallback() != "" {
+			why = "Node.js not found"
+		}
+		L.Info(why + "; using Bun (" + bun + ")")
 	}
 	return bun != ""
 }
@@ -86,7 +90,7 @@ func usingBun() bool {
 // nodeToolsReady reports usable npm+npx.
 func nodeToolsReady() bool {
 	npm, npx := Which("npm"), Which("npx")
-	if npm == "" || npx == "" {
+	if npm == "" || npx == "" || !npmWorks() {
 		return false
 	}
 	if isWSL() && (isWindowsMount(npm) || isWindowsMount(npx)) {
