@@ -299,7 +299,7 @@ func RunInit(opts InitOptions) int {
 	for _, tool := range installTools {
 		toolBar.Begin(tool.Label)
 		if toolNeedsNode(tool) && !nodeOK {
-			toolBar.Fail("needs Node.js — https://nodejs.org/en/download")
+			toolBar.Fail("needs Node.js or Bun — https://nodejs.org/en/download · https://bun.sh")
 			continue
 		}
 		report := func(phase string, frac float64) { toolBar.Step(phase, frac) }
@@ -522,7 +522,7 @@ func RunInit(opts InitOptions) int {
 				}
 				wireBar.Step("installing "+tool.Label, float64(ti+1)/float64(len(tools)))
 				if toolNeedsNode(tool) && !nodeOK {
-					util.L.Err(tool.Label + " needs Node.js/npm — https://nodejs.org/en/download")
+					util.L.Err(tool.Label + " needs Node.js/npm or Bun — https://nodejs.org/en/download · https://bun.sh")
 					failed = append(failed, tool.Label)
 					continue
 				}

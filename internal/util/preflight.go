@@ -14,7 +14,7 @@ func NodeAgeAlreadyChecked() bool { return nodeAgeChecked }
 // EnsureDeps detects missing deps up front and offers one combined install.
 // minNode prompts y/n upgrade when installed Node is too old for native packages.
 func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
-	nodeOK = !needNode || nodeToolsReady()
+	nodeOK = !needNode || nodeToolsReady() || usingBun()
 	gitOK = !needGit || Which("git") != ""
 	if nodeOK && gitOK {
 		if needNode && minNode > 0 && NodeMajor() > 0 && NodeMajor() < minNode {
@@ -34,14 +34,14 @@ func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
 	}
 	var missing []string
 	if !nodeOK {
-		missing = append(missing, "Node.js/npm")
+		missing = append(missing, "Node.js/npm (or Bun)")
 	}
 	if !gitOK {
 		missing = append(missing, "git")
 	}
 	L.Warn("Missing: " + strings.Join(missing, ", "))
 	if !Confirm("Install now?", true) {
-		L.Info("Skipping. Node: https://nodejs.org/en/download · git: https://git-scm.com/downloads")
+		L.Info("Skipping. Node: https://nodejs.org/en/download (or Bun: https://bun.sh) · git: https://git-scm.com/downloads")
 		return
 	}
 	if !nodeOK {
@@ -49,7 +49,7 @@ func EnsureDeps(needNode, needGit bool, minNode int) (nodeOK, gitOK bool) {
 			L.Ok("Node.js installed.")
 			nodeOK = true
 		} else {
-			L.Err("Node install didn't complete. Manual: https://nodejs.org/en/download")
+			L.Err("Node install didn't complete. Manual: https://nodejs.org/en/download or Bun: https://bun.sh")
 		}
 	}
 	if !gitOK {
@@ -74,10 +74,27 @@ func installGit() bool {
 	return false
 }
 
+// usingBun reports whether Bun stands in for a missing Node.js.
+func usingBun() bool {
+	// Finding npm off PATH prepends its dir; undo that when Bun is not used.
+	before := os.Getenv("PATH")
+	bun := installerBun()
+	if bun == "" {
+		os.Setenv("PATH", before)
+	} else {
+		why := "npm not working"
+		if BunFallback() != "" {
+			why = "Node.js not found"
+		}
+		L.Info(why + "; using Bun (" + bun + ")")
+	}
+	return bun != ""
+}
+
 // nodeToolsReady reports usable npm+npx.
 func nodeToolsReady() bool {
 	npm, npx := Which("npm"), Which("npx")
-	if npm == "" || npx == "" {
+	if npm == "" || npx == "" || !npmWorks() {
 		return false
 	}
 	if isWSL() && (isWindowsMount(npm) || isWindowsMount(npx)) {

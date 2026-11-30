@@ -175,3 +175,65 @@ func removeAutoIndexGroups(hooks *util.OrderedMap) bool {
 	}
 	return true
 }
+
+// removeClaudeCodegraphPromptHook drops upstream's `codegraph prompt-hook` hooks; they need node.
+func removeClaudeCodegraphPromptHook() {
+	cp := util.ClaudeCodePaths()
+	if !util.Exists(cp.Settings) {
+		return
+	}
+	cfg := loadOrdered(cp.Settings)
+	hv, ok := cfg.Get("hooks")
+	if !ok {
+		return
+	}
+	hooks, ok := hv.(*util.OrderedMap)
+	if !ok {
+		return
+	}
+	changed := false
+	for _, ev := range append([]string(nil), hooks.Keys()...) {
+		v, _ := hooks.Get(ev)
+		arr, _ := v.([]any)
+		var kept []any
+		for _, g := range arr {
+			if gm, ok := g.(*util.OrderedMap); ok && groupHasCommand(gm, "codegraph prompt-hook") {
+				changed = true
+				continue
+			}
+			kept = append(kept, g)
+		}
+		switch {
+		case len(kept) == len(arr):
+		case len(kept) == 0:
+			hooks.Delete(ev)
+		default:
+			hooks.Set(ev, kept)
+		}
+	}
+	if !changed {
+		return
+	}
+	if hooks.Len() == 0 {
+		cfg.Delete("hooks")
+	}
+	_ = util.WriteFile(cp.Settings, util.StringifyJSON(cfg))
+}
+
+func groupHasCommand(g *util.OrderedMap, sub string) bool {
+	hv, _ := g.Get("hooks")
+	inner, _ := hv.([]any)
+	for _, h := range inner {
+		if hm, ok := h.(*util.OrderedMap); ok {
+			if c, _ := hm.Get("command"); strings.Contains(asString(c), sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func asString(v any) string {
+	s, _ := v.(string)
+	return s
+}

@@ -529,6 +529,8 @@ func TestResolveContextModeArgv(t *testing.T) {
 }
 
 func TestRunMcpContextModeKeepsNodeDirOffPath(t *testing.T) {
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
 	nodeDir, out := t.TempDir(), filepath.Join(t.TempDir(), "path")
 	node := filepath.Join(nodeDir, "node")
 	if err := os.WriteFile(node, []byte("#!/bin/sh\necho \"$PATH\" > \"$PATH_OUT\"\n"), 0o755); err != nil {
@@ -548,9 +550,16 @@ func TestRunMcpContextModeKeepsNodeDirOffPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shimmed := false
 	for _, d := range filepath.SplitList(strings.TrimSpace(string(got))) {
 		if d == nodeDir {
 			t.Fatalf("private node dir prepended to PATH: %s", got)
 		}
+		if target, err := os.Readlink(filepath.Join(d, "node")); err == nil && target == node {
+			shimmed = true
+		}
+	}
+	if !shimmed {
+		t.Fatalf("no PATH entry holds a node symlink to %s: %s", node, got)
 	}
 }

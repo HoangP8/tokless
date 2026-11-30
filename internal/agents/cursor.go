@@ -316,14 +316,14 @@ func cursorLegacyEntryMatches(v any, want *util.OrderedMap) bool {
 	// Only migrate Cursor's documented direct CodeGraph entry. Do not treat
 	// arbitrary commands with a similar tail as Tokless-managed entries. Extra
 	// fields are user-owned and make this matcher refuse migration.
-	if a.Len() != 3 {
+	t, tok := a.Get("type")
+	if tok && (a.Len() != 3 || t != "stdio") || !tok && a.Len() != 2 {
 		return false
 	}
-	t, tok := a.Get("type")
 	command, cok := a.Get("command")
 	args, aok := a.Get("args")
 	commandName, commandOK := command.(string)
-	if !tok || t != "stdio" || !cok || !commandOK || !cursorLegacyCodegraphCommand(commandName) || !aok {
+	if !cok || !commandOK || !cursorLegacyCodegraphCommand(commandName) || !aok {
 		return false
 	}
 	legacyArgs, ok := args.([]any)

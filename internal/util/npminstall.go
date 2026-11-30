@@ -157,6 +157,14 @@ func NpmGlobalInstall(pkg, spec string) (string, bool, error) {
 		}
 	}
 
+	if bun := installerBun(); bun != "" {
+		token := pkg + "@" + spec
+		if resolvedVersion != "" {
+			token = pkg + "@" + resolvedVersion
+		}
+		return bunGlobalInstall(bun, pkg, token, target)
+	}
+
 	cacheDir := freshCacheDir()
 	if cacheDir != "" {
 		defer cleanupDir(cacheDir)
@@ -187,6 +195,29 @@ func NpmGlobalInstall(pkg, spec string) (string, bool, error) {
 	if v, ok := npmUserPrefixInstall(pkg, token, cacheDir); ok {
 		return v, true, nil
 	}
+	return "", false, nil
+}
+
+// runBun is the seam bunGlobalInstall runs bun through.
+var runBun = func(bun string, args []string) ExecResult {
+	ctx, cancel := context.WithTimeout(context.Background(), npmInstallTimeout)
+	defer cancel()
+	return Run(bun, args, RunOptions{Capture: true, Ctx: ctx})
+}
+
+// bunGlobalInstall installs pkg with `bun add -g` when Node.js (and npm) is missing.
+func bunGlobalInstall(bun, pkg, token, target string) (string, bool, error) {
+	if r := runBun(bun, []string{"add", "-g", token}); r.Code != 0 {
+		L.Debug("bun add -g failed: " + firstNpmLine(r.Stderr, r.Stdout))
+		return "", false, nil
+	}
+	if dir := strings.TrimSpace(runBun(bun, []string{"pm", "bin", "-g"}).Stdout); dir != "" {
+		PrependProcessPath(dir)
+	}
+	if v, ok := installSucceeded(target, npmReadInstalled(pkg)); ok {
+		return v, true, nil
+	}
+	L.Debug("bun add -g exit 0 but package not installed")
 	return "", false, nil
 }
 

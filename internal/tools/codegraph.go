@@ -46,6 +46,9 @@ var (
 )
 
 // codegraphRealInstall runs `codegraph install --target <agent>` per call.
+// codegraphUpstreamInstall is a seam over codegraphRealInstall for tests.
+var codegraphUpstreamInstall = codegraphRealInstall
+
 func codegraphRealInstall(opts core.RunOpts, agent string) bool {
 	if opts.DryRun {
 		util.L.Sub("[dry-run] would run: codegraph install --yes")
@@ -56,7 +59,8 @@ func codegraphRealInstall(opts core.RunOpts, agent string) bool {
 		return false
 	}
 	helpCtx, helpCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	help := util.Run(bin, []string{"install", "--help"}, util.RunOptions{Capture: true, Ctx: helpCtx})
+	helpCmd, helpArgs := codegraphRunCommand(bin, "install", "--help")
+	help := util.Run(helpCmd, helpArgs, util.RunOptions{Capture: true, Ctx: helpCtx})
 	helpCancel()
 	hasYes := strings.Contains(help.Stdout, "--yes") || strings.Contains(help.Stderr, "--yes")
 	hasTarget := strings.Contains(help.Stdout, "--target") || strings.Contains(help.Stderr, "--target")
@@ -76,7 +80,8 @@ func codegraphRealInstall(opts core.RunOpts, agent string) bool {
 	}
 	instCtx, instCancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer instCancel()
-	return util.Run(bin, args, util.RunOptions{Capture: true, Ctx: instCtx}).Code == 0
+	instCmd, instArgs := codegraphRunCommand(bin, args...)
+	return util.Run(instCmd, instArgs, util.RunOptions{Capture: true, Ctx: instCtx}).Code == 0
 }
 
 // codegraphConfigureMcp writes the MCP entry tokless-side.
@@ -269,7 +274,7 @@ func codegraphRunCommand(bin string, args ...string) (string, []string) {
 			return "cmd", append([]string{"/c", bin}, args...)
 		}
 	}
-	return bin, args
+	return util.BunScriptCommand(bin, args)
 }
 
 func codegraphFailure(stderr string) string {
@@ -381,7 +386,13 @@ func codegraphWire(agent string) core.AgentFn {
 			writeCodegraphBlock(agent)
 			return codegraphVerify(agent), nil
 		}
-		if ran := codegraphRealInstall(opts, agent); !ran {
+		if util.BunOnlyUnix() {
+			// Upstream writes a bare `codegraph` entry and hook; their node shebang cannot start without node.
+			util.L.Debug("no Node.js: writing the run-mcp entry instead of codegraph's own installer")
+			if agent == "claude" {
+				removeClaudeCodegraphPromptHook()
+			}
+		} else if ran := codegraphUpstreamInstall(opts, agent); !ran {
 			util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
 		}
 		if agent == "grok" {
@@ -416,7 +427,7 @@ func codegraphWire(agent string) core.AgentFn {
 
 func codegraphWireCopilot(opts core.RunOpts) (bool, error) {
 	err := withCopilotTransaction(func() error {
-		if !isTest() && !codegraphRealInstall(opts, "copilot") {
+		if !isTest() && !util.BunOnlyUnix() && !codegraphUpstreamInstall(opts, "copilot") {
 			util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
 		}
 		if _, _, err := agents.ConfigureCopilotMcpSafe("codegraph"); err != nil {

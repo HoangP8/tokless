@@ -215,6 +215,7 @@ func resolveContextModeArgv(argv []string, agent, ctxAgent, workspace string) []
 	if rt.Degraded {
 		util.L.Err("context-mode: needs Node >= " + rt.MinNode + "; only ctx_doctor available")
 	}
+	util.EnsureNodeOnPath(rt.Node)
 	out := []string{rt.Node, rt.CLI}
 	if rt.Major2 {
 		out = append(out, contextModeServerArgs(agent, ctxAgent, workspace)...)

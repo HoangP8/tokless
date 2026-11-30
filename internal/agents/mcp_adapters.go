@@ -258,6 +258,69 @@ func loadMcpJson(path string) *util.OrderedMap {
 	return util.NewOrderedMap()
 }
 
+// dshBlock locates the `- insert:` block that holds mcp-<toolID> in raw.
+func dshBlock(raw, toolID string) (start, end int, ok bool) {
+	id := "    - id: mcp-" + toolID + "\n"
+	idx := strings.Index(raw, id)
+	if idx < 0 {
+		return 0, 0, false
+	}
+	start = strings.LastIndex(raw[:idx], "\n- insert:")
+	if start < 0 {
+		if !strings.HasPrefix(raw, "- insert:") {
+			return 0, 0, false
+		}
+		start = 0
+	} else {
+		start++
+	}
+	lineEnd := idx + len(id)
+	end = strings.Index(raw[lineEnd:], "\n- ")
+	if end < 0 {
+		end = len(raw)
+	} else {
+		end += lineEnd
+	}
+	return start, end, true
+}
+
+// dshUpstreamBlock reports whether the mcp-codegraph block is exactly what
+// upstream's installer writes (bare `codegraph serve --mcp`, no other keys).
+// That block cannot start without Node, so it is replaced when Bun stands in
+// for Node. Any other block, including a user's own, is left alone.
+func dshUpstreamBlock(raw, toolID string) bool {
+	if !util.BunOnlyUnix() {
+		return false
+	}
+	start, end, ok := dshBlock(raw, toolID)
+	if !ok {
+		return false
+	}
+	var lines []string
+	for _, l := range strings.Split(raw[start:end], "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) < 8 || !strings.HasPrefix(lines[6], "command:") || !strings.HasPrefix(lines[7], "args:") {
+		return false
+	}
+	fixed := []string{"- insert:", "- id: mcp-codegraph", "name: '@deepseek-ai/dsh-mcp-client'", "config:", "serverName: codegraph", "transport: stdio"}
+	for i, want := range fixed {
+		if lines[i] != want {
+			return false
+		}
+	}
+	// args is either inline (`["serve","--mcp"]`) or a YAML block list.
+	args := strings.TrimPrefix(lines[7], "args:")
+	for _, l := range lines[8:] {
+		args += "," + strings.TrimPrefix(l, "- ")
+	}
+	args = strings.NewReplacer(" ", "", "\"", "", "'", "", "[", "", "]", "").Replace(args)
+	cmd := strings.Trim(strings.TrimPrefix(lines[6], "command:"), " \"'")
+	return filepath.Base(cmd) == "codegraph" && strings.TrimPrefix(args, ",") == "serve,--mcp"
+}
+
 func dshMcpAdapter() agentMcpAdapter {
 	return agentMcpAdapter{id: "dsh",
 		configure: func(req core.McpRequest) core.McpReply {
@@ -265,6 +328,15 @@ func dshMcpAdapter() agentMcpAdapter {
 			cmd := req.Command
 			entry := fmt.Sprintf("\n- insert:\n    - id: mcp-%s\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: %s\n        transport: stdio\n        command: %s\n        args: %s\n", req.ToolID, req.ToolID, yamlQuote(cmd[0]), yamlStringList(cmd[1:]))
 			raw, _ := util.ReadFileSafe(path)
+			if dshUpstreamBlock(raw, req.ToolID) {
+				start, end, _ := dshBlock(raw, req.ToolID)
+				result := raw[:start] + strings.Trim(entry, "\n") + raw[end:]
+				if end == len(raw) {
+					result += "\n"
+				}
+				err := util.WriteFile(path, result)
+				return core.McpReply{Changed: err == nil, File: path, Err: err}
+			}
 			if strings.Contains(raw, "serverName: "+req.ToolID) {
 				return core.McpReply{File: path}
 			}
@@ -314,7 +386,7 @@ func dshMcpAdapter() agentMcpAdapter {
 		has: func(req core.McpRequest) bool {
 			path := filepath.Join(util.Home(), ".dsh", "cordis.patch.yml")
 			raw, _ := util.ReadFileSafe(path)
-			return strings.Contains(raw, "serverName: "+req.ToolID)
+			return strings.Contains(raw, "serverName: "+req.ToolID) && !dshUpstreamBlock(raw, req.ToolID)
 		},
 	}
 }
@@ -386,7 +458,7 @@ func claudeMcpHas(toolID string, command []string) bool {
 	}
 	// Accept unwrapped codegraph (pre-Phase-2 shape) in ~/.claude.json.
 	// Live config may use bare "codegraph", the resolved spawn path, or its base.
-	if toolID == "codegraph" {
+	if toolID == "codegraph" && !util.BunOnlyUnix() {
 		unwrapped := util.PickMcpSpawn("codegraph", "serve", "--mcp")
 		if (cmd == "codegraph" || cmd == unwrapped.Command || cmd == filepath.Base(unwrapped.Command)) && argsEq(args, unwrapped.Args) {
 			return true
