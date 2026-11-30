@@ -76,8 +76,12 @@ func installGit() bool {
 
 // usingBun reports whether Bun stands in for a missing Node.js.
 func usingBun() bool {
+	// Finding npm off PATH prepends its dir; undo that when Bun is not used.
+	before := os.Getenv("PATH")
 	bun := installerBun()
-	if bun != "" {
+	if bun == "" {
+		os.Setenv("PATH", before)
+	} else {
 		why := "npm not working"
 		if BunFallback() != "" {
 			why = "Node.js not found"

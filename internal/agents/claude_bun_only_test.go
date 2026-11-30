@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -37,8 +38,15 @@ func TestClaudeMcpHasRejectsBareCodegraphWithoutNode(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })
-	body := `{"mcpServers":{"codegraph":{"type":"stdio","command":"codegraph","args":["serve","--mcp"]}}}`
-	if err := util.WriteFile(util.ClaudeCodePaths().GlobalJSON, body); err != nil {
+	// The unwrapped spawn is "codegraph serve --mcp" on Unix; Windows wraps it.
+	bare := util.PickMcpSpawn("codegraph", "serve", "--mcp")
+	raw, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"codegraph": map[string]any{"type": "stdio", "command": bare.Command, "args": bare.Args},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(util.ClaudeCodePaths().GlobalJSON, string(raw)); err != nil {
 		t.Fatal(err)
 	}
 	spawn := util.WrapAutoIndex("claude", util.PickMcpSpawn("codegraph", "serve", "--mcp"))

@@ -285,3 +285,30 @@ func TestResolveBunBinarySkipsBrokenCandidate(t *testing.T) {
 		t.Fatalf("broken candidate resolved as %q", got)
 	}
 }
+
+// Probing for Bun must not put a Node found off PATH onto PATH: that would
+// make later checks see a Node the user's PATH does not have.
+func TestUsingBunLeavesPathAloneWhenNpmWorks(t *testing.T) {
+	home := t.TempDir()
+	SetHomeOverride(home)
+	t.Cleanup(func() { SetHomeOverride("") })
+	nodeDir := filepath.Join(home, ".nvm", "versions", "node", "v22.0.0", "bin")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, nodeDir, "node", `echo v22.0.0`)
+	writeScript(t, nodeDir, "npm", `echo 10.9.0`)
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	origNpm, origFB := resolveNpmBinary, BunFallback
+	t.Cleanup(func() { resolveNpmBinary, BunFallback = origNpm, origFB })
+	resolveNpmBinary = ResolveNpmBinary
+	BunFallback = func() string { return "" }
+	npmOK.Range(func(k, _ any) bool { npmOK.Delete(k); return true })
+	if usingBun() {
+		t.Fatal("usingBun = true although npm works")
+	}
+	if got := os.Getenv("PATH"); got != empty {
+		t.Fatalf("PATH changed to %q", got)
+	}
+}
