@@ -1168,6 +1168,7 @@ var opencode = &core.AgentManifest{
 		}
 		return detectAgent("opencode", util.OpenCodePathsResolved().Dir, bins, opencodeDesktopPaths())
 	},
+	FallbackAgentID: "opencode2",
 }
 
 var opencode2 = &core.AgentManifest{

@@ -267,4 +267,74 @@ func printRepoFooter(tree bool) {
 	util.L.Raw("  " + util.C.Gray("If you hit any issue or have ideas, please raise it here: ") + util.C.Blue(issuesURL))
 }
 
+// resolveAgentFallback handles fallback logic for agents that specify a FallbackAgentID.
+// It checks if the primary agent is not installed but has a valid fallback that is installed,
+// and returns the fallback agent ID in that case. It also deduplicates agents.
+func resolveAgentFallback(requested []string, installedIDs map[string]bool, allAgents []*core.AgentManifest) []string {
+	// Create a map of agent ID to manifest for easy lookup
+	agentMap := make(map[string]*core.AgentManifest)
+	for _, agent := range allAgents {
+		agentMap[agent.ID] = agent
+	}
+
+	// Track which agents we've already added to avoid duplicates
+	added := make(map[string]bool)
+	var result []string
+
+	for _, id := range requested {
+		// Skip if already added (deduplication)
+		if added[id] {
+			continue
+		}
+
+		// Check if this agent has a fallback defined
+		agent, exists := agentMap[id]
+		if !exists || agent.FallbackAgentID == "" {
+			// No fallback defined, use as-is
+			result = append(result, id)
+			added[id] = true
+			continue
+		}
+
+		// Check if primary agent is installed
+		if installedIDs[id] {
+			// Primary is installed, use it (honor explicit choice on dual installs)
+			result = append(result, id)
+			added[id] = true
+			continue
+		}
+
+		// Primary not installed, check if fallback is valid and installed
+		fallbackID := agent.FallbackAgentID
+		fallbackAgent, fallbackExists := agentMap[fallbackID]
+		if !fallbackExists {
+			// Invalid fallback ID, use primary (will show as not installed)
+			result = append(result, id)
+			added[id] = true
+			continue
+		}
+
+		// Single-hop fallback only - don't chain further
+		// Check if fallback is installed
+		if installedIDs[fallbackID] {
+			if !added[fallbackID] {
+				// Fallback is installed and not already added, use it
+				result = append(result, fallbackID)
+				added[fallbackID] = true
+
+				// Print info notice about fallback
+				util.L.Sub("Using " + fallbackAgent.Label + " as fallback for " + agent.Label)
+			}
+			// If fallback is already added, we skip adding the primary to avoid duplicate processing
+			continue
+		}
+
+		// Neither primary nor fallback is installed, use primary (will show as not installed)
+		result = append(result, id)
+		added[id] = true
+	}
+
+	return result
+}
+
 func osEnvTest() bool { return os.Getenv("TOKLESS_TEST") == "1" }
