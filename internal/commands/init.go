@@ -401,6 +401,9 @@ func RunInit(opts InitOptions) int {
 		}
 	}
 
+	// Handle agent fallbacks using the generic resolver
+	requested = resolveAgentFallback(requested, installedIDs, allAgents)
+
 	var wireIDs, skipped []string
 	for _, id := range requested {
 		if installedIDs[id] {
