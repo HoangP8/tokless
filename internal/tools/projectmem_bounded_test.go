@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/HoangP8/tokless/internal/agents"
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -134,6 +135,12 @@ func TestProjectmemClaudePermissionNamesCap(t *testing.T) {
 func TestProjectmemGlobalGotchasMatchStack(t *testing.T) {
 	if util.Which("pjm") == "" {
 		t.Skip("pjm not installed")
+	}
+	// projectmem is installed in the real home's uv tool dir.
+	uvDir := exec.Command("uv", "tool", "dir")
+	uvDir.Env = append(os.Environ(), "HOME="+testhome.RealHome())
+	if out, err := uvDir.Output(); err == nil {
+		t.Setenv("UV_TOOL_DIR", strings.TrimSpace(string(out)))
 	}
 	home := t.TempDir()
 	t.Setenv("PROJECTMEM_HOME", home)

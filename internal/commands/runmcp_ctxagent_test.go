@@ -39,6 +39,9 @@ func TestRunMcpCtxAgentPassesIdWithoutProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake node is unix only")
 	}
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("PATH", os.Getenv("PATH")) // restored: the node shim dir is prepended
 	dir := t.TempDir()
 	out := filepath.Join(dir, "argv")
 	node := filepath.Join(dir, "node")

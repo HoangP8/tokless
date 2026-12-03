@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -414,7 +415,9 @@ func TestBYOKGatewayCoordinatorAuthorizationRejectsUncommittedRoute(t *testing.T
 }
 
 func TestEndToEnd_HeadroomToBYOKGatewayToUpstream(t *testing.T) {
+	util.SetHomeOverride(testhome.RealHome()) // headroom is installed in the real home
 	headroomBin := ResolveHeadroomBin()
+	util.SetHomeOverride("")
 	if headroomBin == "" {
 		t.Skip("headroom binary not found")
 	}
