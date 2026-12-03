@@ -277,19 +277,10 @@ func disableImpl(opts InitOptions, removeTools bool, verb string) int {
 // multiselect (all detected pre-selected), else all detected.
 func pickAgents(opts InitOptions, detected []string, verb string) []string {
 	if opts.Agents != nil {
-		// Convert detected slice to map for easier lookup
-		detectedMap := make(map[string]bool)
-		for _, id := range detected {
-			detectedMap[id] = true
-		}
-
-		// Resolve with fallback logic
-		resolved := resolveAgentFallback(opts.Agents, detectedMap, core.ListAgents())
-
-		// Filter to only include detected agents
 		var out []string
-		for _, id := range resolved {
-			if detectedMap[id] {
+		available := func(id string) bool { return contains(detected, id) }
+		for _, id := range resolveAgentFallbacks(opts.Agents, available, util.L.Sub) {
+			if available(id) {
 				out = append(out, id)
 			}
 		}

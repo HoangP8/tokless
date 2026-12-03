@@ -34,13 +34,14 @@ type Detection struct {
 
 // AgentManifest describes one supported agent.
 type AgentManifest struct {
-	ID              string
-	Label           string
-	Homepage        string
-	CLIBin          string
-	ConfigDir       func() string
-	Detect          func() Detection
-	Mcp             McpAdapter
+	ID        string
+	Label     string
+	Homepage  string
+	CLIBin    string
+	ConfigDir func() string
+	Detect    func() Detection
+	Mcp       McpAdapter
+	// FallbackAgentID is the agent used when this one is requested but absent.
 	FallbackAgentID string
 }
 
