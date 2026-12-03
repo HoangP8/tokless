@@ -105,3 +105,51 @@ func TestPickAgentsDedupes(t *testing.T) {
 		t.Fatalf("got %v, want [claude]", got)
 	}
 }
+
+func TestProxyAgentsFallBackToOpenCodeV2(t *testing.T) {
+	fallbackHome(t, "2.4.4")
+	opts := InitOptions{Agents: []string{"opencode"}}
+	want := []string{"opencode2"}
+	if got := resolveProxyAgents(opts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("resolveProxyAgents = %v, want %v", got, want)
+	}
+	if got := resolveProxyUpAgents(opts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("resolveProxyUpAgents = %v, want %v", got, want)
+	}
+}
+
+func TestProxyUpDoesNotWidenEmptySelection(t *testing.T) {
+	fallbackHome(t, "1.19.6")
+	selected := resolveProxyUpAgents(InitOptions{Agents: []string{"opencode2"}})
+	if got := resolveHeadroomProxyAgents(InitOptions{Agents: selected}); len(got) != 0 {
+		t.Fatalf("opencode2 request selected %v, want none", got)
+	}
+}
+
+func TestDualInstallKeepsOpenCodeV1(t *testing.T) {
+	fallbackHome(t, "1.19.6", "2.4.4")
+	got := resolveProxyUpAgents(InitOptions{Agents: []string{"opencode"}})
+	if !reflect.DeepEqual(got, []string{"opencode"}) {
+		t.Fatalf("got %v, want [opencode]", got)
+	}
+}
+
+func TestProxyFallbackIgnoresSharedWiring(t *testing.T) {
+	fallbackHome(t, "2.4.4")
+	lib := filepath.Join("lib", "python3.13", "site-packages")
+	if util.IsWin {
+		lib = filepath.Join("Lib", "site-packages")
+	}
+	plugin := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", lib, "headroom", "providers", "opencode", "_dist", "entry.opencode.js")
+	if err := util.WriteFile(plugin, "export default {}\n"); err != nil {
+		t.Fatal(err)
+	}
+	// v2 shares v1's config dir by default, so wiring v2 also makes v1 look wired.
+	agents.ConfigureOpenCodeProxyV2()
+	if !agents.ProxyAgentWired("opencode") {
+		t.Fatal("shared config not wired")
+	}
+	if got := resolveProxyAgents(InitOptions{Agents: []string{"opencode"}}); !reflect.DeepEqual(got, []string{"opencode2"}) {
+		t.Fatalf("got %v, want [opencode2]", got)
+	}
+}
