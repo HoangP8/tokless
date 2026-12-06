@@ -342,6 +342,10 @@ func ctxUnwireCline(core.RunOpts) (bool, error) {
 // --- Codex ---
 
 func ctxWireCodex(opts core.RunOpts) (bool, error) {
+	if opts.DryRun {
+		util.L.Sub("[dry-run] would add context-mode MCP to codex")
+		return true, nil
+	}
 	return wireCodexManual(), nil
 }
 

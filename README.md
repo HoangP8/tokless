@@ -151,6 +151,9 @@ tokless                           # install + wire everything (safe to re-run)
 tokless --agents claude,codex     # wire only these harnesses
 tokless --tools rtk,codegraph     # wire only these tools
 tokless --dry-run                 # preview every write, change nothing
+tokless --tools codegraph --add   # add tools, keep the rest wired
+tokless --no-project              # skip setup in the current repository
+tokless --no-self-update          # keep this tokless version for the run
 
 tokless update                    # upgrade CLI + all tools
 tokless self-update               # upgrade the tokless binary only

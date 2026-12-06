@@ -51,6 +51,7 @@ func isSessionBootArg(args []string) bool {
 var boolFlags = map[string]bool{
 	"dry-run": true, "dryrun": true, "fix": true, "help": true, "no-autostart": true,
 	"offline": true, "uninstall": true, "verbose": true, "version": true, "yes": true,
+	"add": true, "no-project": true, "no-self-update": true,
 }
 
 // parseArgs mirrors the TS parser: --k=v, --k v, --k, -x short bool.
@@ -99,6 +100,9 @@ func helpText() string {
 		"  --tools <list>      Limit to a subset: " + fitList(toolSubset, termWidth(), len("  --tools <list>      Limit to a subset: ")) + "\n" +
 		"  --dry-run           Show what would change without writing anything\n" +
 		"  --no-autostart      Do not start the headroom proxy at login (with init)\n" +
+		"  --add               With --tools, add tools without unwiring unselected ones\n" +
+		"  --no-project        Skip per-repository setup in the current directory\n" +
+		"  --no-self-update    Run this tokless version without updating it first\n" +
 		"  --uninstall         With disable, also remove tokless-installed binaries/packages\n" +
 		"  --verbose           Show every step\n\n" +
 		util.C.Gray("Docs: https://github.com/HoangP8/tokless")
@@ -398,7 +402,10 @@ func run() int {
 		DryRun:  p.bools["dry-run"] || p.bools["dryrun"],
 		Verbose: p.bools["verbose"],
 
-		NoAutostart: p.bools["no-autostart"],
+		NoAutostart:  p.bools["no-autostart"],
+		Add:          p.bools["add"],
+		NoProject:    p.bools["no-project"],
+		NoSelfUpdate: p.bools["no-self-update"],
 	}
 
 	var code int

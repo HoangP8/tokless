@@ -169,7 +169,13 @@ func claudeMcpToolNames(toolID string) []string {
 	return nil
 }
 
+// ProjectLocalDisabled makes wiring skip writes to the current directory's .claude settings (init --no-project).
+var ProjectLocalDisabled bool
+
 func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
+	if ProjectLocalDisabled {
+		return
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return
@@ -418,6 +424,9 @@ func DisallowClaudeMcpTool(toolID string) {
 
 // AllowClaudeBashPatternProjectLocal adds a Bash(specifier) entry to project-local settings.
 func AllowClaudeBashPatternProjectLocal(pattern string) {
+	if ProjectLocalDisabled {
+		return
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return

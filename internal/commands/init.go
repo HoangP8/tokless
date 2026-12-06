@@ -28,6 +28,12 @@ type InitOptions struct {
 	Upgrade     bool
 	Uninstall   bool
 	NoAutostart bool
+	// Add keeps tools that are not selected wired and merges, never narrows, the persisted selection.
+	Add bool
+	// NoProject skips per-repository setup (projectmem init and git hooks) in the current directory.
+	NoProject bool
+	// NoSelfUpdate keeps the running tokless version for this invocation.
+	NoSelfUpdate bool
 }
 
 func contains(ss []string, s string) bool {
@@ -237,9 +243,11 @@ func toolStillWired(tool *core.ToolManifest, agentID string) bool {
 
 func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
+	agents.ProjectLocalDisabled = opts.NoProject
+	defer func() { agents.ProjectLocalDisabled = false }()
 	if os.Getenv("TOKLESS_INSTALLER_RUN") == "1" {
 		opts.Upgrade = true
-	} else {
+	} else if !opts.NoSelfUpdate {
 		MaybeSelfUpdate(opts)
 		util.L.Raw("")
 	}
@@ -512,8 +520,10 @@ func RunInit(opts InitOptions) int {
 		wireBar.Begin(agent.Label)
 		var failed []string
 		wireOut, _ := util.CaptureLogs(func() error {
-			if unwireFailed := runExcludedToolsUnwire(agentID, allTools, tools, opts); len(unwireFailed) > 0 {
-				failed = append(failed, unwireFailed...)
+			if !opts.Add {
+				if unwireFailed := runExcludedToolsUnwire(agentID, allTools, tools, opts); len(unwireFailed) > 0 {
+					failed = append(failed, unwireFailed...)
+				}
 			}
 			for ti, tool := range tools {
 				fn, ok := tool.WireFor[agentID]
@@ -643,7 +653,7 @@ func RunInit(opts InitOptions) int {
 		}
 	}
 	projectmemSeedProject(opts, tools)
-	if len(failures) == 0 {
+	if len(failures) == 0 && !opts.DryRun {
 		toolsPkg.EnsureInstructionSeparators(wireIDs)
 	}
 
@@ -668,13 +678,37 @@ func RunInit(opts InitOptions) int {
 	if len(failures) > 0 {
 		return 1
 	}
-	saveSelectionIfNeeded(selectionMode, tools, opts.DryRun)
+	if opts.Add {
+		mergeSelectionIfNeeded(tools, opts.DryRun)
+	} else {
+		saveSelectionIfNeeded(selectionMode, tools, opts.DryRun)
+	}
 	return 0
+}
+
+// mergeSelectionIfNeeded adds tools to a persisted "selected" list; a missing or full selection already covers them.
+func mergeSelectionIfNeeded(tools []*core.ToolManifest, dryRun bool) {
+	saved := util.LoadSelection()
+	if dryRun || saved == nil || saved.Mode != "selected" {
+		return
+	}
+	ids := append([]string{}, saved.Tools...)
+	for _, t := range tools {
+		if !contains(ids, t.ID) {
+			ids = append(ids, t.ID)
+		}
+	}
+	if len(ids) == len(saved.Tools) {
+		return
+	}
+	if err := util.SaveSelection("selected", ids); err != nil {
+		util.L.Err("cannot persist tool selection: " + err.Error())
+	}
 }
 
 // projectmemSeedProject creates .projectmem/ during init so the first agent session has state to inject.
 func projectmemSeedProject(opts InitOptions, tools []*core.ToolManifest) {
-	if opts.DryRun || os.Getenv("TOKLESS_TEST") == "1" {
+	if opts.DryRun || opts.NoProject || os.Getenv("TOKLESS_TEST") == "1" {
 		return
 	}
 	selected := false
