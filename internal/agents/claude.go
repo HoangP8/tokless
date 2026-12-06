@@ -169,7 +169,8 @@ func claudeMcpToolNames(toolID string) []string {
 	return nil
 }
 
-// ProjectLocalDisabled makes wiring skip writes to the current directory's .claude settings (init --no-project).
+// ProjectLocalDisabled is set for an init --no-project run, for code paths that take no RunOpts:
+// Claude project-local settings writes and the Codex project hook scan in verification.
 var ProjectLocalDisabled bool
 
 func allowClaudeProjectLocalEntries(toolID string, entries ...string) {

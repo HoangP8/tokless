@@ -59,7 +59,7 @@ func TestProjectmemConfigureVerifyAllAgents(t *testing.T) {
 					t.Fatal("kilo: projectmem owner missing")
 				}
 			case "cursor":
-				if _, err := util.InstallCursorProjectRules(tmp, false); err != nil {
+				if _, err := util.InstallCursorProjectRules(tmp, false, nil); err != nil {
 					t.Fatalf("cursor rules install: %v", err)
 				}
 				raw, ok := util.ReadFileSafe(filepath.Join(tmp, ".cursor", "rules", "project-memory.mdc"))

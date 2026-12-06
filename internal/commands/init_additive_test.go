@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/HoangP8/tokless/internal/core"
@@ -121,5 +122,189 @@ func TestRunInitNoProjectSkipsClaudeProjectLocalSettings(t *testing.T) {
 	}
 	if util.Exists(filepath.Join(repo, ".claude")) {
 		t.Fatal("--no-project wrote cwd/.claude")
+	}
+}
+
+// enterRepo makes a temporary Git-like project the working directory for the test.
+func enterRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo := t.TempDir()
+	files[".git/HEAD"] = "ref: refs/heads/main\n"
+	files["go.mod"] = "module x\n"
+	for rel, body := range files {
+		path := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd, _ := os.Getwd()
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	return repo
+}
+
+// treeBytes maps every path under root to its contents ("" marks a directory).
+func treeBytes(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		if info.IsDir() {
+			out[rel+"/"] = ""
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		out[rel] = string(raw)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func assertTreeUnchanged(t *testing.T, root string, before map[string]string) {
+	t.Helper()
+	after := treeBytes(t, root)
+	for k, v := range before {
+		if got, ok := after[k]; !ok || got != v {
+			t.Errorf("project path changed or removed: %s", k)
+		}
+	}
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			t.Errorf("project path created: %s", k)
+		}
+	}
+}
+
+// withWireStub swaps one tool/agent wire function for the duration of a test.
+func withWireStub(t *testing.T, toolID, agentID string, fn core.AgentFn) {
+	t.Helper()
+	tool := core.GetTool(toolID)
+	saved := tool.WireFor[agentID]
+	tool.WireFor[agentID] = fn
+	t.Cleanup(func() { tool.WireFor[agentID] = saved })
+}
+
+// TestRunInitNoProjectLeavesCursorProjectAlone checks that --no-project skips Cursor project rules and their hook.
+func TestRunInitNoProjectLeavesCursorProjectAlone(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "cursor")
+	repo := enterRepo(t, map[string]string{
+		".cursor/rules/team.mdc":          "---\nalwaysApply: true\n---\nteam rule\n",
+		".cursor/rules/context-tools.mdc": util.CursorProjectRuleContent(util.CursorProjectRuleSpecs()[4]),
+	})
+	if err := util.SaveSelection("selected", []string{"principles"}); err != nil {
+		t.Fatal(err)
+	}
+	before := treeBytes(t, repo)
+	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"codegraph"}, Add: true, NoProject: true}); code != 0 {
+		t.Fatalf("RunInit returned %d", code)
+	}
+	assertTreeUnchanged(t, repo, before)
+	if !wiredFor(t, "codegraph", "cursor") {
+		t.Fatal("--no-project skipped global Cursor wiring")
+	}
+}
+
+// TestRunInitAddCursorRulesSeeAddedTools checks that --add applies project rules for tools being added.
+func TestRunInitAddCursorRulesSeeAddedTools(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "cursor")
+	repo := enterRepo(t, map[string]string{})
+	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"principles", "context-mode"}}); code != 0 {
+		t.Fatalf("seed RunInit returned %d", code)
+	}
+	// A Tokless-written rule for a tool outside the selection must survive an additive run.
+	memory := filepath.Join(repo, ".cursor", "rules", "project-memory.mdc")
+	if err := os.WriteFile(memory, []byte(util.CursorProjectRuleContent(util.CursorProjectRuleSpecs()[5])), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"codegraph"}, Add: true}); code != 0 {
+		t.Fatalf("additive RunInit returned %d", code)
+	}
+	for _, name := range []string{"principles.mdc", "context-tools.mdc", "code-index.mdc", "project-memory.mdc"} {
+		if !util.Exists(filepath.Join(repo, ".cursor", "rules", name)) {
+			t.Errorf("missing Cursor rule %s", name)
+		}
+	}
+	if !wiredFor(t, "context-mode", "cursor") || !wiredFor(t, "codegraph", "cursor") {
+		t.Fatal("expected context-mode and codegraph wired for Cursor")
+	}
+	saved := util.LoadSelection()
+	if saved == nil || saved.Mode != "selected" || len(saved.Tools) != 3 || !contains(saved.Tools, "codegraph") {
+		t.Fatalf("selection is not the union: %+v", saved)
+	}
+}
+
+// TestRunInitAddFailureKeepsSavedSelection checks that a failed --add run never records the added tool.
+func TestRunInitAddFailureKeepsSavedSelection(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "cursor")
+	enterRepo(t, map[string]string{})
+	if err := util.SaveSelection("selected", []string{"principles", "context-mode"}); err != nil {
+		t.Fatal(err)
+	}
+	withWireStub(t, "codegraph", "cursor", func(core.RunOpts) (bool, error) { return false, nil })
+	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"codegraph"}, Add: true}); code != 1 {
+		t.Fatalf("expected exit 1 for a failed wire, got %d", code)
+	}
+	saved := util.LoadSelection()
+	if saved == nil || len(saved.Tools) != 2 || contains(saved.Tools, "codegraph") {
+		t.Fatalf("failed --add persisted the expanded selection: %+v", saved)
+	}
+}
+
+const legacyCodexProjectConfig = "[mcp_servers.context-mode]\ncommand = \"context-mode\"\n"
+const legacyCodexProjectHooks = `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"context-mode hook codex pretooluse"}]}]}}`
+
+// TestRunInitNoProjectLeavesCodexProjectConfig checks that Codex Context-Mode wiring skips project .codex files.
+func TestRunInitNoProjectLeavesCodexProjectConfig(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "codex")
+	repo := enterRepo(t, map[string]string{
+		".codex/config.toml": legacyCodexProjectConfig,
+		".codex/hooks.json":  legacyCodexProjectHooks,
+	})
+	before := treeBytes(t, repo)
+	if code := RunInit(InitOptions{Agents: []string{"codex"}, Tools: []string{"context-mode"}, Add: true, NoProject: true}); code != 0 {
+		t.Fatalf("RunInit returned %d", code)
+	}
+	assertTreeUnchanged(t, repo, before)
+	if !strings.Contains(readFileString(t, util.CodexPathsResolved().Config), "[mcp_servers.context_mode]") {
+		t.Fatal("global Codex config lacks the context-mode MCP entry")
+	}
+}
+
+// TestRunInitWithoutNoProjectStillCleansCodexProject checks that default runs keep the legacy cleanup.
+func TestRunInitWithoutNoProjectStillCleansCodexProject(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "codex")
+	repo := enterRepo(t, map[string]string{
+		".codex/config.toml": legacyCodexProjectConfig,
+		".codex/hooks.json":  legacyCodexProjectHooks,
+	})
+	if code := RunInit(InitOptions{Agents: []string{"codex"}, Tools: []string{"context-mode"}, Add: true}); code != 0 {
+		t.Fatalf("RunInit returned %d", code)
+	}
+	if strings.Contains(readFileString(t, filepath.Join(repo, ".codex", "config.toml")), "context-mode") {
+		t.Fatal("default run no longer removes the legacy project MCP block")
+	}
+	if util.Exists(filepath.Join(repo, ".codex", "hooks.json")) {
+		t.Fatal("default run no longer removes legacy project context-mode hooks")
 	}
 }

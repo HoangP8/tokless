@@ -148,7 +148,7 @@ func runExcludedToolsUnwire(agentID string, allTools, selected []*core.ToolManif
 		if !wired(tool) {
 			continue
 		}
-		now, err := unwire(core.RunOpts{DryRun: opts.DryRun})
+		now, err := unwire(core.RunOpts{DryRun: opts.DryRun, NoProject: opts.NoProject})
 		if err != nil || (!now && stillConfigured(tool)) {
 			if !opts.DryRun {
 				util.L.Err(tool.Label + " unwire failed for " + agentID)
@@ -434,7 +434,7 @@ func RunInit(opts InitOptions) int {
 	}
 	var wireChanges []wireChange
 	var cursorRollback func()
-	if contains(requested, "cursor") {
+	if contains(requested, "cursor") && !opts.NoProject {
 		workspace, _, err := cursorProjectDir(true)
 		if err != nil {
 			failures["cursor"] = []string{"project rules"}
@@ -466,7 +466,15 @@ func RunInit(opts InitOptions) int {
 					}
 				}
 			}
-			ok, err := util.InstallCursorProjectRules(workspace, opts.DryRun)
+			var adding []string
+			if opts.Add {
+				// The saved selection is merged only after success; rules must already see the added tools.
+				adding = []string{}
+				for _, t := range tools {
+					adding = append(adding, t.ID)
+				}
+			}
+			ok, err := util.InstallCursorProjectRules(workspace, opts.DryRun, adding)
 			if err != nil || !ok {
 				failures["cursor"] = []string{"project rules"}
 				if err != nil {
@@ -550,7 +558,7 @@ func RunInit(opts InitOptions) int {
 						}
 					}
 				}
-				res, wireErr := fn(core.RunOpts{DryRun: opts.DryRun, Upgrade: opts.Upgrade})
+				res, wireErr := fn(core.RunOpts{DryRun: opts.DryRun, Upgrade: opts.Upgrade, NoProject: opts.NoProject})
 				if wireErr == nil {
 					okWire = res
 				}
@@ -614,7 +622,7 @@ func RunInit(opts InitOptions) int {
 				continue
 			}
 			if unwire, ok := change.tool.UnwireFor[change.agent]; ok {
-				removed, err := unwire(core.RunOpts{Agent: change.agent})
+				removed, err := unwire(core.RunOpts{Agent: change.agent, NoProject: opts.NoProject})
 				if err != nil {
 					rollbackFailed = true
 					treeSub("rollback failed: " + change.tool.Label + " from " + change.agent + ": " + err.Error())

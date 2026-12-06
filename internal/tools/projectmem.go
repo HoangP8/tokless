@@ -1334,7 +1334,9 @@ func init() {
 			}
 			mcpRemove(a, "projectmem")
 			projectmemRemoveSessionPush(a)
-			projectmemRemoveAgentRuleFile(a)
+			if !opts.NoProject {
+				projectmemRemoveAgentRuleFile(a)
+			}
 			if a == "kilo" {
 				kiloRemoveOwner("projectmem")
 			} else {

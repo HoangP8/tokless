@@ -212,7 +212,7 @@ func RunCursorProjectRulesHook() int {
 		if !looksLikeProject(project) {
 			continue
 		}
-		if ok, err := util.InstallCursorProjectRules(project, false); err != nil || !ok {
+		if ok, err := util.InstallCursorProjectRules(project, false, nil); err != nil || !ok {
 			if err != nil {
 				util.L.Err(err.Error())
 			}

@@ -11,7 +11,7 @@ func TestInstallCursorProjectRules(t *testing.T) {
 	if err := os.MkdirAll(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := InstallCursorProjectRules(workspace, false)
+	ok, err := InstallCursorProjectRules(workspace, false, nil)
 	if err != nil || !ok {
 		t.Fatalf("install rules: ok=%v err=%v", ok, err)
 	}
@@ -26,7 +26,7 @@ func TestInstallCursorProjectRules(t *testing.T) {
 			t.Errorf("%s content mismatch", spec.Filename)
 		}
 	}
-	if ok, err := InstallCursorProjectRules(workspace, false); err != nil || !ok {
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err != nil || !ok {
 		t.Fatalf("idempotent install: ok=%v err=%v", ok, err)
 	}
 }
@@ -41,7 +41,7 @@ func TestInstallCursorProjectRulesRespectsSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	if ok, err := InstallCursorProjectRules(workspace, false); err != nil || !ok {
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err != nil || !ok {
 		t.Fatalf("install selected rule: ok=%v err=%v", ok, err)
 	}
 	rulesDir := filepath.Join(workspace, ".cursor", "rules")
@@ -65,7 +65,7 @@ func TestInstallCursorProjectRulesRespectsSelection(t *testing.T) {
 	if err := SaveSelection("selected", []string{"principles"}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := InstallCursorProjectRules(workspace, false); err != nil || !ok {
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err != nil || !ok {
 		t.Fatalf("remove deselected rule: ok=%v err=%v", ok, err)
 	}
 	if _, err := os.Stat(generated); !os.IsNotExist(err) {
@@ -78,7 +78,7 @@ func TestInstallCursorProjectRulesRespectsSelection(t *testing.T) {
 
 func TestInstallCursorProjectRulesDryRunAndKeepExisting(t *testing.T) {
 	workspace := t.TempDir()
-	if ok, err := InstallCursorProjectRules(workspace, true); err != nil || !ok {
+	if ok, err := InstallCursorProjectRules(workspace, true, nil); err != nil || !ok {
 		t.Fatalf("dry-run: ok=%v err=%v", ok, err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".cursor")); !os.IsNotExist(err) {
@@ -94,7 +94,7 @@ func TestInstallCursorProjectRulesDryRunAndKeepExisting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(authored), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := InstallCursorProjectRules(workspace, false); err != nil || !ok {
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err != nil || !ok {
 		t.Fatalf("install over existing: ok=%v err=%v", ok, err)
 	}
 	got, err := os.ReadFile(path)
@@ -107,7 +107,7 @@ func TestInstallCursorProjectRulesDryRunAndKeepExisting(t *testing.T) {
 }
 
 func TestInstallCursorProjectRulesRequiresWorkspace(t *testing.T) {
-	if ok, err := InstallCursorProjectRules("", false); err == nil || ok {
+	if ok, err := InstallCursorProjectRules("", false, nil); err == nil || ok {
 		t.Fatal("empty workspace was accepted")
 	}
 }
