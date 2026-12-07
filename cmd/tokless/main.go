@@ -61,7 +61,12 @@ func parseArgs(argv []string) parsedArgs {
 		a := argv[i]
 		if strings.HasPrefix(a, "--") {
 			if eq := strings.IndexByte(a, '='); eq != -1 {
-				p.flags[a[2:eq]] = a[eq+1:]
+				// --add=true must not land in flags, where bool readers never look.
+				if b, err := strconv.ParseBool(a[eq+1:]); err == nil && boolFlags[a[2:eq]] {
+					p.bools[a[2:eq]] = b
+				} else {
+					p.flags[a[2:eq]] = a[eq+1:]
+				}
 			} else if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") && !boolFlags[a[2:]] {
 				p.flags[a[2:]] = argv[i+1]
 				i++

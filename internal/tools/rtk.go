@@ -1423,7 +1423,7 @@ var rtk = &core.ToolManifest{
 		"grok":        rtkWireGrok(),
 		"amp": func(opts core.RunOpts) (bool, error) {
 			ok, err := ampRtkWire(opts)
-			if err != nil || !ok {
+			if err != nil || !ok || opts.DryRun {
 				return ok, err
 			}
 			changed, _ := agents.ConfigureAmpRtkPermissions()

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -253,7 +254,7 @@ func TestRunInitAddFailureKeepsSavedSelection(t *testing.T) {
 	seedInitEnv(t)
 	withSelHome(t)
 	seedAgentInstalled(t, "cursor")
-	enterRepo(t, map[string]string{})
+	repo := enterRepo(t, map[string]string{})
 	if err := util.SaveSelection("selected", []string{"principles", "context-mode"}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +265,9 @@ func TestRunInitAddFailureKeepsSavedSelection(t *testing.T) {
 	saved := util.LoadSelection()
 	if saved == nil || len(saved.Tools) != 2 || contains(saved.Tools, "codegraph") {
 		t.Fatalf("failed --add persisted the expanded selection: %+v", saved)
+	}
+	if util.Exists(filepath.Join(repo, ".cursor", "rules", "code-index.mdc")) {
+		t.Fatal("failed --add left a Cursor rule for the unwired tool")
 	}
 }
 
@@ -306,5 +310,80 @@ func TestRunInitWithoutNoProjectStillCleansCodexProject(t *testing.T) {
 	}
 	if util.Exists(filepath.Join(repo, ".codex", "hooks.json")) {
 		t.Fatal("default run no longer removes legacy project context-mode hooks")
+	}
+}
+
+// TestRunInitDryRunKeepsExcludedToolsWired checks that a non-additive dry-run never unwires excluded tools.
+func TestRunInitDryRunKeepsExcludedToolsWired(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "claude")
+	if code := RunInit(InitOptions{Agents: []string{"claude"}, Tools: []string{"principles", "codegraph"}}); code != 0 {
+		t.Fatalf("seed RunInit returned %d", code)
+	}
+	if code := RunInit(InitOptions{Agents: []string{"claude"}, Tools: []string{"principles"}, DryRun: true}); code != 0 {
+		t.Fatalf("dry-run RunInit returned %d", code)
+	}
+	if !wiredFor(t, "codegraph", "claude") {
+		t.Fatal("dry-run unwired codegraph")
+	}
+}
+
+// TestMaybeSelfUpdateHonorsNoSelfUpdate checks that update --no-self-update never checks for a release.
+func TestMaybeSelfUpdateHonorsNoSelfUpdate(t *testing.T) {
+	saved := util.Version
+	util.Version = "1.0.0"
+	t.Cleanup(func() { util.Version = saved })
+	out, _ := util.CaptureLogs(func() error {
+		MaybeSelfUpdate(InitOptions{NoSelfUpdate: true})
+		return nil
+	})
+	if out != "" {
+		t.Fatalf("MaybeSelfUpdate ran with NoSelfUpdate: %q", out)
+	}
+}
+
+const legacyCopilotIdeContextModeHook = `{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"context-mode hook copilot-vscode pretooluse","timeout":10}]}}`
+
+// TestRunInitNoProjectLeavesCopilotAndKiloProjectFiles checks that --no-project never touches
+// Copilot VS Code files or legacy Kilo plugins, even when context-mode migrates Copilot hooks.
+func TestRunInitNoProjectLeavesCopilotAndKiloProjectFiles(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "copilot")
+	seedAgentInstalled(t, "claude")
+	repo := enterRepo(t, map[string]string{
+		".github/hooks/context-mode.json": legacyCopilotIdeContextModeHook,
+		".kilo/plugin/tokless-rtk.ts":     "// tokless-kilo-rtk-v1\n",
+	})
+	agents.SetIdeProjectRoot(repo)
+	t.Cleanup(func() { agents.SetIdeProjectRoot("") })
+	before := treeBytes(t, repo)
+	if code := RunInit(InitOptions{Agents: []string{"claude"}, Tools: []string{"context-mode"}, Add: true, NoProject: true}); code != 0 {
+		t.Fatalf("claude RunInit returned %d", code)
+	}
+	assertTreeUnchanged(t, repo, before)
+	if code := RunInit(InitOptions{Agents: []string{"copilot"}, Tools: []string{"codegraph", "principles"}, Add: true, NoProject: true}); code != 0 {
+		t.Fatalf("copilot RunInit returned %d", code)
+	}
+	assertTreeUnchanged(t, repo, before)
+	// Full verification needs the IDE files; the global Copilot CLI hook proves wiring ran.
+	if !agents.HasCopilotCodegraphIndexHook() {
+		t.Fatal("--no-project skipped global Copilot wiring")
+	}
+}
+
+// TestRunInitAddCursorWithoutSelectionWritesOnlyAddedRules checks that a fresh --add writes only its own rules.
+func TestRunInitAddCursorWithoutSelectionWritesOnlyAddedRules(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "cursor")
+	repo := enterRepo(t, map[string]string{})
+	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"codegraph"}, Add: true}); code != 0 {
+		t.Fatalf("RunInit returned %d", code)
+	}
+	entries, err := os.ReadDir(filepath.Join(repo, ".cursor", "rules"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "code-index.mdc" {
+		t.Fatalf("want only code-index.mdc, got %v (err %v)", entries, err)
 	}
 }

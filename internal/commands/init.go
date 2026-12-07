@@ -30,7 +30,8 @@ type InitOptions struct {
 	NoAutostart bool
 	// Add keeps tools that are not selected wired and merges, never narrows, the persisted selection.
 	Add bool
-	// NoProject skips per-repository setup (projectmem init and git hooks) in the current directory.
+	// NoProject keeps init out of the current repository: no projectmem init or git hooks, Claude
+	// project-local settings, Cursor rules or rules hook, Codex/Copilot/Kilo/Antigravity project files.
 	NoProject bool
 	// NoSelfUpdate keeps the running tokless version for this invocation.
 	NoSelfUpdate bool
@@ -148,14 +149,17 @@ func runExcludedToolsUnwire(agentID string, allTools, selected []*core.ToolManif
 		if !wired(tool) {
 			continue
 		}
-		now, err := unwire(core.RunOpts{DryRun: opts.DryRun, NoProject: opts.NoProject})
+		// Most unwire handlers ignore DryRun, so a preview must never call them.
+		if opts.DryRun {
+			util.L.Sub("[dry-run] would unwire " + tool.Label + " from " + agentID)
+			continue
+		}
+		now, err := unwire(core.RunOpts{NoProject: opts.NoProject})
 		if err != nil || (!now && stillConfigured(tool)) {
-			if !opts.DryRun {
-				util.L.Err(tool.Label + " unwire failed for " + agentID)
-				failed = append(failed, tool.Label)
-				if err != nil {
-					util.L.Sub(err.Error())
-				}
+			util.L.Err(tool.Label + " unwire failed for " + agentID)
+			failed = append(failed, tool.Label)
+			if err != nil {
+				util.L.Sub(err.Error())
 			}
 		}
 	}
@@ -655,10 +659,9 @@ func RunInit(opts InitOptions) int {
 		}
 		return 1
 	}
-	if len(failures) > 0 && cursorRollback != nil {
-		if cursorFails, ok := failures["cursor"]; ok && (contains(cursorFails, "project rules") || contains(cursorFails, "project rules hook")) {
-			cursorRollback()
-		}
+	// Any Cursor failure leaves the saved selection unchanged, so new rules would point at unwired tools.
+	if len(failures["cursor"]) > 0 && cursorRollback != nil {
+		cursorRollback()
 	}
 	projectmemSeedProject(opts, tools)
 	if len(failures) == 0 && !opts.DryRun {

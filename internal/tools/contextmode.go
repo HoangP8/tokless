@@ -674,7 +674,7 @@ func ctxUnwireAntigravity(opts core.RunOpts) (bool, error) {
 	agents.CleanupDeadIdeHooks()
 	agents.RemoveAntigravityContextModeHook()
 	RemoveOwner("antigravity", "context-mode")
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd, err := os.Getwd(); err == nil && !opts.NoProject {
 		dest := filepath.Join(cwd, "GEMINI.md")
 		if raw, ok := util.ReadFileSafe(dest); ok && strings.Contains(raw, ctxGeminiMarker) {
 			_ = os.Remove(dest)

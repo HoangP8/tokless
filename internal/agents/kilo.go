@@ -13,6 +13,9 @@ import (
 )
 
 func kiloProjectDir() string {
+	if ProjectLocalDisabled {
+		return ""
+	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return ""
