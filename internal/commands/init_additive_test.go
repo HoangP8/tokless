@@ -367,6 +367,11 @@ func TestRunInitNoProjectLeavesCopilotAndKiloProjectFiles(t *testing.T) {
 		t.Fatalf("copilot RunInit returned %d", code)
 	}
 	assertTreeUnchanged(t, repo, before)
+	seedAgentInstalled(t, "kilo")
+	if code := RunInit(InitOptions{Agents: []string{"kilo"}, Tools: []string{"rtk"}, Add: true, NoProject: true}); code != 0 {
+		t.Fatalf("kilo RunInit returned %d", code)
+	}
+	assertTreeUnchanged(t, repo, before)
 	// Full verification needs the IDE files; the global Copilot CLI hook proves wiring ran.
 	if !agents.HasCopilotCodegraphIndexHook() {
 		t.Fatal("--no-project skipped global Copilot wiring")

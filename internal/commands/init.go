@@ -459,13 +459,16 @@ func RunInit(opts InitOptions) int {
 						newRules = append(newRules, cursorRuleRollback{path: path, content: util.CursorProjectRuleContent(spec)})
 					}
 				}
-				cursorRollback = func() {
-					if err := cursorHookSnapshot.Restore(); err != nil {
-						treeSub("Cursor project-rules hook rollback failed: " + err.Error())
-					}
-					for _, rule := range newRules {
-						if raw, ok := util.ReadFileSafe(rule.path); ok && raw == rule.content {
-							_ = os.Remove(rule.path)
+				// Restore rewrites ~/.cursor/hooks.json, so dry-run gets no rollback.
+				if !opts.DryRun {
+					cursorRollback = func() {
+						if err := cursorHookSnapshot.Restore(); err != nil {
+							treeSub("Cursor project-rules hook rollback failed: " + err.Error())
+						}
+						for _, rule := range newRules {
+							if raw, ok := util.ReadFileSafe(rule.path); ok && raw == rule.content {
+								_ = os.Remove(rule.path)
+							}
 						}
 					}
 				}
