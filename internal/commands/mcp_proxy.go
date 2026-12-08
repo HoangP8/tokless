@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,7 +41,7 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
-		return runBoundedMcpProxy(cmd, input, output, allowed, mcpInitializeInstructions(tool), afterStart)
+		return runBoundedMcpProxy(cmd, input, output, allowed, mcpInitializeInstructions(tool, env), afterStart)
 	}
 	cmd.Stdin = input
 	stdout, err := cmd.StdoutPipe()
@@ -78,10 +79,14 @@ var mcpToolPolicies = map[string][]string{
 }
 
 // mcpInitializeInstructions returns the instructions override for a bounded proxy tool.
-func mcpInitializeInstructions(tool string) func() string {
+func mcpInitializeInstructions(tool string, env []string) func() string {
 	switch tool {
 	case "projectmem":
-		return func() string { return tools.ProjectmemMcpInstructions }
+		text := tools.ProjectmemMcpInstructions
+		if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "PROJECTMEM_ROOT=") }) {
+			text += tools.ProjectmemGlobalMcpInstructions
+		}
+		return func() string { return text }
 	case "context-mode":
 		return func() string { return "" }
 	default:

@@ -658,7 +658,7 @@ func TestContextModeInitializeInstructionsForcedEmpty(t *testing.T) {
 	}
 	upstreamInstructions := "upstream tool hints about ctx_purge"
 	response := `{"jsonrpc":"2.0","id":"init-ctx","result":{"protocolVersion":"2024-11-05","instructions":"` + upstreamInstructions + `"}}` + "\n"
-	instructions := mcpInitializeInstructions("context-mode")
+	instructions := mcpInitializeInstructions("context-mode", nil)
 	if instructions == nil {
 		t.Fatal("context-mode should have an instructions func")
 	}
@@ -692,7 +692,7 @@ func TestProjectmemInitializeInstructionsRewritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := `{"jsonrpc":"2.0","id":"init-pm","result":{"protocolVersion":"2024-11-05","instructions":"upstream text about get_instructions"}}` + "\n"
-	instructions := mcpInitializeInstructions("projectmem")
+	instructions := mcpInitializeInstructions("projectmem", []string{"PROJECTMEM_ROOT=/repo"})
 	if instructions == nil {
 		t.Fatal("projectmem should have an instructions func")
 	}

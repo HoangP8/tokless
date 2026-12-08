@@ -618,6 +618,9 @@ func runeSafeCut(text string, max int) int {
 // ProjectmemMcpInstructions replaces upstream's initialize instructions.
 var ProjectmemMcpInstructions = "projectmem writer tools: " + strings.Join(agents.ProjectmemMcpToolNames, ", ") + "."
 
+// ProjectmemGlobalMcpInstructions is appended when pjm-mcp serves every project (no PROJECTMEM_ROOT).
+const ProjectmemGlobalMcpInstructions = ` This server serves several projects: pass project="<absolute path of the repository root>" on every call. Each reply names the project it wrote to; if it is wrong, stop and say so.`
+
 // projectmemGlobalGotchasScript prints cross-project gotchas matching root's stack.
 const projectmemGlobalGotchasScript = `import sys
 from pathlib import Path

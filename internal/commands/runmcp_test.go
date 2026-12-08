@@ -566,3 +566,38 @@ func TestRunMcpContextModeKeepsNodeDirOffPath(t *testing.T) {
 		t.Fatalf("no PATH entry holds a node symlink to %s: %s", node, got)
 	}
 }
+
+func TestRunMcpProjectmemPinsOnlyRealProject(t *testing.T) {
+	_, home := globalHomeLayout(t)
+	binDir := t.TempDir()
+	out := filepath.Join(binDir, "root")
+	script := "#!/bin/sh\nprintf '%s' \"$PROJECTMEM_ROOT\" > \"$PJM_OUT\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "pjm-mcp"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PJM_OUT", out)
+	t.Setenv("PROJECTMEM_ROOT", "/inherited")
+	t.Setenv("TOKLESS_TEST", "1") // keep background pjm init off the temp dirs
+	stdin, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = stdin
+	t.Cleanup(func() { os.Stdin = oldStdin; stdin.Close() })
+	repo := filepath.Join(home, "repo")
+	for _, c := range []struct{ cwd, want string }{{home, ""}, {repo, repo}} {
+		chdirTest(t, c.cwd)
+		if code := RunMcp([]string{"--tool", "projectmem", "pjm-mcp"}); code != 0 {
+			t.Fatalf("RunMcp from %s = %d", c.cwd, code)
+		}
+		got, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != c.want {
+			t.Errorf("cwd=%s: child PROJECTMEM_ROOT = %q, want %q", c.cwd, got, c.want)
+		}
+	}
+}

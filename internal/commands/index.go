@@ -14,13 +14,32 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
-var projectMarkers = []string{".git", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "pom.xml", "build.gradle", "tsconfig.json", "requirements.txt", ".projectmem"}
+var projectMarkers = []string{".git", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "pom.xml", "build.gradle", "tsconfig.json", "requirements.txt", filepath.Join(".projectmem", "config.toml")}
 
 func looksLikeProject(dir string) bool {
 	for _, m := range projectMarkers {
 		if util.Exists(filepath.Join(dir, m)) {
+			return !isHomeOrAncestor(dir)
+		}
+	}
+	return false
+}
+
+// isHomeOrAncestor reports whether dir is home or above it; home holds projectmem's global store.
+func isHomeOrAncestor(dir string) bool {
+	di, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for h := util.Home(); h != ""; {
+		if hi, err := os.Stat(h); err == nil && os.SameFile(di, hi) {
 			return true
 		}
+		parent := filepath.Dir(h)
+		if parent == h || parent == "." {
+			break
+		}
+		h = parent
 	}
 	return false
 }
@@ -282,5 +301,9 @@ func resolveHookProjectDirFromInput(input []byte) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	return findProjectDir(paths[0])
+	root := findProjectDir(paths[0])
+	if !looksLikeProject(root) {
+		return ""
+	}
+	return root
 }

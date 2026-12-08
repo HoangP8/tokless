@@ -94,22 +94,23 @@ command:
 			util.L.Err("projectmem: pjm-mcp not found; install with: uv tool install projectmem")
 			return 1
 		}
-		root := projectmemRoot(workspace)
-		background = append(background, func() {
-			if err := tools.EnsureProjectmemProject(root); err != nil {
-				util.L.Err("projectmem init: " + err.Error())
-			}
-			tools.RefreshProjectmemRuleFiles(root)
-		})
-		projectmemEnv = []string{"PROJECTMEM_ROOT=" + root}
-		defer tools.RefreshProjectmemRuleFiles(root)
-		stop := make(chan os.Signal, 1)
-		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-stop
-			tools.RefreshProjectmemRuleFiles(root)
-			os.Exit(0)
-		}()
+		if root := projectmemRoot(workspace); root != "" {
+			background = append(background, func() {
+				if err := tools.EnsureProjectmemProject(root); err != nil {
+					util.L.Err("projectmem init: " + err.Error())
+				}
+				tools.RefreshProjectmemRuleFiles(root)
+			})
+			projectmemEnv = []string{"PROJECTMEM_ROOT=" + root}
+			defer tools.RefreshProjectmemRuleFiles(root)
+			stop := make(chan os.Signal, 1)
+			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+			go func() {
+				<-stop
+				tools.RefreshProjectmemRuleFiles(root)
+				os.Exit(0)
+			}()
+		}
 	}
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
@@ -223,19 +224,18 @@ func resolveContextModeArgv(argv []string, agent, ctxAgent, workspace string) []
 	return out
 }
 
-// projectmemRoot pins the projectmem project root for the MCP child.
+// projectmemRoot returns the project to pin, or "" so pjm-mcp >= 0.3 serves every project.
 func projectmemRoot(workspace string) string {
 	if root := codegraphWorkspace(workspace); root != "" {
 		return root
 	}
-	if workspace != "" && workspace != "${workspaceFolder}" {
-		return workspace
-	}
-	wd, err := os.Getwd()
-	if err != nil {
+	if workspace == "" || workspace == "${workspaceFolder}" || isHomeOrAncestor(workspace) {
 		return ""
 	}
-	return wd
+	if fi, err := os.Stat(workspace); err != nil || !fi.IsDir() {
+		return ""
+	}
+	return workspace
 }
 
 // ensureProxyForAgent silently starts the headroom daemon when an MCP server is
