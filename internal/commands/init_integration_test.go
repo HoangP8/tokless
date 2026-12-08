@@ -12,6 +12,7 @@ import (
 	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/commands"
 	"github.com/HoangP8/tokless/internal/core"
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/tools"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -22,7 +23,7 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("XDG_CACHE_HOME")
 	agents.Register()
 	tools.Register()
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m))
 }
 
 func TestInitFailsBeforeWiringWithoutStableTokless(t *testing.T) {

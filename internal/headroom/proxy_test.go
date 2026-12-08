@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -1364,7 +1365,9 @@ func TestProxyDaemonEnvIncludesAllowedBaseURLs(t *testing.T) {
 }
 
 func TestHeadroomUpstreamGuardExactOriginAndSlowDNSBypass(t *testing.T) {
+	util.SetHomeOverride(testhome.RealHome()) // headroom is installed in the real home
 	python := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "bin", "python3")
+	util.SetHomeOverride("")
 	if _, err := os.Stat(python); err != nil {
 		t.Skip("headroom python not found")
 	}

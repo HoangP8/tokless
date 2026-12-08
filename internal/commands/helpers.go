@@ -267,4 +267,24 @@ func printRepoFooter(tree bool) {
 	util.L.Raw("  " + util.C.Gray("If you hit any issue or have ideas, please raise it here: ") + util.C.Blue(issuesURL))
 }
 
+// resolveAgentFallbacks dedupes requested ids and swaps an absent agent for its
+// available fallback, unless the fallback was requested by name too.
+func resolveAgentFallbacks(requested []string, available func(string) bool, notify func(string)) []string {
+	out := []string{}
+	for _, id := range requested {
+		if a := core.GetAgent(id); a != nil && a.FallbackAgentID != "" && !contains(requested, a.FallbackAgentID) && !available(id) {
+			if fb := core.GetAgent(a.FallbackAgentID); fb != nil && available(fb.ID) {
+				if !contains(out, fb.ID) {
+					notify(a.Label + " not installed, using " + fb.Label)
+				}
+				id = fb.ID
+			}
+		}
+		if !contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func osEnvTest() bool { return os.Getenv("TOKLESS_TEST") == "1" }

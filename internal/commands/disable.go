@@ -278,8 +278,9 @@ func disableImpl(opts InitOptions, removeTools bool, verb string) int {
 func pickAgents(opts InitOptions, detected []string, verb string) []string {
 	if opts.Agents != nil {
 		var out []string
-		for _, id := range opts.Agents {
-			if contains(detected, id) {
+		available := func(id string) bool { return contains(detected, id) }
+		for _, id := range resolveAgentFallbacks(opts.Agents, available, util.L.Sub) {
+			if available(id) {
 				out = append(out, id)
 			}
 		}

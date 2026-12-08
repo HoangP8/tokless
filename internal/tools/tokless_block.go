@@ -361,7 +361,14 @@ func removeOwnerInPath(path, cur, owner string) error {
 	head, blocks, tail := fileParts(cleaned)
 	head = stripIndexPreamble(head)
 	owners := ownersFromBlocks(blocks)
-	if !containsOwner(owners, owner) {
+	if owner == "principles" && len(owners) == 0 {
+		// Only the exact tokless text is ours; the heading is common in user files.
+		rest, ours := strings.CutPrefix(joinManagedBlocks(blocks), util.ToklessAgentBody([]string{owner})+"\n")
+		if !ours {
+			return nil
+		}
+		tail = strings.Split(rest, "\n")
+	} else if !containsOwner(owners, owner) {
 		return nil
 	}
 	kept := make([]string, 0, len(owners))

@@ -1157,6 +1157,8 @@ var opencode = &core.AgentManifest{
 	Homepage:  "https://github.com/anomalyco/opencode",
 	CLIBin:    "opencode",
 	ConfigDir: func() string { return util.OpenCodePathsResolved().Dir },
+	// OpenCode v2 ships the same opencode binary name.
+	FallbackAgentID: "opencode2",
 	Detect: func() core.Detection {
 		bins := opencodeKnownBinDirs()
 		majors := OpenCodeInstalledMajors()

@@ -41,6 +41,8 @@ type AgentManifest struct {
 	ConfigDir func() string
 	Detect    func() Detection
 	Mcp       McpAdapter
+	// FallbackAgentID is the agent used when this one is requested but absent.
+	FallbackAgentID string
 }
 
 // AgentFn wires/unwires one tool for one agent.

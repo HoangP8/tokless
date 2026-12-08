@@ -55,6 +55,12 @@ func TestCodegraphProbeRunsNodeScriptThroughBun(t *testing.T) {
 
 func TestEnsureDepsAcceptsBunWithoutNode(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
+	SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { SetHomeOverride("") })
+	// npm is also found off PATH (nvm dirs); it must look missing here.
+	origNpm := resolveNpmBinary
+	t.Cleanup(func() { resolveNpmBinary = origNpm })
+	resolveNpmBinary = func() string { return "" }
 	fakeBun(t, "/fake/bun")
 	if nodeOK, _ := EnsureDeps(true, false, 0); !nodeOK {
 		t.Fatal("EnsureDeps nodeOK = false, want true when Bun stands in for Node")

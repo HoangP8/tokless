@@ -333,7 +333,7 @@ func RunInit(opts InitOptions) int {
 	var requested []string
 	switch {
 	case len(opts.Agents) > 0:
-		requested = opts.Agents
+		requested = resolveAgentFallbacks(opts.Agents, func(id string) bool { return installedIDs[id] }, treeSub)
 	case !util.IsInteractive():
 		// Non-interactive shell: wire each detected agent supported by a selected tool.
 		if len(tools) == 0 {

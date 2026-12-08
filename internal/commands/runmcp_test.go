@@ -504,6 +504,9 @@ func TestRunMcpCodegraphBootPerAgent(t *testing.T) {
 }
 
 func TestResolveContextModeArgv(t *testing.T) {
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("PATH", os.Getenv("PATH")) // restored: the node shim dir is prepended
 	old := resolveContextMode
 	t.Cleanup(func() { resolveContextMode = old })
 	configured := []string{"/bin/context-mode", "serve"}

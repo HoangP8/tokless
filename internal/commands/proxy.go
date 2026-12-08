@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/HoangP8/tokless/internal/agents"
+	"github.com/HoangP8/tokless/internal/core"
 	headroompkg "github.com/HoangP8/tokless/internal/headroom"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -21,7 +22,12 @@ func ProxyAgentIDs() []string {
 
 func resolveProxyAgents(opts InitOptions) []string {
 	if opts.Agents != nil {
-		return opts.Agents
+		// Not the wired state: OpenCode v1 and v2 can share one config file.
+		installed := func(id string) bool {
+			a := core.GetAgent(id)
+			return a != nil && a.Detect().Installed
+		}
+		return resolveAgentFallbacks(opts.Agents, installed, util.L.Sub)
 	}
 	return ProxyAgentIDs()
 }
@@ -45,7 +51,8 @@ func completeProxyAgentSelection(ids []string) bool {
 
 func resolveProxyUpAgents(opts InitOptions) []string {
 	ids := resolveProxyAgents(opts)
-	var out []string
+	// Non-nil: a nil agent list means all agents downstream.
+	out := []string{}
 	for _, id := range ids {
 		if id == "copilot" {
 			if agents.CopilotCLIProxyApplicable() || agents.CopilotVSCodeProxyApplicable() {
@@ -178,6 +185,7 @@ func RunProxyUp(opts InitOptions) int {
 	headroomAgents := resolveHeadroomProxyAgents(InitOptions{Agents: selectedAgents})
 	grokSelected := hasGrokAgent(selectedAgents) && agents.ProxyAgentApplicable("grok")
 	if len(headroomAgents) == 0 && !grokSelected {
+		util.L.Raw("  " + util.C.Gray("No agents wired."))
 		return 0
 	}
 	if err := validateProxyUpAgents(selectedAgents); err != nil {
@@ -449,7 +457,7 @@ func RunProxyDown(opts InitOptions) int {
 	wiredBefore := map[string]bool{}
 	copilotBefore := false
 	var copilotSnapshot agents.CopilotProxySnapshot
-	if contains(resolveProxyAgents(opts), "copilot") {
+	if contains(proxyAgents, "copilot") {
 		copilotBefore = agents.CopilotProxyWired()
 		if copilotBefore {
 			copilotSnapshot, err = agents.SnapshotCopilotProxy()
