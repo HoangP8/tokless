@@ -78,7 +78,7 @@ var principles = &core.ToolManifest{
 		"antigravity": principlesWireFor("antigravity"),
 		"copilot": func(opts core.RunOpts) (bool, error) {
 			ok, err := principlesWireFor("copilot")(opts)
-			if ok {
+			if ok && !opts.DryRun {
 				agents.SyncCopilotIdeInstructions()
 			}
 			return ok, err

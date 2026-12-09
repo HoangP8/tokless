@@ -169,7 +169,16 @@ func claudeMcpToolNames(toolID string) []string {
 	return nil
 }
 
+// ProjectLocalDisabled is set for an init --no-project run, for code paths that take no RunOpts:
+// Claude project-local settings, the Codex project hook scan in verification, legacy Kilo project
+// files, and Copilot VS Code files (.vscode/, .github/). Under it, Copilot IDE writes and removals
+// are no-ops and Copilot IDE checks report the state wiring would leave, so verification skips them.
+var ProjectLocalDisabled bool
+
 func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
+	if ProjectLocalDisabled {
+		return
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return
@@ -418,6 +427,9 @@ func DisallowClaudeMcpTool(toolID string) {
 
 // AllowClaudeBashPatternProjectLocal adds a Bash(specifier) entry to project-local settings.
 func AllowClaudeBashPatternProjectLocal(pattern string) {
+	if ProjectLocalDisabled {
+		return
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return

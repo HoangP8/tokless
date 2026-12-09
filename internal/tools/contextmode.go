@@ -342,10 +342,16 @@ func ctxUnwireCline(core.RunOpts) (bool, error) {
 // --- Codex ---
 
 func ctxWireCodex(opts core.RunOpts) (bool, error) {
-	return wireCodexManual(), nil
+	if opts.DryRun {
+		util.L.Sub("[dry-run] would add context-mode MCP to codex")
+		return true, nil
+	}
+	return wireCodex(opts.NoProject), nil
 }
 
-func wireCodexManual() bool {
+func wireCodexManual() bool { return wireCodex(false) }
+
+func wireCodex(noProject bool) bool {
 	cx := util.CodexPathsResolved()
 	_ = util.EnsureDir(cx.Dir)
 	if raw, ok := util.ReadFileSafe(cx.Config); ok {
@@ -357,8 +363,12 @@ func wireCodexManual() bool {
 		return false
 	}
 
-	cleanupCodexContextModeHooks()
-	cleanupWorkspaceCodexContextModeMcp(cx.Dir)
+	if noProject {
+		cleanupCodexContextModeHooksInDir(cx.Dir)
+	} else {
+		cleanupCodexContextModeHooks()
+		cleanupWorkspaceCodexContextModeMcp(cx.Dir)
+	}
 	writeCodexAgentsMd()
 
 	return mcpHas("codex", "context-mode", false)
@@ -524,7 +534,11 @@ func ctxUnwireCodex(opts core.RunOpts) (bool, error) {
 		return true, nil
 	}
 	mcpRemove("codex", "context-mode")
-	cleanupCodexContextModeHooks()
+	if opts.NoProject {
+		cleanupCodexContextModeHooksInDir(util.CodexPathsResolved().Dir)
+	} else {
+		cleanupCodexContextModeHooks()
+	}
 	RemoveOwner("codex", "context-mode")
 	return true, nil
 }
@@ -660,7 +674,7 @@ func ctxUnwireAntigravity(opts core.RunOpts) (bool, error) {
 	agents.CleanupDeadIdeHooks()
 	agents.RemoveAntigravityContextModeHook()
 	RemoveOwner("antigravity", "context-mode")
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd, err := os.Getwd(); err == nil && !opts.NoProject {
 		dest := filepath.Join(cwd, "GEMINI.md")
 		if raw, ok := util.ReadFileSafe(dest); ok && strings.Contains(raw, ctxGeminiMarker) {
 			_ = os.Remove(dest)
@@ -781,6 +795,10 @@ func ctxVerifyOpenCodeV2() bool { return ctxVerifyOpenCodeShape(true) }
 
 func codexHookDirs(activeCodexDir string) []string {
 	dirs := []string{activeCodexDir}
+	// VerifyFn takes no options; --no-project runs must not fail on project hooks they leave alone.
+	if agents.ProjectLocalDisabled {
+		return dirs
+	}
 	if cwd, err := os.Getwd(); err == nil {
 		if project := filepath.Join(cwd, ".codex"); project != activeCodexDir {
 			dirs = append(dirs, project)

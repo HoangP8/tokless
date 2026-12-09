@@ -28,7 +28,7 @@ func copilotTransactionPaths() []string {
 	if err != nil {
 		root = filepath.Clean(agents.IdeProjectRoot())
 	}
-	return []string{
+	global := []string{
 		p.McpConfig,
 		agents.CopilotShimDigestPath(),
 		filepath.Join(p.HooksDir, "context-mode.json"),
@@ -36,12 +36,18 @@ func copilotTransactionPaths() []string {
 		filepath.Join(p.HooksDir, "tokless-rtk.json"),
 		p.Instructions,
 		filepath.Join(p.Dir, "permissions-config.json"),
+	}
+	// --no-project never writes IDE files, so rollback must not restore or symlink-check them.
+	if agents.ProjectLocalDisabled {
+		return global
+	}
+	return append(global,
 		filepath.Join(root, ".vscode", "mcp.json"),
 		filepath.Join(root, ".github", "hooks", "context-mode.json"),
 		filepath.Join(root, ".github", "hooks", "tokless-codegraph-index.json"),
 		filepath.Join(root, ".github", "hooks", "tokless-rtk.json"),
 		filepath.Join(root, ".github", "copilot-instructions.md"),
-	}
+	)
 }
 
 func withCopilotTransaction(fn func() error) error {
