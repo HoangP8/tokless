@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +79,15 @@ func TestParseArgsCapturesPositionals(t *testing.T) {
 func TestParseArgsBoolFlagValue(t *testing.T) {
 	if p := parseArgs([]string{"--add=false"}); p.bools["add"] || p.flags["add"] != "" {
 		t.Errorf("--add=false parsed as bools %v flags %v", p.bools, p.flags)
+	}
+	// A non-boolean value must be rejected, never fall back to the default (a real, non-dry run).
+	for _, a := range []string{"--dry-run=yes", "--add=on", "--no-project=1x"} {
+		if p := parseArgs([]string{a, "init"}); len(p.bad) != 1 || p.bools[a[2:strings.IndexByte(a, '=')]] {
+			t.Errorf("parseArgs(%s) bad %v bools %v", a, p.bad, p.bools)
+		}
+	}
+	if got := runProxyCli([]string{"status", "--dry-run=yes"}); got != 2 {
+		t.Errorf("runProxyCli with --dry-run=yes = %d, want 2", got)
 	}
 }
 

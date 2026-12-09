@@ -47,6 +47,15 @@ func TestRunInitAddLeavesFullOrMissingSelection(t *testing.T) {
 	if util.LoadSelection() != nil {
 		t.Fatal("--add created a selection file that would narrow later runs")
 	}
+	if err := util.SaveSelection("full", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if code := RunInit(InitOptions{Agents: []string{"claude"}, Tools: []string{"codegraph"}, Add: true}); code != 0 {
+		t.Fatalf("additive RunInit over full returned %d", code)
+	}
+	if saved := util.LoadSelection(); saved == nil || saved.Mode != "full" {
+		t.Fatalf("--add narrowed a full selection: %+v", saved)
+	}
 }
 
 // TestRunInitNoProjectSkipsRepositorySetup checks that --no-project leaves the cwd repository alone.
@@ -67,9 +76,23 @@ func TestRunInitNoProjectSkipsRepositorySetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(wd) })
-	projectmemSeedProject(InitOptions{NoProject: true}, []*core.ToolManifest{core.GetTool("projectmem")})
-	if util.Exists(filepath.Join(repo, ".projectmem")) {
-		t.Fatal("--no-project created .projectmem")
+	// A fake pjm that creates .projectmem, so a missing guard shows up even without projectmem installed.
+	bin := t.TempDir()
+	name, script := "pjm", "#!/bin/sh\nmkdir .projectmem\n"
+	if util.IsWin {
+		name, script = "pjm.bat", "@mkdir .projectmem\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	pm := []*core.ToolManifest{core.GetTool("projectmem")}
+	before := treeBytes(t, repo)
+	projectmemSeedProject(InitOptions{NoProject: true}, pm)
+	assertTreeUnchanged(t, repo, before)
+	projectmemSeedProject(InitOptions{}, pm)
+	if !util.Exists(filepath.Join(repo, ".projectmem")) {
+		t.Fatal("control run without --no-project did not reach pjm init")
 	}
 }
 
@@ -390,5 +413,49 @@ func TestRunInitAddCursorWithoutSelectionWritesOnlyAddedRules(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(repo, ".cursor", "rules"))
 	if err != nil || len(entries) != 1 || entries[0].Name() != "code-index.mdc" {
 		t.Fatalf("want only code-index.mdc, got %v (err %v)", entries, err)
+	}
+}
+
+// TestRunInitCursorToolFailureKeepsOtherRules checks that one failed tool rolls back only its own Cursor rule.
+func TestRunInitCursorToolFailureKeepsOtherRules(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "cursor")
+	repo := enterRepo(t, map[string]string{})
+	withWireStub(t, "principles", "cursor", func(core.RunOpts) (bool, error) { return false, nil })
+	if code := RunInit(InitOptions{Agents: []string{"cursor"}, Tools: []string{"principles", "codegraph"}}); code != 1 {
+		t.Fatalf("expected exit 1 for a failed wire, got %d", code)
+	}
+	rules := filepath.Join(repo, ".cursor", "rules")
+	if !util.Exists(filepath.Join(rules, "code-index.mdc")) {
+		t.Fatal("a failed tool removed the rule of a wired tool")
+	}
+	if util.Exists(filepath.Join(rules, "principles.mdc")) {
+		t.Fatal("the rule of the failed tool survived")
+	}
+	if !agents.HasCursorProjectRulesHook() {
+		t.Fatal("a failed tool removed the Cursor project-rules hook")
+	}
+}
+
+// TestRunInitAddEveryToolSavesFull checks that --add reaching every tool saves "full", so future tools are wired too.
+func TestRunInitAddEveryToolSavesFull(t *testing.T) {
+	seedInitEnv(t)
+	withSelHome(t)
+	seedAgentInstalled(t, "claude")
+	var rest []string
+	for _, id := range core.ToolIDs() {
+		if id != "principles" {
+			rest = append(rest, id)
+		}
+	}
+	if err := util.SaveSelection("selected", rest); err != nil {
+		t.Fatal(err)
+	}
+	if code := RunInit(InitOptions{Agents: []string{"claude"}, Tools: []string{"principles"}, Add: true}); code != 0 {
+		t.Fatalf("additive RunInit returned %d", code)
+	}
+	if saved := util.LoadSelection(); saved == nil || saved.Mode != "full" {
+		t.Fatalf("--add covering every tool must save full: %+v", saved)
 	}
 }

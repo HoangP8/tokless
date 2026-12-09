@@ -437,7 +437,7 @@ func RunInit(opts InitOptions) int {
 		refused bool
 	}
 	var wireChanges []wireChange
-	var cursorRollback func()
+	var cursorRollback func(failed []string)
 	if contains(requested, "cursor") && !opts.NoProject {
 		workspace, _, err := cursorProjectDir(true)
 		if err != nil {
@@ -450,22 +450,29 @@ func RunInit(opts InitOptions) int {
 				wireLogs["cursor"] = snapshotErr.Error()
 			} else {
 				type cursorRuleRollback struct {
-					path, content string
+					path, content, owner string
 				}
 				var newRules []cursorRuleRollback
 				for _, spec := range util.CursorProjectRuleSpecs() {
 					path := filepath.Join(workspace, ".cursor", "rules", spec.Filename)
 					if !util.Exists(path) {
-						newRules = append(newRules, cursorRuleRollback{path: path, content: util.CursorProjectRuleContent(spec)})
+						newRules = append(newRules, cursorRuleRollback{path: path, content: util.CursorProjectRuleContent(spec), owner: spec.Owner})
 					}
 				}
 				// Restore rewrites ~/.cursor/hooks.json, so dry-run gets no rollback.
 				if !opts.DryRun {
-					cursorRollback = func() {
-						if err := cursorHookSnapshot.Restore(); err != nil {
-							treeSub("Cursor project-rules hook rollback failed: " + err.Error())
+					// failed == nil or a rules failure undoes everything; otherwise only rules of failed tools go.
+					cursorRollback = func(failed []string) {
+						full := failed == nil || contains(failed, "project rules") || contains(failed, "project rules hook")
+						if full {
+							if err := cursorHookSnapshot.Restore(); err != nil {
+								treeSub("Cursor project-rules hook rollback failed: " + err.Error())
+							}
 						}
 						for _, rule := range newRules {
+							if owner := core.GetTool(rule.owner); !full && (owner == nil || !contains(failed, owner.Label)) {
+								continue
+							}
 							if raw, ok := util.ReadFileSafe(rule.path); ok && raw == rule.content {
 								_ = os.Remove(rule.path)
 							}
@@ -498,7 +505,7 @@ func RunInit(opts InitOptions) int {
 		projectmemSeedProject(opts, tools)
 		if cursorFails, ok := failures["cursor"]; ok && (contains(cursorFails, "project rules") || contains(cursorFails, "project rules hook")) {
 			if cursorRollback != nil {
-				cursorRollback()
+				cursorRollback(cursorFails)
 			}
 		}
 		util.SetQuiet(false)
@@ -642,7 +649,7 @@ func RunInit(opts InitOptions) int {
 	}
 	if binaryGone {
 		if cursorRollback != nil {
-			cursorRollback()
+			cursorRollback(nil)
 		}
 		if !autostartBefore && proxyAutostartConfigured() {
 			if err := disableProxyAutostart(); err != nil {
@@ -662,9 +669,9 @@ func RunInit(opts InitOptions) int {
 		}
 		return 1
 	}
-	// Any Cursor failure leaves the saved selection unchanged, so new rules would point at unwired tools.
+	// A failed Cursor tool keeps the saved selection, so its new rule would point at an unwired tool.
 	if len(failures["cursor"]) > 0 && cursorRollback != nil {
-		cursorRollback()
+		cursorRollback(failures["cursor"])
 	}
 	projectmemSeedProject(opts, tools)
 	if len(failures) == 0 && !opts.DryRun {
@@ -715,9 +722,14 @@ func mergeSelectionIfNeeded(tools []*core.ToolManifest, dryRun bool) {
 	if len(ids) == len(saved.Tools) {
 		return
 	}
-	if err := util.SaveSelection("selected", ids); err != nil {
-		util.L.Err("cannot persist tool selection: " + err.Error())
+	var merged []*core.ToolManifest
+	for _, id := range ids {
+		if t := core.GetTool(id); t != nil {
+			merged = append(merged, t)
+		}
 	}
+	// Reuses the "all tools" switch to full, so tools added later are wired too.
+	saveSelectionIfNeeded("selected", merged, false)
 }
 
 // projectmemSeedProject creates .projectmem/ during init so the first agent session has state to inject.

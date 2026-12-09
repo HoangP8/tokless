@@ -20,6 +20,7 @@ type parsedArgs struct {
 	args  []string
 	flags map[string]string
 	bools map[string]bool
+	bad   []string // boolean flags given a non-boolean value
 }
 
 var (
@@ -62,10 +63,14 @@ func parseArgs(argv []string) parsedArgs {
 		if strings.HasPrefix(a, "--") {
 			if eq := strings.IndexByte(a, '='); eq != -1 {
 				// --add=true must not land in flags, where bool readers never look.
-				if b, err := strconv.ParseBool(a[eq+1:]); err == nil && boolFlags[a[2:eq]] {
-					p.bools[a[2:eq]] = b
+				name, val := a[2:eq], a[eq+1:]
+				if !boolFlags[name] {
+					p.flags[name] = val
+				} else if b, err := strconv.ParseBool(val); err == nil {
+					p.bools[name] = b
 				} else {
-					p.flags[a[2:eq]] = a[eq+1:]
+					// --dry-run=yes must not silently run for real.
+					p.bad = append(p.bad, a)
 				}
 			} else if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") && !boolFlags[a[2:]] {
 				p.flags[a[2:]] = argv[i+1]
@@ -106,7 +111,7 @@ func helpText() string {
 		"  --dry-run           Show what would change without writing anything\n" +
 		"  --no-autostart      Do not start the headroom proxy at login (with init)\n" +
 		"  --add               With --tools, add tools without unwiring unselected ones\n" +
-		"  --no-project        Skip per-repository setup in the current directory\n" +
+		"  --no-project        Skip per-repository setup in the current directory (with init)\n" +
 		"  --no-self-update    Run this tokless version without updating it first\n" +
 		"  --uninstall         With disable, also remove tokless-installed binaries/packages\n" +
 		"  --verbose           Show every step\n\n" +
@@ -207,6 +212,10 @@ func proxyHelpText() string {
 // runProxyCli dispatches proxy commands.
 func runProxyCli(argv []string) int {
 	p := parseArgs(argv)
+	if len(p.bad) > 0 {
+		util.L.Err("Invalid boolean value(s): " + strings.Join(p.bad, ", ") + ". Use true or false.")
+		return 2
+	}
 	if p.bools["verbose"] {
 		util.SetVerbose(true)
 	}
@@ -369,6 +378,10 @@ func run() int {
 	}
 
 	p := parseArgs(os.Args[1:])
+	if len(p.bad) > 0 {
+		util.L.Err("Invalid boolean value(s): " + strings.Join(p.bad, ", ") + ". Use true or false.")
+		return 2
+	}
 	if p.bools["verbose"] {
 		util.SetVerbose(true)
 	}
