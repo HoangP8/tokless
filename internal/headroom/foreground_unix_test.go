@@ -51,6 +51,27 @@ func TestRunHeadroomForegroundRecordsResolvedBinary(t *testing.T) {
 	}
 }
 
+// Autostart launches skip StartProxy, so the exec path must patch headroom itself (#76).
+func TestRunHeadroomForegroundPatchesCloudCodeBeforeExec(t *testing.T) {
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	paths := writeAntigravitySandboxFixture(t)
+	oldExec := proxyExec
+	t.Cleanup(func() { proxyExec = oldExec })
+	execed := false
+	proxyExec = func(string, []string, []string) error {
+		execed = true
+		assertNoAntigravitySandboxRoute(t, paths)
+		return errors.New("stop test exec")
+	}
+	if err := runHeadroomForeground(filepath.Join(t.TempDir(), "headroom"), []string{"proxy"}); err == nil {
+		t.Fatal("runHeadroomForeground unexpectedly succeeded")
+	}
+	if !execed {
+		t.Fatal("headroom was not launched")
+	}
+}
+
 func TestRunProxyForegroundPersistsRuntimeBeforeExec(t *testing.T) {
 	util.SetHomeOverride(t.TempDir())
 	t.Cleanup(func() { util.SetHomeOverride("") })

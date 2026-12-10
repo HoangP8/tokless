@@ -120,6 +120,7 @@ func runHeadroomSupervised(bin string, args []string) error {
 		released = true
 		return nil
 	}
+	applyCloudCodePatch() // autostart launches never pass through StartProxy
 	cmd := exec.Command(bin, args...)
 	cmd.Env = proxyDaemonEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

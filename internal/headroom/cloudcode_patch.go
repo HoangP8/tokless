@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -11,11 +12,54 @@ import (
 const cloudCodePatchMarker = "gemini:tool_schema_compaction"
 
 func cloudCodePatchRoots() []string {
+	return headroomSourceGlobs("proxy", "handlers", "gemini.py")
+}
+
+// headroomSourceGlobs matches a headroom package file in the POSIX and Windows uv tool layouts.
+func headroomSourceGlobs(rel ...string) []string {
 	tools := util.HeadroomPathsResolved().Tools
 	return []string{
-		filepath.Join(tools, "headroom-ai", "lib", "python*", "site-packages", "headroom", "proxy", "handlers", "gemini.py"),
-		filepath.Join(tools, "headroom-ai", "Lib", "site-packages", "headroom", "proxy", "handlers", "gemini.py"),
+		filepath.Join(append([]string{tools, "headroom-ai", "lib", "python*", "site-packages", "headroom"}, rel...)...),
+		filepath.Join(append([]string{tools, "headroom-ai", "Lib", "site-packages", "headroom"}, rel...)...),
 	}
+}
+
+// cloudCodeUpstreamFixes drop headroom's Antigravity sandbox host, which Google has locked
+// down (UberProxy 4065), so every Antigravity route honors --cloudcode-api-url (#76).
+var cloudCodeUpstreamFixes = []struct {
+	rel      []string
+	old, new string
+}{
+	{
+		[]string{"proxy", "handlers", "gemini.py"},
+		"        if is_antigravity:\n            return ANTIGRAVITY_DAILY_API_URL\n        return getattr(self, \"CLOUDCODE_API_URL\"",
+		"        return getattr(self, \"CLOUDCODE_API_URL\"",
+	},
+	{
+		[]string{"providers", "cloudcode", "runtime.py"},
+		"    if is_antigravity_user_agent(user_agent):\n        return ANTIGRAVITY_DAILY_API_URL\n    return default_target\n",
+		"    return default_target\n",
+	},
+}
+
+// replaceOnceInFile rewrites old to new when old appears exactly once; anything else is a no-op.
+func replaceOnceInFile(path, old, new string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Count(data, []byte(old)) != 1 {
+		return false, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	patched := bytes.Replace(data, []byte(old), []byte(new), 1)
+	if err := util.WriteFileAtomic(path, string(patched), info.Mode().Perm()); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func patchCloudCodeGemini(path string) (bool, error) {
@@ -65,6 +109,25 @@ func applyCloudCodePatch() bool {
 				continue
 			}
 			changed = changed || patched
+		}
+	}
+	for _, fix := range cloudCodeUpstreamFixes {
+		for _, pattern := range headroomSourceGlobs(fix.rel...) {
+			paths, err := filepath.Glob(pattern)
+			if err != nil {
+				continue
+			}
+			for _, path := range paths {
+				patched, err := replaceOnceInFile(path, fix.old, fix.new)
+				if err != nil {
+					util.L.Sub("headroom Cloud Code upstream fix skipped: " + err.Error())
+					continue
+				}
+				changed = changed || patched
+				if data, ok := util.ReadFileSafe(path); ok && strings.Contains(data, "return ANTIGRAVITY_DAILY_API_URL") {
+					util.L.Sub("headroom still routes Antigravity to the sandbox host; upstream fix did not match " + path)
+				}
+			}
 		}
 	}
 	return changed

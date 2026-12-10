@@ -17,6 +17,7 @@ func runHeadroomForeground(bin string, args []string) error {
 	if err := writeProxySupervisedState(os.Getpid(), bin, args, nil, identity.Start); err != nil {
 		return err
 	}
+	applyCloudCodePatch() // autostart launches never pass through StartProxy
 	if err := proxyExec(bin, append([]string{bin}, args...), proxyDaemonEnv()); err != nil {
 		_ = clearProxySupervisedState()
 		return err
