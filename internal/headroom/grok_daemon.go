@@ -139,17 +139,29 @@ func StartGrokOAuthProxy() error {
 	identity, err := verifyIdentityWithRetry(cmd.Process.Pid, bin, args)
 	if err != nil {
 		if identity.Executable == "" {
-			return cleanupUnverifiedChild(cmd.Process, fmt.Errorf("grok proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err))
+			cause := fmt.Errorf("grok proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err)
+			if line := lastLogLine(logFile); line != "" {
+				cause = fmt.Errorf("%w: %s", cause, line)
+			}
+			return cleanupUnverifiedChild(cmd.Process, cause)
 		}
 		return fmt.Errorf("grok proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err)
 	}
 	if err := proxyWrite(pidFile, proxyOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start}); err != nil {
 		return grokRollbackWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("grok proxy ownership record: %w", err))
 	}
+	pidRaw, pidExists := util.ReadFileSafe(pidFile)
 	deadline := proxyNow().Add(proxyReadyTimeout)
 	for proxyNow().Before(deadline) {
+		if err := startupExitError(cmd.Process, "grok proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+			return err
+		}
 		current, identityErr := proxyIdentity(cmd.Process.Pid)
 		if identityErr != nil || current.Start != identity.Start || !current.matches(bin, args) {
+			// The child may have exited after the check above; report that instead.
+			if err := startupExitError(cmd.Process, "grok proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+				return err
+			}
 			return grokRollbackWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("grok proxy identity changed during startup"))
 		}
 		if grokProxyLiveZProbe(proxyProbeTimeout) {

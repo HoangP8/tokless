@@ -98,17 +98,29 @@ func StartCopilotProxy() error {
 	identity, err := verifyIdentityWithRetry(cmd.Process.Pid, bin, args)
 	if err != nil {
 		if identity.Executable == "" {
-			return cleanupUnverifiedChild(cmd.Process, fmt.Errorf("copilot proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err))
+			cause := fmt.Errorf("copilot proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err)
+			if line := lastLogLine(logFile); line != "" {
+				cause = fmt.Errorf("%w: %s", cause, line)
+			}
+			return cleanupUnverifiedChild(cmd.Process, cause)
 		}
 		return fmt.Errorf("copilot proxy startup identity unavailable; refusing to signal pid %d: %w", cmd.Process.Pid, err)
 	}
 	if err := proxyWrite(pidFile, proxyOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start}); err != nil {
 		return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy ownership record: %w", err))
 	}
+	pidRaw, pidExists := util.ReadFileSafe(pidFile)
 	deadline := proxyNow().Add(proxyReadyTimeout)
 	for proxyNow().Before(deadline) {
+		if err := startupExitError(cmd.Process, "copilot proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+			return err
+		}
 		current, identityErr := proxyIdentity(cmd.Process.Pid)
 		if identityErr != nil || current.Start != identity.Start || !current.matches(bin, args) {
+			// The child may have exited after the check above; report that instead.
+			if err := startupExitError(cmd.Process, "copilot proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+				return err
+			}
 			return rollbackCopilotProxy(cmd.Process, pidFile, &identity, fmt.Errorf("copilot proxy identity changed during startup"))
 		}
 		if copilotProxyLiveProbe(proxyProbeTimeout) {

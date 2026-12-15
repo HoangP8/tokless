@@ -64,6 +64,7 @@ var (
 	proxyNow             = time.Now
 	proxyServingPIDProbe = proxyServingPID
 	proxyProcessEnv      = readProcessEnv
+	proxyChildExited     = childExited
 )
 
 func ProxyPort() int         { return util.HeadroomProxyPort() }
@@ -368,6 +369,41 @@ func ResolveHeadroomBin() string {
 		return util.HeadroomBin()
 	}
 	return util.Which("headroom")
+}
+
+// lastLogLine returns the last non-empty line of path, capped at 300 bytes.
+func lastLogLine(path string) string {
+	raw, _ := util.ReadFileSafe(path)
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	if len(line) > 300 {
+		line = strings.ToValidUTF8(line[:300], "")
+	}
+	return line
+}
+
+// startupExitError returns nil while proc is alive. Once the child has exited,
+// it reports the exit with the last log line and removes pidFile only when it
+// still holds this start's record, without signalling the possibly-reused PID.
+func startupExitError(proc *os.Process, name, pidFile, pidRaw string, pidExists bool, logFile string) error {
+	exited, status := proxyChildExited(proc)
+	if !exited {
+		return nil
+	}
+	msg := name + " exited during startup"
+	if status != "" {
+		msg += " (" + status + ")"
+	}
+	if line := lastLogLine(logFile); line != "" {
+		msg += ": " + line
+	}
+	err := errors.New(msg + " — see " + logFile)
+	if pidExists && proxyFileMatches(pidFile, pidRaw, pidExists) {
+		if rmErr := os.Remove(pidFile); rmErr != nil && !os.IsNotExist(rmErr) {
+			err = errors.Join(err, fmt.Errorf("remove ownership record: %w", rmErr))
+		}
+	}
+	return err
 }
 
 func ProxyRunning() bool { return proxyLiveZProbe(proxyProbeTimeout) }
@@ -954,10 +990,14 @@ func StartProxy() error {
 	pid := cmd.Process.Pid
 	identity, err := verifyIdentityWithRetry(pid, bin, args)
 	if err != nil {
+		cause := fmt.Errorf("headroom proxy startup identity unavailable; refusing to signal pid %d: %w", pid, err)
 		if identity.Executable == "" {
-			return cleanupUnverifiedChild(cmd.Process, fmt.Errorf("headroom proxy startup identity unavailable; refusing to signal pid %d: %w", pid, err))
+			if line := lastLogLine(logFile); line != "" {
+				cause = fmt.Errorf("%w: %s", cause, line)
+			}
+			return cleanupUnverifiedChild(cmd.Process, cause)
 		}
-		return fmt.Errorf("headroom proxy startup identity unavailable; refusing to signal pid %d: %w", pid, err)
+		return cause
 	}
 	if err := proxyWrite(pidFile, proxyOwnership{
 		PID:             pid,
@@ -968,9 +1008,13 @@ func StartProxy() error {
 	}); err != nil {
 		return rollbackProxyWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("headroom proxy ownership record: %w", err))
 	}
+	pidRaw, pidExists := util.ReadFileSafe(pidFile)
 	util.L.Sub("headroom proxy on " + ProxyURL() + " (semantic cache off; log: " + logFile + ")")
 	deadline := proxyNow().Add(headroomProxyReadyTimeout)
 	for proxyNow().Before(deadline) {
+		if err := startupExitError(cmd.Process, "headroom proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
+			return err
+		}
 		current, identityErr := proxyIdentity(pid)
 		if proxyLiveZProbe(proxyProbeTimeout) && identityErr == nil && current.Start == identity.Start && current.matches(bin, args) {
 			if !current.equal(identity) {
