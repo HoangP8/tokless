@@ -65,6 +65,24 @@ func HeadroomReceiptPython() string {
 	return ""
 }
 
+// HeadroomSitePackages returns the managed headroom env's site-packages dir.
+// The POSIX dir carries the Python minor, which changes when the env is rebuilt.
+func HeadroomSitePackages() string {
+	env := filepath.Join(HeadroomPathsResolved().Tools, "headroom-ai")
+	if IsWin {
+		return filepath.Join(env, "Lib", "site-packages")
+	}
+	if py := HeadroomReceiptPython(); py != "" {
+		if dir := filepath.Join(env, "lib", "python"+py, "site-packages"); Exists(dir) {
+			return dir
+		}
+	}
+	if matches, _ := filepath.Glob(filepath.Join(env, "lib", "python*", "site-packages")); len(matches) > 0 {
+		return matches[0]
+	}
+	return filepath.Join(env, "lib", "python3.13", "site-packages")
+}
+
 func HeadroomUVBootstrapEnv() []string {
 	p := HeadroomPathsResolved()
 	return append(HeadroomEnv(), "UV_INSTALL_DIR="+filepath.Dir(p.UV), "UV_NO_MODIFY_PATH=1")

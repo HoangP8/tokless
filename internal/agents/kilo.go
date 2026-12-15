@@ -732,7 +732,7 @@ func removeKiloProxyLocked() bool {
 	configRaw, configExists := util.ReadFileSafe(p.Config)
 	stashRaw, stashExists := util.ReadFileSafe(proxyRouteStashPath("kilo"))
 	legacyRemoved := removeKiloNativeLocked()
-	pluginWired := kiloTransportPluginWired()
+	pluginWired := kiloTransportPluginPresent()
 	pluginRemoved := removeKiloTransportPlugin()
 	if pluginWired && !pluginRemoved {
 		if configExists {

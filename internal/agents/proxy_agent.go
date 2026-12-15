@@ -120,6 +120,18 @@ func ProxyAgentWired(id string) bool {
 	return spec.Wired()
 }
 
+// ProxyAgentPresent reports whether id has a tokless-managed proxy entry,
+// including one that still points at an older runtime path.
+func ProxyAgentPresent(id string) bool {
+	switch {
+	case id == "opencode", id == "opencode2" && openCodeV2SharesV1Config():
+		return openCodeProxyPresent()
+	case id == "kilo":
+		return kiloTransportPluginPresent()
+	}
+	return ProxyAgentWired(id)
+}
+
 // ProxyReadiness classifies why an agent is or is not proxy-ready.
 type ProxyReadiness int
 

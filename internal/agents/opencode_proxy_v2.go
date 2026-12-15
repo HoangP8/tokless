@@ -426,7 +426,7 @@ func removeOpenCodeProxyV2Locked() (bool, error) {
 		mirrorRemoved = mirrorRemoved || removed
 	}
 	pluginRemoved := removeOpenCodeTransportPluginIn(target)
-	if !pluginRemoved && openCodeTransportPluginWiredIn(target) {
+	if !pluginRemoved && openCodeTransportPluginPresentIn(target) {
 		var errs []error
 		for path, raw := range providerFiles {
 			if err := util.WriteFile(path, raw); err != nil {

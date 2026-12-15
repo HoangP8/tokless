@@ -125,3 +125,46 @@ func TestHeadroomVersionFollowsManagedEnv(t *testing.T) {
 		t.Fatalf("installed: got %v, want managed 0.5.15", v)
 	}
 }
+
+func TestHeadroomReceiptPythonAndSitePackages(t *testing.T) {
+	home := t.TempDir()
+	SetHomeOverride(home)
+	t.Cleanup(func() { SetHomeOverride("") })
+	env := filepath.Join(HeadroomPathsResolved().Tools, "headroom-ai")
+	if got := HeadroomReceiptPython(); got != "" {
+		t.Fatalf("no receipt: got %q", got)
+	}
+	if IsWin {
+		if got, want := HeadroomSitePackages(), filepath.Join(env, "Lib", "site-packages"); got != want {
+			t.Fatalf("windows site-packages: got %q, want %q", got, want)
+		}
+		return
+	}
+	if got, want := HeadroomSitePackages(), filepath.Join(env, "lib", "python3.13", "site-packages"); got != want {
+		t.Fatalf("default site-packages: got %q, want %q", got, want)
+	}
+	site314 := filepath.Join(env, "lib", "python3.14", "site-packages")
+	if err := os.MkdirAll(site314, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := HeadroomSitePackages(); got != site314 {
+		t.Fatalf("glob site-packages: got %q, want %q", got, site314)
+	}
+	receipt := "[tool]\nrequirements = [{ name = \"headroom-ai\", extras = [\"proxy\"], specifier = \">=0.34.0\" }]\npython = \"3.12\"\n"
+	if err := os.WriteFile(filepath.Join(env, "uv-receipt.toml"), []byte(receipt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := HeadroomReceiptPython(); got != "3.12" {
+		t.Fatalf("receipt python: got %q, want 3.12", got)
+	}
+	if got := HeadroomSitePackages(); got != site314 {
+		t.Fatalf("receipt dir missing must fall back to the existing dir: got %q", got)
+	}
+	site312 := filepath.Join(env, "lib", "python3.12", "site-packages")
+	if err := os.MkdirAll(site312, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := HeadroomSitePackages(); got != site312 {
+		t.Fatalf("receipt site-packages: got %q, want %q", got, site312)
+	}
+}

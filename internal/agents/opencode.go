@@ -425,7 +425,7 @@ func removeOpenCodeProxyLocked() (bool, error) {
 	for id := range stashed {
 		routeIDs["opencode:"+id] = true
 	}
-	pluginWired := openCodeTransportPluginWired()
+	pluginWired := openCodeTransportPluginPresentIn(openCodeV1ConfigTarget())
 	configPath := util.OpenCodePathsResolved().Config
 	configRaw, configExists := util.ReadFileSafe(configPath)
 	retrieveRaw, retrieveExists := util.ReadFileSafe(openCodeRetrieveStatePath())
@@ -482,15 +482,14 @@ func OpenCodeProxySatisfied() bool {
 	return OpenCodeProxyWired()
 }
 
+// openCodeProxyPresent reports a managed transport plugin entry even when it
+// still points at an older Python minor.
+func openCodeProxyPresent() bool {
+	return openCodeTransportPluginPresentIn(openCodeV1ConfigTarget()) && openCodeRetrieveToolDisabled()
+}
+
 func openCodeHeadroomPluginDir() string {
-	p := util.HeadroomPathsResolved()
-	root := filepath.Join(p.Tools, "headroom-ai")
-	if util.IsWin {
-		root = filepath.Join(root, "Lib", "site-packages")
-	} else {
-		root = filepath.Join(root, "lib", "python3.13", "site-packages")
-	}
-	return filepath.Join(root, "headroom", "providers", "opencode", "_dist")
+	return filepath.Join(util.HeadroomSitePackages(), "headroom", "providers", "opencode", "_dist")
 }
 
 // openCodeTransportPluginPath returns the headroom bundle the wrapper imports.
@@ -602,20 +601,35 @@ func openCodeTransportPluginEntryMerged(entry []any, existing any) ([]any, bool)
 	return []any{entry[0], merged}, oldProxy != proxyURL || oldGateway != gateway
 }
 
+// isManagedHeadroomPluginURL reports whether url is the file:// URL of fileName
+// in the managed headroom env under any POSIX Python minor, so entries left on
+// an older minor are still found.
+func isManagedHeadroomPluginURL(url, fileName string) bool {
+	prefix := "file://" + filepath.ToSlash(filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "lib", "python"))
+	minor, ok := strings.CutPrefix(url, prefix)
+	if !ok {
+		return false
+	}
+	minor, ok = strings.CutSuffix(minor, "/site-packages/headroom/providers/opencode/_dist/"+fileName)
+	return ok && minor != "" && !strings.Contains(minor, "/")
+}
+
 func isOpenCodeTransportPluginPathEntry(v any) bool {
 	entry, ok := v.([]any)
 	if !ok || len(entry) != 2 {
 		return false
 	}
 	path, _ := entry[0].(string)
-	return path == openCodeTransportPluginURL()
+	return path == openCodeTransportPluginURL() || isManagedHeadroomPluginURL(path, "tokless-byok.js")
 }
 
 func isOpenCodeTransportPluginEntry(v any) bool {
 	return isOpenCodeTransportPluginEntryFor(openCodeV1ConfigTarget(), v)
 }
 
-func isOpenCodeTransportPluginEntryFor(target openCodeTransportTarget, v any) bool {
+// isOpenCodeTransportPluginManagedEntryFor also accepts an entry left on an
+// older Python minor.
+func isOpenCodeTransportPluginManagedEntryFor(target openCodeTransportTarget, v any) bool {
 	if !isOpenCodeTransportPluginPathEntry(v) {
 		return false
 	}
@@ -626,6 +640,10 @@ func isOpenCodeTransportPluginEntryFor(target openCodeTransportTarget, v any) bo
 	}
 	proxyURL, _ := options.Get("proxyUrl")
 	return proxyURL == util.BYOKGatewayEndpoint() || proxyURL == strings.TrimSuffix(ProxyEndpointFor(target.agentID), "/v1")
+}
+
+func isOpenCodeTransportPluginEntryFor(target openCodeTransportTarget, v any) bool {
+	return isOpenCodeTransportPluginManagedEntryFor(target, v) && v.([]any)[0] == openCodeTransportPluginURL()
 }
 
 // openCodeTransportEntryHasRoutes reports whether a managed plugin entry carries routes or upstreams.
@@ -985,7 +1003,7 @@ func openCodeTransportPluginWired() bool {
 	return openCodeTransportPluginWiredIn(openCodeV1ConfigTarget())
 }
 
-func openCodeTransportPluginWiredIn(target openCodeTransportTarget) bool {
+func openCodeTransportPluginFoundIn(target openCodeTransportTarget, match func(openCodeTransportTarget, any) bool) bool {
 	raw, ok := util.ReadFileSafe(target.file)
 	if !ok || util.HasJSONCComments(raw) {
 		return false
@@ -1003,11 +1021,21 @@ func openCodeTransportPluginWiredIn(target openCodeTransportTarget) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if isOpenCodeTransportPluginEntryFor(target, entry) {
+		if match(target, entry) {
 			return true
 		}
 	}
 	return false
+}
+
+func openCodeTransportPluginWiredIn(target openCodeTransportTarget) bool {
+	return openCodeTransportPluginFoundIn(target, isOpenCodeTransportPluginEntryFor)
+}
+
+// openCodeTransportPluginPresentIn also accepts a managed entry left on an
+// older Python minor, so resync and unwire still find it.
+func openCodeTransportPluginPresentIn(target openCodeTransportTarget) bool {
+	return openCodeTransportPluginFoundIn(target, isOpenCodeTransportPluginManagedEntryFor)
 }
 
 func openCodeRetrieveToolDisabled() bool {

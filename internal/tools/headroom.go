@@ -70,7 +70,7 @@ func headroomWire(agent string) core.AgentFn {
 				}
 			}
 		}
-		wasWired := agents.ProxyAgentWired(agent)
+		wasWired := agents.ProxyAgentPresent(agent)
 		rollback := func() error {
 			var rollbackErrs []error
 			if !wasWired && agents.ProxyAgentWired(agent) && !agents.RemoveProxyAgent(agent) {
@@ -134,7 +134,7 @@ func headroomUnwire(agent string) core.AgentFn {
 		if !headroomWired(agent) {
 			return false, nil
 		}
-		if !agents.ProxyAgentWired(agent) {
+		if !agents.ProxyAgentPresent(agent) {
 			return false, nil
 		}
 		releaseLifecycle, err := acquireProxyLifecycleLock()
@@ -142,13 +142,13 @@ func headroomUnwire(agent string) core.AgentFn {
 			return false, fmt.Errorf("proxy lifecycle lock: %w", err)
 		}
 		defer releaseLifecycle()
-		if !headroomWired(agent) || !agents.ProxyAgentWired(agent) {
+		if !headroomWired(agent) || !agents.ProxyAgentPresent(agent) {
 			return false, nil
 		}
 		if !agents.RemoveProxyAgent(agent) {
 			return false, fmt.Errorf("%s proxy unwire failed — removal did not take effect", agent)
 		}
-		if agents.ProxyAgentWired(agent) {
+		if agents.ProxyAgentPresent(agent) {
 			return false, fmt.Errorf("%s proxy unwire incomplete — managed wiring remains", agent)
 		}
 		return true, nil
@@ -182,6 +182,7 @@ var headroom = &core.ToolManifest{
 	Homepage: "https://github.com/headroomlabs-ai/headroom", InstallHint: "Tokless-managed uv tool: headroom-ai[proxy] (Python 3.13).",
 	Channel: core.ChannelUV, Install: headroompkg.EnsureInstalled,
 	WireFor: map[string]core.AgentFn{}, UnwireFor: map[string]core.AgentFn{}, VerifyFor: map[string]core.VerifyFn{},
+	WiredAnyFor: map[string]core.VerifyFn{},
 }
 
 // WireHeadroomTools wires proxy config after agents register.
@@ -192,6 +193,12 @@ func WireHeadroomTools() {
 
 		headroom.VerifyFor[agent] = func(agent string) core.VerifyFn {
 			return func() *bool { return core.BoolPtr(headroomVerify(agent)) }
+		}(agent)
+	}
+	// Presence includes entries left on an older Python minor, so update resync rewrites them.
+	for _, agent := range []string{"opencode", "opencode2", "kilo"} {
+		headroom.WiredAnyFor[agent] = func(agent string) core.VerifyFn {
+			return func() *bool { return core.BoolPtr(agents.ProxyAgentPresent(agent)) }
 		}(agent)
 	}
 }

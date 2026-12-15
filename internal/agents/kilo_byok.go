@@ -160,11 +160,13 @@ func kiloTransportPluginEntry() string {
 }
 
 // isKiloTransportPluginEntry matches the current platform entry, the file://
-// form (unix self-heal), and the legacy tuple form so it can be rewritten.
+// form (unix self-heal), managed paths from any POSIX Python minor, and the
+// legacy tuple form so it can be rewritten.
 func isKiloTransportPluginEntry(v any) bool {
 	switch entry := v.(type) {
 	case string:
-		return entry == kiloTransportPluginEntry() || entry == kiloTransportPluginURL()
+		return entry == kiloTransportPluginEntry() || entry == kiloTransportPluginURL() ||
+			isManagedHeadroomPluginURL(entry, "tokless-byok.kilo.js")
 	case []any:
 		return isOpenCodeTransportPluginPathEntry(entry)
 	default:
@@ -201,7 +203,7 @@ func kiloTransportPluginWrapper() string {
 	return b.String()
 }
 
-func kiloTransportPluginWired() bool {
+func kiloTransportPluginFound(match func(any) bool) bool {
 	raw, ok := util.ReadFileSafe(kiloTransportPluginTarget())
 	if !ok || util.HasJSONCComments(raw) {
 		return false
@@ -219,11 +221,22 @@ func kiloTransportPluginWired() bool {
 		return false
 	}
 	for _, entry := range entries {
-		if s, ok := entry.(string); ok && (s == kiloTransportPluginEntry() || s == kiloTransportPluginURL()) {
-			return util.Exists(kiloTransportPluginPath())
+		if match(entry) {
+			return true
 		}
 	}
 	return false
+}
+
+func kiloTransportPluginWired() bool {
+	current := func(v any) bool { return v == kiloTransportPluginEntry() || v == kiloTransportPluginURL() }
+	return kiloTransportPluginFound(current) && util.Exists(kiloTransportPluginPath())
+}
+
+// kiloTransportPluginPresent also accepts a managed entry left on an older
+// Python minor or in the legacy tuple form, so resync and unwire still find it.
+func kiloTransportPluginPresent() bool {
+	return kiloTransportPluginFound(isKiloTransportPluginEntry)
 }
 
 func configureKiloTransportPlugin() (bool, string) {
@@ -281,7 +294,7 @@ func configureKiloTransportPlugin() (bool, string) {
 				changed = true
 				continue
 			}
-			if _, isString := entry.(string); !isString {
+			if entry != kiloTransportPluginEntry() {
 				changed = true
 			}
 			next = append(next, kiloTransportPluginEntry())
