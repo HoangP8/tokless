@@ -734,8 +734,14 @@ func pjmOutputSnippet(out []byte) string {
 var projectmemTools = agents.ProjectmemMcpToolNames
 
 func projectmemEnsureInstalled(opts core.RunOpts) (bool, error) {
+	args := []string{"tool", "install", "projectmem"}
+	if opts.Upgrade {
+		// Without --upgrade uv keeps an existing install as-is (#77).
+		args = []string{"tool", "install", "--upgrade", "projectmem"}
+	}
+	command := "uv " + strings.Join(args, " ")
 	if opts.DryRun {
-		util.L.Sub("[dry-run] would install projectmem (uv tool install projectmem)")
+		util.L.Sub("[dry-run] would install projectmem (" + command + ")")
 		return true, nil
 	}
 	if util.Which("pjm") != "" && util.Which("pjm-mcp") != "" && !opts.Upgrade {
@@ -745,12 +751,12 @@ func projectmemEnsureInstalled(opts core.RunOpts) (bool, error) {
 	defer cancel()
 	uv, err := util.EnsureUV(ctx)
 	if err != nil {
-		return false, fmt.Errorf("%w; install uv, then: uv tool install projectmem", err)
+		return false, fmt.Errorf("%w; install uv, then: %s", err, command)
 	}
-	cmd := exec.CommandContext(ctx, uv, "tool", "install", "projectmem")
+	cmd := exec.CommandContext(ctx, uv, args...)
 	cmd.Env = projectmemChildEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("uv tool install projectmem: %w: %s", err, pjmOutputSnippet(out))
+		return false, fmt.Errorf("%s: %w: %s", command, err, pjmOutputSnippet(out))
 	}
 	return util.Which("pjm-mcp") != "", nil
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -49,6 +50,67 @@ func TestProjectmemEnsureInstalledBootstrapsUV(t *testing.T) {
 	}
 	if !util.Exists(pjmMcp) {
 		t.Fatalf("fake uv did not run projectmem install; %s missing", pjmMcp)
+	}
+}
+
+// TestProjectmemEnsureInstalledPassesUpgrade: #77, `tokless update` must ask uv
+// to upgrade an existing projectmem; a plain install keeps the old version.
+func TestProjectmemEnsureInstalledPassesUpgrade(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fixture is unix-only")
+	}
+	chmod, err := exec.LookPath("chmod")
+	if err != nil {
+		t.Skip("chmod not found")
+	}
+	for _, tc := range []struct {
+		name    string
+		upgrade bool
+		want    string
+	}{
+		{"install", false, "tool install projectmem"},
+		{"upgrade", true, "tool install --upgrade projectmem"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+			t.Setenv("TOKLESS_TEST", "1")
+			util.SetHomeOverride(dir)
+			t.Cleanup(func() { util.SetHomeOverride("") })
+
+			argv := filepath.Join(dir, "argv")
+			shim := "#!/bin/sh\nexit 0\n"
+			fakeUV := "#!/bin/sh\n" +
+				"echo \"$*\" > " + util.ShQuote(argv) + "\n" +
+				"printf '%s' " + util.ShQuote(shim) + " > " + util.ShQuote(filepath.Join(dir, "pjm")) + "\n" +
+				"printf '%s' " + util.ShQuote(shim) + " > " + util.ShQuote(filepath.Join(dir, "pjm-mcp")) + "\n" +
+				util.ShQuote(chmod) + " 0755 " + util.ShQuote(filepath.Join(dir, "pjm")) + " " + util.ShQuote(filepath.Join(dir, "pjm-mcp")) + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "uv"), []byte(fakeUV), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.upgrade {
+				// Already installed: the upgrade must still run uv.
+				for _, name := range []string{"pjm", "pjm-mcp"} {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(shim), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			ok, err := projectmemEnsureInstalled(core.RunOpts{Upgrade: tc.upgrade})
+			if err != nil || !ok {
+				t.Fatalf("projectmemEnsureInstalled: ok=%v err=%v", ok, err)
+			}
+			got, err := os.ReadFile(argv)
+			if err != nil {
+				t.Fatalf("fake uv not run: %v", err)
+			}
+			if strings.TrimSpace(string(got)) != tc.want {
+				t.Fatalf("uv argv = %q, want %q", strings.TrimSpace(string(got)), tc.want)
+			}
+		})
 	}
 }
 
