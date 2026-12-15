@@ -21,14 +21,16 @@ func isolateCopilotProxyOps(t *testing.T) {
 	oldIdentity, oldKill := proxyIdentity, proxyKill
 	oldWrite, oldGone := proxyWrite, proxyGone
 	oldWait, oldSleep, oldNow := proxyWait, proxySleep, proxyNow
-	oldFind := proxyFindProcess
+	oldFind, oldChildExited := proxyFindProcess, proxyChildExited
 	proxyFindProcess = func(pid int) (*os.Process, error) { return &os.Process{Pid: pid}, nil }
+	// Fake PIDs look exited to the real Windows check; keep the child alive.
+	proxyChildExited = func(*os.Process) (bool, string) { return false, "" }
 	t.Cleanup(func() {
 		copilotProxyLiveProbe, proxySpawn = oldProbe, oldSpawn
 		proxyIdentity, proxyKill = oldIdentity, oldKill
 		proxyWrite, proxyGone = oldWrite, oldGone
 		proxyWait, proxySleep, proxyNow = oldWait, oldSleep, oldNow
-		proxyFindProcess = oldFind
+		proxyFindProcess, proxyChildExited = oldFind, oldChildExited
 		util.SetHomeOverride("")
 	})
 }
