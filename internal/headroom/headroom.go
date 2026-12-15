@@ -13,23 +13,25 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
-const headroomPackage = "headroom-ai[proxy]"
+// headroomPackage pins a version floor: without it uv backtracks to ancient
+// releases that lack the proxy flags tokless passes (#77).
+const headroomPackage = "headroom-ai[proxy]>=" + util.HeadroomMinVersion
 const headroomVersionTimeout = 30 * time.Second
 
 var runHeadroom = func(command string, args, env []string, ctx context.Context) util.ExecResult {
 	return util.Run(command, args, util.RunOptions{Capture: true, Env: env, Ctx: ctx})
 }
 
-func headroomInstallArgs(upgrade bool, extra ...string) []string {
+func headroomInstallArgs(upgrade bool, python string, extra ...string) []string {
 	args := []string{"tool", "install"}
 	if upgrade {
 		args = append(args, "--upgrade")
 	}
 	args = append(args, extra...)
-	return append(args, "--python", "3.13", headroomPackage)
+	return append(args, "--python", python, headroomPackage)
 }
-func headroomPythonInstallArgs() []string { return []string{"python", "install", "3.13"} }
-func headroomNativeBuildRisk() bool       { return headroomNativeBuildRiskFor(runtime.GOOS, runtime.GOARCH) }
+func headroomPythonInstallArgs(py string) []string { return []string{"python", "install", py} }
+func headroomNativeBuildRisk() bool                { return headroomNativeBuildRiskFor(runtime.GOOS, runtime.GOARCH) }
 func headroomNativeBuildRiskFor(goos, goarch string) bool {
 	return goos == "windows" || goos == "darwin" && goarch == "amd64"
 }
@@ -137,8 +139,9 @@ func EnsureInstalled(opts core.RunOpts) (bool, error) {
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		return true, nil
 	}
+	candidates := headroomPythonCandidates()
 	if opts.DryRun {
-		util.L.Sub("[dry-run] would install headroom-ai[proxy] with managed Python 3.13")
+		util.L.Sub("[dry-run] would install " + headroomPackage + " with managed Python " + strings.Join(candidates, ", then "))
 		return true, nil
 	}
 	opts.Reportf("uv bootstrap", 0.1)
@@ -146,21 +149,67 @@ func EnsureInstalled(opts core.RunOpts) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if util.HeadroomInstalled() && !opts.Upgrade {
+	installed, working := util.HeadroomInstalled(), false
+	if installed {
+		v := util.HeadroomMetadataVersion()
+		working = v == nil || util.SemverGte(*v, util.HeadroomMinVersion)
+	}
+	if working && !opts.Upgrade {
 		if err := headroomVersionProbe(); err != nil {
 			return false, err
 		}
 		opts.Reportf("already installed", 1)
 		return true, nil
 	}
-	opts.Reportf("managed Python", 0.3)
+	// A below-floor env reinstalls with --upgrade so uv resolves at least the
+	// minimum. A working env keeps its Python: another one makes uv recreate
+	// the env, and a failed build would then leave no headroom at all.
+	upgrade := opts.Upgrade || installed
+	if working {
+		candidates = candidates[:1]
+	}
+	var firstErr error
+	for i, py := range candidates {
+		if err := headroomInstallWith(uv, py, upgrade, opts); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if i > 0 {
+			util.L.Sub("headroom installed with managed Python " + py + " after Python " + candidates[0] + " failed")
+		}
+		if !util.HeadroomInstalled() {
+			return false, fmt.Errorf("headroom executable verification failed: %s", util.HeadroomBin())
+		}
+		if err := headroomVersionProbe(); err != nil {
+			return false, err
+		}
+		opts.Reportf("ready", 1)
+		return true, nil
+	}
+	return false, fmt.Errorf("tried managed Python %s: %w", strings.Join(candidates, ", "), firstErr)
+}
+
+// headroomPythonCandidates tries 3.13, then 3.12: some platforms have no 3.13
+// build of the version floor (#77). An env already on 3.12 keeps it.
+func headroomPythonCandidates() []string {
+	if util.HeadroomReceiptPython() == "3.12" {
+		return []string{"3.12", "3.13"}
+	}
+	return []string{"3.13", "3.12"}
+}
+
+// headroomInstallWith installs headroom on one managed Python.
+func headroomInstallWith(uv, py string, upgrade bool, opts core.RunOpts) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if result := runHeadroom(uv, headroomPythonInstallArgs(), util.HeadroomEnv(), ctx); result.Code != 0 {
-		return false, headroomFailure("managed Python", result)
+	opts.Reportf("managed Python "+py, 0.3)
+	if result := runHeadroom(uv, headroomPythonInstallArgs(py), util.HeadroomEnv(), ctx); result.Code != 0 {
+		return headroomFailure("managed Python", result)
 	}
 	opts.Reportf("package install", 0.5)
-	result := runHeadroom(uv, headroomInstallArgs(opts.Upgrade), util.HeadroomEnv(), ctx)
+	result := runHeadroom(uv, headroomInstallArgs(upgrade, py), util.HeadroomEnv(), ctx)
 	if result.Code != 0 {
 		// A dependency whose newest release has no wheel for this platform needs
 		// a native (Rust) build. Retry on prebuilt wheels only: uv then resolves
@@ -170,17 +219,10 @@ func EnsureInstalled(opts core.RunOpts) (bool, error) {
 		opts.Reportf("package install (prebuilt wheels)", 0.6)
 		retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer retryCancel()
-		if retry := runHeadroom(uv, headroomInstallArgs(opts.Upgrade, "--no-build"), util.HeadroomEnv(), retryCtx); retry.Code != 0 {
-			return false, headroomFailure("package install", result)
+		if retry := runHeadroom(uv, headroomInstallArgs(upgrade, py, "--no-build"), util.HeadroomEnv(), retryCtx); retry.Code != 0 {
+			return headroomFailure("package install", result)
 		}
 		util.L.Sub("headroom installed from prebuilt wheels only; some dependencies may be older than the latest releases")
 	}
-	if !util.HeadroomInstalled() {
-		return false, fmt.Errorf("headroom executable verification failed: %s", util.HeadroomBin())
-	}
-	if err := headroomVersionProbe(); err != nil {
-		return false, err
-	}
-	opts.Reportf("ready", 1)
-	return true, nil
+	return nil
 }

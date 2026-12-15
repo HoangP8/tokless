@@ -56,11 +56,14 @@ func TestHeadroomDistInfoVersionUVToolLayout(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dist, "METADATA"), []byte("Metadata-Version: 2.1\nName: headroom-ai\nVersion: 0.35.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if v := HeadroomMetadataVersion(); v == nil || *v != "0.35.0" {
+	if v := headroomDistInfoVersion(); v == nil || *v != "0.35.0" {
 		t.Fatalf("uv tool layout: got %v, want 0.35.0", v)
 	}
+	if v := HeadroomMetadataVersion(); v != nil {
+		t.Fatalf("managed metadata must ignore the uv default tool dir: got %v", *v)
+	}
 	if v := HeadroomInstalledVersion(); v == nil || *v != "0.35.0" {
-		t.Fatalf("metadata fast path: got %v, want 0.35.0", v)
+		t.Fatalf("unmanaged fallback: got %v, want 0.35.0", v)
 	}
 	if err := os.WriteFile(filepath.Join(dist, "METADATA"), []byte("Version: 0.36.0\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -85,5 +88,40 @@ func TestHeadroomDistInfoVersionUVToolLayout(t *testing.T) {
 	}
 	if v := headroomDistInfoVersion(); v == nil || *v != "0.38.0" {
 		t.Fatalf("dirname fallback: got %v, want 0.38.0", v)
+	}
+}
+
+func writeHeadroomDistInfo(t *testing.T, tools, version string) {
+	t.Helper()
+	dist := filepath.Join(tools, "headroom-ai", "lib", "python3.13", "site-packages", "headroom_ai-"+version+".dist-info")
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "METADATA"), []byte("Version: "+version+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// #77: a newer headroom in another uv tool dir must not mask the managed one tokless runs.
+func TestHeadroomVersionFollowsManagedEnv(t *testing.T) {
+	home := t.TempDir()
+	SetHomeOverride(home)
+	t.Cleanup(func() { SetHomeOverride("") })
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("UV_TOOL_DIR", "")
+	writeHeadroomDistInfo(t, HeadroomPathsResolved().Tools, "0.5.15")
+	writeHeadroomDistInfo(t, uvDefaultToolDir(), "0.46.0")
+	if err := os.MkdirAll(filepath.Dir(HeadroomBin()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(HeadroomBin(), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if v := HeadroomMetadataVersion(); v == nil || *v != "0.5.15" {
+		t.Fatalf("metadata: got %v, want managed 0.5.15", v)
+	}
+	if v := HeadroomInstalledVersion(); v == nil || *v != "0.5.15" {
+		t.Fatalf("installed: got %v, want managed 0.5.15", v)
 	}
 }

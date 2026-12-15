@@ -35,6 +35,11 @@ func HeadroomBin() string {
 	return p
 }
 
+// HeadroomMinVersion is the oldest headroom-ai with every CLI surface tokless
+// drives: proxy --cloudcode-api-url (0.7.0), --protect-tool-results (0.28.0),
+// the OpenCode _dist bundle (0.33.0) and wrap vscode --no-configure (0.34.0).
+const HeadroomMinVersion = "0.34.0"
+
 func HeadroomEnv() []string {
 	p := HeadroomPathsResolved()
 	return []string{
@@ -43,6 +48,21 @@ func HeadroomEnv() []string {
 		"UV_PYTHON_INSTALL_DIR=" + p.Python,
 		"UV_MANAGED_PYTHON=1",
 	}
+}
+
+// HeadroomReceiptPython returns the Python request in the managed headroom
+// uv receipt (for example "3.13"), or "" when there is none.
+func HeadroomReceiptPython() string {
+	data, err := os.ReadFile(filepath.Join(HeadroomPathsResolved().Tools, "headroom-ai", "uv-receipt.toml"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "python = "); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return ""
 }
 
 func HeadroomUVBootstrapEnv() []string {
@@ -59,9 +79,13 @@ func HeadroomInstalled() bool {
 	return err == nil && !info.IsDir()
 }
 
-// HeadroomInstalledVersion returns the installed Headroom version.
+// HeadroomInstalledVersion returns the version of the Headroom tokless runs:
+// the managed env when its executable exists, else any uv tool install.
 func HeadroomInstalledVersion() *string {
-	if v := headroomDistInfoVersion(); v != nil {
+	if !HeadroomInstalled() {
+		return headroomDistInfoVersion()
+	}
+	if v := HeadroomMetadataVersion(); v != nil {
 		return v
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -77,7 +101,10 @@ func HeadroomInstalledVersion() *string {
 	return &version
 }
 
-func HeadroomMetadataVersion() *string { return headroomDistInfoVersion() }
+// HeadroomMetadataVersion reads the managed env's dist-info only.
+func HeadroomMetadataVersion() *string {
+	return headroomDistInfoVersionIn([]string{HeadroomPathsResolved().Tools})
+}
 
 // headroomUVToolDirs returns candidate uv tool directories: the UV_TOOL_DIR
 // override, the uv default tool dir, then the Tokless-managed tool dir.
@@ -107,10 +134,12 @@ func uvDefaultToolDir() string {
 	return filepath.Join(Home(), ".local", "share", "uv", "tools")
 }
 
-// headroomDistInfoVersion returns the highest installed dist-info version.
-func headroomDistInfoVersion() *string {
+// headroomDistInfoVersion returns the highest dist-info version across uv tool dirs.
+func headroomDistInfoVersion() *string { return headroomDistInfoVersionIn(headroomUVToolDirs()) }
+
+func headroomDistInfoVersionIn(toolDirs []string) *string {
 	var best *string
-	for _, tools := range headroomUVToolDirs() {
+	for _, tools := range toolDirs {
 		roots := []string{
 			filepath.Join(tools, "headroom-ai", "lib", "python*", "site-packages"),
 			filepath.Join(tools, "headroom-ai", "Lib", "site-packages"),

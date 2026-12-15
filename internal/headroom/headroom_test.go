@@ -15,16 +15,17 @@ import (
 )
 
 func TestHeadroomInstallArgsAndNativeRisk(t *testing.T) {
-	if got, want := headroomPythonInstallArgs(), []string{"python", "install", "3.13"}; !reflect.DeepEqual(got, want) {
+	const spec = "headroom-ai[proxy]>=0.34.0"
+	if got, want := headroomPythonInstallArgs("3.13"), []string{"python", "install", "3.13"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Python install args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(false), []string{"tool", "install", "--python", "3.13", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(false, "3.13"), []string{"tool", "install", "--python", "3.13", spec}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("install args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(true), []string{"tool", "install", "--upgrade", "--python", "3.13", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(true, "3.13"), []string{"tool", "install", "--upgrade", "--python", "3.13", spec}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("upgrade args = %v, want %v", got, want)
 	}
-	if got, want := headroomInstallArgs(true, "--no-build"), []string{"tool", "install", "--upgrade", "--no-build", "--python", "3.13", "headroom-ai[proxy]"}; !reflect.DeepEqual(got, want) {
+	if got, want := headroomInstallArgs(true, "3.13", "--no-build"), []string{"tool", "install", "--upgrade", "--no-build", "--python", "3.13", spec}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("no-build upgrade args = %v want %v", got, want)
 	}
 	if !headroomNativeBuildRiskFor("windows", "amd64") || !headroomNativeBuildRiskFor("darwin", "amd64") || headroomNativeBuildRiskFor("darwin", "arm64") || headroomNativeBuildRiskFor("linux", "amd64") {
@@ -114,7 +115,7 @@ func TestHeadroomInstallUsesManagedUVState(t *testing.T) {
 				return util.ExecResult{Code: 1, Stderr: "missing managed env"}
 			}
 		}
-		if reflect.DeepEqual(args, headroomInstallArgs(false)) || reflect.DeepEqual(args, headroomInstallArgs(true)) {
+		if reflect.DeepEqual(args, headroomInstallArgs(false, "3.13")) || reflect.DeepEqual(args, headroomInstallArgs(true, "3.13")) {
 			if err := os.MkdirAll(filepath.Dir(util.HeadroomBin()), 0o755); err != nil {
 				return util.ExecResult{Code: 1, Stderr: err.Error()}
 			}
@@ -127,13 +128,13 @@ func TestHeadroomInstallUsesManagedUVState(t *testing.T) {
 	if ok, err := EnsureInstalled(core.RunOpts{}); err != nil || !ok {
 		t.Fatalf("install = %v, %v", ok, err)
 	}
-	if len(calls) != 4 || !reflect.DeepEqual(calls[0], []string{p.UV, "--version"}) || !reflect.DeepEqual(calls[1], append([]string{p.UV}, headroomPythonInstallArgs()...)) || !reflect.DeepEqual(calls[2], append([]string{p.UV}, headroomInstallArgs(false)...)) {
+	if len(calls) != 4 || !reflect.DeepEqual(calls[0], []string{p.UV, "--version"}) || !reflect.DeepEqual(calls[1], append([]string{p.UV}, headroomPythonInstallArgs("3.13")...)) || !reflect.DeepEqual(calls[2], append([]string{p.UV}, headroomInstallArgs(false, "3.13")...)) {
 		t.Fatalf("install call = %v", calls)
 	}
 	if ok, err := EnsureInstalled(core.RunOpts{Upgrade: true}); err != nil || !ok {
 		t.Fatalf("upgrade = %v, %v", ok, err)
 	}
-	if len(calls) != 8 || !reflect.DeepEqual(calls[6], append([]string{p.UV}, headroomInstallArgs(true)...)) {
+	if len(calls) != 8 || !reflect.DeepEqual(calls[6], append([]string{p.UV}, headroomInstallArgs(true, "3.13")...)) {
 		t.Fatalf("upgrade calls = %v", calls)
 	}
 }
@@ -211,14 +212,15 @@ func TestHeadroomFailedUpgradeKeepsManagedExecutable(t *testing.T) {
 		if reflect.DeepEqual(args, []string{"--version"}) {
 			return util.ExecResult{}
 		}
-		if reflect.DeepEqual(args, headroomPythonInstallArgs()) {
+		if len(args) >= 2 && args[0] == "python" && args[1] == "install" {
 			return util.ExecResult{}
 		}
-		if reflect.DeepEqual(args, headroomInstallArgs(true)) {
+		// No 3.12 fallback: switching Python makes uv recreate the working env.
+		if reflect.DeepEqual(args, headroomInstallArgs(true, "3.13")) {
 			upgradeCalled = true
 			return util.ExecResult{Code: 1, Stderr: "build failed"}
 		}
-		if reflect.DeepEqual(args, headroomInstallArgs(true, "--no-build")) {
+		if reflect.DeepEqual(args, headroomInstallArgs(true, "3.13", "--no-build")) {
 			noBuildCalled = true
 			return util.ExecResult{Code: 1, Stderr: "no wheel"}
 		}
@@ -304,7 +306,7 @@ func TestHeadroomInstallFallsBackToPrebuiltWheels(t *testing.T) {
 			if ok, err := EnsureInstalled(core.RunOpts{Upgrade: upgrade}); err != nil || !ok {
 				t.Fatalf("install = %v, %v", ok, err)
 			}
-			want := [][]string{headroomInstallArgs(upgrade), headroomInstallArgs(upgrade, "--no-build")}
+			want := [][]string{headroomInstallArgs(upgrade, "3.13"), headroomInstallArgs(upgrade, "3.13", "--no-build")}
 			if !reflect.DeepEqual(installs, want) {
 				t.Fatalf("install calls = %v want %v", installs, want)
 			}
@@ -322,6 +324,32 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func setupManagedUV(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Setenv("TOKLESS_TEST", "")
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	p := util.HeadroomPathsResolved()
+	if err := os.MkdirAll(filepath.Dir(p.UV), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.UV, []byte("managed uv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeHeadroomReceipt(t *testing.T, python string) {
+	t.Helper()
+	dir := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "uv-receipt.toml"), []byte("[tool]\npython = \""+python+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // uv prints "Resolved N packages" first; the real failure comes later (#63).
@@ -369,5 +397,165 @@ func TestHeadroomInstallSucceedsWithoutRetry(t *testing.T) {
 	}
 	if installs != 1 {
 		t.Fatalf("install calls = %d, want 1", installs)
+	}
+}
+
+func TestHeadroomInstallFallsBackToNextPython(t *testing.T) {
+	setupManagedUV(t)
+	old := runHeadroom
+	t.Cleanup(func() { runHeadroom = old })
+	var pythonInstalls, toolInstalls [][]string
+	runHeadroom = func(_ string, args, _ []string, _ context.Context) util.ExecResult {
+		if len(args) >= 2 && args[0] == "python" && args[1] == "install" {
+			pythonInstalls = append(pythonInstalls, args)
+			return util.ExecResult{}
+		}
+		if len(args) >= 2 && args[0] == "tool" && args[1] == "install" {
+			toolInstalls = append(toolInstalls, args)
+			if containsString(args, "3.13") {
+				return util.ExecResult{Code: 1, Stderr: "no build for 3.13"}
+			}
+			_ = os.MkdirAll(filepath.Dir(util.HeadroomBin()), 0o755)
+			_ = os.WriteFile(util.HeadroomBin(), []byte("headroom"), 0o755)
+		}
+		return util.ExecResult{}
+	}
+	if ok, err := EnsureInstalled(core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("install = %v, %v", ok, err)
+	}
+	if len(pythonInstalls) != 2 || !containsString(pythonInstalls[0], "3.13") || !containsString(pythonInstalls[1], "3.12") {
+		t.Fatalf("python installs = %v", pythonInstalls)
+	}
+	want := [][]string{
+		headroomInstallArgs(false, "3.13"),
+		headroomInstallArgs(false, "3.13", "--no-build"),
+		[]string{"tool", "install", "--python", "3.12", "headroom-ai[proxy]>=0.34.0"},
+	}
+	if !reflect.DeepEqual(toolInstalls, want) {
+		t.Fatalf("tool installs = %v want %v", toolInstalls, want)
+	}
+}
+
+func TestHeadroomInstallPrefersReceiptPython(t *testing.T) {
+	setupManagedUV(t)
+	writeHeadroomReceipt(t, "3.12")
+	if got, want := headroomPythonCandidates(), []string{"3.12", "3.13"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("candidates = %v want %v", got, want)
+	}
+	old := runHeadroom
+	t.Cleanup(func() { runHeadroom = old })
+	var firstPython, firstTool []string
+	runHeadroom = func(_ string, args, _ []string, _ context.Context) util.ExecResult {
+		if len(args) >= 2 && args[0] == "python" && args[1] == "install" && firstPython == nil {
+			firstPython = args
+		}
+		if len(args) >= 2 && args[0] == "tool" && args[1] == "install" && firstTool == nil {
+			firstTool = args
+			_ = os.MkdirAll(filepath.Dir(util.HeadroomBin()), 0o755)
+			_ = os.WriteFile(util.HeadroomBin(), []byte("headroom"), 0o755)
+		}
+		return util.ExecResult{}
+	}
+	if ok, err := EnsureInstalled(core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("install = %v, %v", ok, err)
+	}
+	if !reflect.DeepEqual(firstPython, []string{"python", "install", "3.12"}) {
+		t.Fatalf("first python install = %v", firstPython)
+	}
+	if !reflect.DeepEqual(firstTool, headroomInstallArgs(false, "3.12")) {
+		t.Fatalf("first tool install = %v", firstTool)
+	}
+}
+
+func TestHeadroomPythonCandidatesIgnoresUnknownMinor(t *testing.T) {
+	for _, py := range []string{"", "3.9", "3.14"} {
+		t.Run("receipt="+py, func(t *testing.T) {
+			util.SetHomeOverride(t.TempDir())
+			t.Cleanup(func() { util.SetHomeOverride("") })
+			if py != "" {
+				writeHeadroomReceipt(t, py)
+			}
+			if got, want := headroomPythonCandidates(), []string{"3.13", "3.12"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("candidates = %v want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestHeadroomInstallBelowFloorReinstalls(t *testing.T) {
+	setupManagedUV(t)
+	if err := os.MkdirAll(filepath.Dir(util.HeadroomBin()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(util.HeadroomBin(), []byte("old headroom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dist := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai", "lib", "python3.13", "site-packages", "headroom_ai-0.5.15.dist-info")
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "METADATA"), []byte("Version: 0.5.15\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := runHeadroom
+	t.Cleanup(func() { runHeadroom = old })
+	var installs [][]string
+	runHeadroom = func(_ string, args, _ []string, _ context.Context) util.ExecResult {
+		if len(args) >= 2 && args[0] == "tool" && args[1] == "install" {
+			installs = append(installs, args)
+			if containsString(args, "3.13") {
+				return util.ExecResult{Code: 1, Stderr: "no build for 3.13"}
+			}
+		}
+		return util.ExecResult{}
+	}
+	if ok, err := EnsureInstalled(core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("install = %v, %v", ok, err)
+	}
+	// A below-floor env is broken anyway, so it may move to the next Python.
+	want := [][]string{
+		{"tool", "install", "--upgrade", "--python", "3.13", "headroom-ai[proxy]>=0.34.0"},
+		headroomInstallArgs(true, "3.13", "--no-build"),
+		{"tool", "install", "--upgrade", "--python", "3.12", "headroom-ai[proxy]>=0.34.0"},
+	}
+	if !reflect.DeepEqual(installs, want) {
+		t.Fatalf("reinstall args = %v want %v", installs, want)
+	}
+}
+
+func TestHeadroomInstallAllPythonsFailReportsFirstError(t *testing.T) {
+	setupManagedUV(t)
+	old := runHeadroom
+	t.Cleanup(func() { runHeadroom = old })
+	var pythons []string
+	runHeadroom = func(_ string, args, _ []string, _ context.Context) util.ExecResult {
+		if len(args) >= 2 && args[0] == "python" && args[1] == "install" {
+			pythons = append(pythons, args[2])
+			return util.ExecResult{}
+		}
+		if len(args) >= 2 && args[0] == "tool" && args[1] == "install" {
+			if containsString(args, "3.13") {
+				if containsString(args, "--no-build") {
+					return util.ExecResult{Code: 1, Stderr: "retry detail 3.13"}
+				}
+				return util.ExecResult{Code: 1, Stderr: "first detail"}
+			}
+			return util.ExecResult{Code: 1, Stderr: "other detail"}
+		}
+		return util.ExecResult{}
+	}
+	ok, err := EnsureInstalled(core.RunOpts{})
+	if err == nil || ok {
+		t.Fatalf("install = %v, %v", ok, err)
+	}
+	got := err.Error()
+	if !strings.Contains(got, "first detail") || !strings.Contains(got, "tried managed Python 3.13, 3.12") {
+		t.Fatalf("error = %q", got)
+	}
+	if strings.Contains(got, "other detail") {
+		t.Fatalf("must report first candidate error: %q", got)
+	}
+	if !reflect.DeepEqual(pythons, []string{"3.13", "3.12"}) {
+		t.Fatalf("pythons tried = %v", pythons)
 	}
 }
