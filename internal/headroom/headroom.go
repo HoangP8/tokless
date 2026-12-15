@@ -192,12 +192,21 @@ func EnsureInstalled(opts core.RunOpts) (bool, error) {
 }
 
 // headroomPythonCandidates tries 3.13, then 3.12: some platforms have no 3.13
-// build of the version floor (#77). An env already on 3.12 keeps it.
+// build of the version floor (#77). An env already on a plain 3.N Python tries that first.
 func headroomPythonCandidates() []string {
-	if util.HeadroomReceiptPython() == "3.12" {
-		return []string{"3.12", "3.13"}
+	defaults := []string{"3.13", "3.12"}
+	py := util.HeadroomReceiptPython()
+	minor, ok := strings.CutPrefix(py, "3.")
+	if !ok || minor == "" || strings.Trim(minor, "0123456789") != "" {
+		return defaults
 	}
-	return []string{"3.13", "3.12"}
+	candidates := []string{py}
+	for _, c := range defaults {
+		if c != py {
+			candidates = append(candidates, c)
+		}
+	}
+	return candidates
 }
 
 // headroomInstallWith installs headroom on one managed Python.

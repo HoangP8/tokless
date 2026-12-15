@@ -467,18 +467,70 @@ func TestHeadroomInstallPrefersReceiptPython(t *testing.T) {
 	}
 }
 
-func TestHeadroomPythonCandidatesIgnoresUnknownMinor(t *testing.T) {
-	for _, py := range []string{"", "3.9", "3.14"} {
-		t.Run("receipt="+py, func(t *testing.T) {
+func TestHeadroomPythonCandidatesFollowReceiptMinor(t *testing.T) {
+	defaults := []string{"3.13", "3.12"}
+	for _, tc := range []struct {
+		receipt string
+		want    []string
+	}{
+		{"", defaults},
+		{"3.13", defaults},
+		{"3.12", []string{"3.12", "3.13"}},
+		{"3.14", []string{"3.14", "3.13", "3.12"}},
+		{"3.", defaults},
+		{"3.14.1", defaults},
+		{">=3.13", defaults},
+		{"/usr/bin/python3", defaults},
+	} {
+		t.Run("receipt="+tc.receipt, func(t *testing.T) {
 			util.SetHomeOverride(t.TempDir())
 			t.Cleanup(func() { util.SetHomeOverride("") })
-			if py != "" {
-				writeHeadroomReceipt(t, py)
+			if tc.receipt != "" {
+				writeHeadroomReceipt(t, tc.receipt)
 			}
-			if got, want := headroomPythonCandidates(), []string{"3.13", "3.12"}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("candidates = %v want %v", got, want)
+			if got := headroomPythonCandidates(); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("candidates = %v want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A working env on a Python tokless does not pick (3.14 in #77) upgrades in place.
+func TestHeadroomUpgradeKeepsWorkingReceiptPython(t *testing.T) {
+	setupManagedUV(t)
+	writeHeadroomReceipt(t, "3.14")
+	env := filepath.Join(util.HeadroomPathsResolved().Tools, "headroom-ai")
+	if err := os.MkdirAll(filepath.Join(env, "lib", "python3.14", "site-packages"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dist := filepath.Join(util.HeadroomSitePackages(), "headroom_ai-0.46.0.dist-info")
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "METADATA"), []byte("Version: 0.46.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(util.HeadroomBin()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(util.HeadroomBin(), []byte("working"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := runHeadroom
+	t.Cleanup(func() { runHeadroom = old })
+	var calls [][]string
+	runHeadroom = func(_ string, args, _ []string, _ context.Context) util.ExecResult {
+		if len(args) >= 2 && args[1] == "install" {
+			calls = append(calls, args)
+		}
+		return util.ExecResult{}
+	}
+	if ok, err := EnsureInstalled(core.RunOpts{Upgrade: true}); err != nil || !ok {
+		t.Fatalf("upgrade = %v, %v", ok, err)
+	}
+	want := [][]string{{"python", "install", "3.14"}, headroomInstallArgs(true, "3.14")}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %v want %v", calls, want)
 	}
 }
 
