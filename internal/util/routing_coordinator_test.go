@@ -172,9 +172,13 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The 30ms lease can lapse again before a second check on a slow
+	// runner, so record the first observed renewal instead of re-reading.
+	resurrected := false
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
+			resurrected = true
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -182,7 +186,7 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if !coordinator.active.Load() {
 		t.Fatal("expired own claim fenced the coordinator")
 	}
-	if !routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
+	if !resurrected {
 		t.Fatal("expired own claim was not resurrected by the heartbeat")
 	}
 }
