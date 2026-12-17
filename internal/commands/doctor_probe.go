@@ -110,7 +110,9 @@ func isToklessManagedHook(fields []string) bool {
 		return false
 	}
 	switch fields[1] {
-	case "rtk-hook", "codex-perm", "agy-hook", "copilot-hook", "index":
+	// "index" is deliberately excluded: it builds/refreshes indexes in cwd,
+	// so a doctor probe must never execute it.
+	case "rtk-hook", "codex-perm", "agy-hook", "copilot-hook":
 		return true
 	default:
 		return false
@@ -132,7 +134,7 @@ func liveHook(fields []string) string {
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return ""
+			return "hook timed out: " + shortPath(fields[0])
 		}
 		msg := stderr.String() + err.Error()
 		if isSpawnFail(err, msg) {

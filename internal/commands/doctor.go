@@ -237,11 +237,23 @@ func RunDoctor(offline, fix bool) int {
 	util.TreeClose()
 
 	if fix && util.IsInteractive() {
+		repaired := false
 		if !proxyRunningNow && util.Confirm("Start proxy now?", false) {
 			RunProxyUp(InitOptions{})
+			repaired = true
 		}
 		if isProject && projectErr == nil && !toolindex.HasCodegraphIndex(projectDir) && util.Confirm("Build project index now?", false) {
 			RunIndex(InitOptions{}, false)
+			repaired = true
+		}
+		if repaired {
+			// Status/exit below must reflect the post-repair state, not
+			// the reports probed before the fix ran.
+			for i := range reports {
+				reports[i].missing = doctorMissingTools(toolManifests, reports[i].id)
+				reports[i].runtime = probeAgentRuntime(reports[i].id)
+				reports[i].wired = len(reports[i].missing) == 0 && len(reports[i].runtime) == 0
+			}
 		}
 	}
 
@@ -277,6 +289,19 @@ func RunDoctor(offline, fix bool) int {
 	treeStatusLast(doctorStatusLines(outdated, broken, installedAgents)...)
 	printRepoFooter(true)
 	util.L.Raw("")
+	return doctorExitCode(reports)
+}
+
+// doctorExitCode is 1 only when wired configuration is actually broken
+// (a managed hook/MCP command cannot run). An installed agent that was
+// never wired, and outdated tools, are reported above but exit 0: both
+// can be intentional, and there is no per-agent opt-out to silence them.
+func doctorExitCode(reports []agentReport) int {
+	for _, r := range reports {
+		if len(r.runtime) > 0 {
+			return 1
+		}
+	}
 	return 0
 }
 
@@ -510,6 +535,9 @@ func agentLabelWidth() int {
 func agentTreeRow(r agentReport) string {
 	w := agentLabelWidth()
 	name := paintName(padEnd(r.label, w))
+	if r.installed && !r.wired {
+		return util.C.Yellow(util.Sym.Warn) + " " + name
+	}
 	return util.C.Green(util.Sym.Check) + " " + name
 }
 
