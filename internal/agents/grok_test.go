@@ -674,7 +674,9 @@ func TestConfigureGrokMcpRejectsHeadroom(t *testing.T) {
 func TestGrokContextModeMcpHasChecksOnlyContextModeBlock(t *testing.T) {
 	setGrokTestHome(t)
 	if err := util.WriteFile(grokConfigFile(), `[mcp_servers.context-mode]
-command = "other"
+command = "tokless"
+args = ["run-mcp", "--context-mode", "context-mode"]
+enabled = false
 # command = "tokless"
 # args = ["run-mcp", "--context-mode", "context-mode"]
 
@@ -703,7 +705,9 @@ func TestGrokCodegraphMcpHasChecksOnlyCodegraphBlock(t *testing.T) {
 # command = "tokless"
 # args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
 [mcp_servers.codegraph]
-command = "other"
+command = "tokless"
+args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
+enabled = false
 
 [mcp_servers.unrelated]
 command = "tokless"
