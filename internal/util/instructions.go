@@ -1,7 +1,7 @@
 package util
 
 import (
-	_ "embed"
+	"embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,12 +143,41 @@ func instructionIndexSection() string {
 	return body[:idx]
 }
 
+// ManagedSectionText returns the exact rendered section for an owner.
+func ManagedSectionText(owner string) string {
+	return instructionSection(owner)
+}
+
+// instructionsHistory holds each distinct agent_instructions.md a release shipped.
+//
+//go:embed instructions_history/*.md
+var instructionsHistory embed.FS
+
+// ManagedSectionTexts returns the current section text for owner, then every
+// distinct text a released version wrote, so older blocks still match exactly.
+func ManagedSectionTexts(owner string) []string {
+	out := []string{instructionSection(owner)}
+	entries, _ := instructionsHistory.ReadDir("instructions_history")
+	for _, e := range entries {
+		raw, _ := instructionsHistory.ReadFile("instructions_history/" + e.Name())
+		if s := sectionIn(string(raw), owner); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func instructionSection(owner string) string {
+	return sectionIn(agentInstructionsTemplate, owner)
+}
+
+// sectionIn extracts owner's section from one agent_instructions.md text.
+func sectionIn(template, owner string) string {
 	marker := SectionsByOwner[owner]
 	if marker == "" {
 		return ""
 	}
-	body := strings.TrimRight(normalizedAgentInstructions(), "\n")
+	body := strings.TrimRight(strings.ReplaceAll(template, "\r\n", "\n"), "\n")
 	start := strings.Index(body, marker)
 	if start < 0 {
 		return ""

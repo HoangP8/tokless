@@ -179,7 +179,7 @@ func TestUnifiedBody_StripsLegacyFences(t *testing.T) {
 	}
 }
 
-func TestUnifiedBody_AcceptsLegacyArrowHeadings(t *testing.T) {
+func TestUnifiedBody_UserLegacyHeadingNotClaimed(t *testing.T) {
 	setupHome(t)
 	path := filepath.Join(util.Home(), ".codex", "AGENTS.md")
 	_ = util.EnsureDir(filepath.Dir(path))
@@ -188,11 +188,11 @@ func TestUnifiedBody_AcceptsLegacyArrowHeadings(t *testing.T) {
 	WriteOwner("codex", "context-mode")
 	after, _ := os.ReadFile(path)
 	body := string(after)
-	if strings.Count(body, "## Response Style (caveman)") != 1 {
-		t.Fatalf("legacy heading duplicated:\n%s", body)
+	if strings.Contains(body, "## Response Style (caveman)") {
+		t.Fatalf("user ## Style claimed as caveman:\n%s", body)
 	}
-	if strings.Contains(body, "## Style") {
-		t.Fatalf("legacy arrow heading kept:\n%s", body)
+	if !strings.Contains(body, "## Style\nold body") {
+		t.Fatalf("user ## Style section lost:\n%s", body)
 	}
 	if !strings.Contains(body, "## Context Tools (context-mode)") {
 		t.Fatalf("new owner missing:\n%s", body)

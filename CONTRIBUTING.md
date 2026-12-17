@@ -35,6 +35,7 @@ Copy the nearest existing file as a template. A tool manifest carries its instal
 - **Spawn commands**: use the helpers in `util/mcpspawn.go` and `util.ToklessPersistedAbs()` rather than hand-building commands.
 - Every wired entry needs a matching verify step so `tokless doctor` can validate it.
 - Cite the upstream tool's README URL for any config shape you write.
+- **Instruction text**: when you edit `internal/util/agent_instructions.md`, copy it to `internal/util/instructions_history/<release>.md`. Older blocks are matched against these snapshots so user notes after them survive an update. A test enforces this.
 
 ## Build & test
 
