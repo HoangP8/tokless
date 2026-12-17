@@ -98,6 +98,7 @@ func RunProxyWatchdog() error {
 		time.Sleep(delay)
 	}
 }
+
 // runHeadroomSupervised reports whether it actually ran the proxy
 // child (false when a live owned proxy already serves or stop was
 // requested before spawn).

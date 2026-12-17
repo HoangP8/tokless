@@ -415,6 +415,11 @@ func ProxyRunning() bool { return proxyLiveZProbe(proxyProbeTimeout) }
 // ensureProxyUpMu serializes concurrent callers; swapping the global
 // os.Stdout (the old approach) raced with any goroutine writing protocol
 // output. Quiet logger flags are atomic and warnings go to stderr.
+// The mutex is held across StartProxy on purpose: concurrent callers must
+// not double-start the daemon or interleave WithQuiet save/restore.
+// StartProxy must never call EnsureProxyUp (directly or transitively) or
+// this deadlocks; the daemon it spawns is a separate process and the
+// cross-process start lock inside StartProxy is a different lock.
 var ensureProxyUpMu sync.Mutex
 
 func EnsureProxyUp() error {
