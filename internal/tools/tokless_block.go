@@ -150,13 +150,17 @@ func fileParts(raw string) (head []string, blocks []managedSection, tail []strin
 				end++
 			}
 			blockLines := lines[i:end]
-			// Plain user text appended after the exact managed text is tail,
-			// not part of the block.
-			if exact := exactSectionLines(owner, lines[i]); len(blockLines) > len(exact) &&
-				strings.Join(blockLines[:len(exact)], "\n") == strings.Join(exact, "\n") &&
-				strings.TrimSpace(strings.Join(blockLines[len(exact):], "\n")) != "" {
-				tail = append(tail, blockLines[len(exact):]...)
-				blockLines = blockLines[:len(exact)]
+			// Plain user text appended after the exact managed text, current
+			// or from a released version, is tail, not part of the block.
+			for _, text := range util.ManagedSectionTexts(owner) {
+				exact := sectionLines(text, lines[i])
+				if len(exact) > 0 && len(blockLines) > len(exact) &&
+					strings.Join(blockLines[:len(exact)], "\n") == strings.Join(exact, "\n") &&
+					strings.TrimSpace(strings.Join(blockLines[len(exact):], "\n")) != "" {
+					tail = append(tail, blockLines[len(exact):]...)
+					blockLines = blockLines[:len(exact)]
+					break
+				}
 			}
 			blocks = append(blocks, managedSection{owner: owner, lines: append([]string(nil), blockLines...)})
 			i = end
@@ -229,7 +233,11 @@ func headingOwner(line string) (string, bool) {
 
 // exactSectionLines renders owner's section with the given heading line.
 func exactSectionLines(owner, heading string) []string {
-	text := util.ManagedSectionText(owner)
+	return sectionLines(util.ManagedSectionText(owner), heading)
+}
+
+// sectionLines splits a section text and swaps in the given heading line.
+func sectionLines(text, heading string) []string {
 	if text == "" {
 		return nil
 	}
