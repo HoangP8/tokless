@@ -1,8 +1,6 @@
 package agents
 
 import (
-	"strings"
-
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -27,7 +25,11 @@ func ampRtkRules(commands []string) []string {
 
 func updateAmpRtkPermissions(remove bool, commands []string, commandListAvailable bool) bool {
 	f := util.AmpPathsResolved().Config
-	raw, _ := util.ReadFileSafe(f)
+	raw, fileExists := util.ReadFileSafe(f)
+	if remove && !fileExists {
+		// Unwire is a no-op when there is no config; never create one.
+		return false
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if raw != "" {
@@ -41,25 +43,34 @@ func updateAmpRtkPermissions(remove bool, commands []string, commandListAvailabl
 	if exists && !ok {
 		return false
 	}
+	if remove && !exists {
+		return false
+	}
 
 	// Amp permissions are priority-ordered (first match wins), so the rtk
 	// allowlist must sit ahead of any user catch-all (e.g. an `ask` on `*`).
-	// Every rtk rule is dropped from the kept set and re-emitted at the front;
-	// non-rtk rules keep their relative order.
+	// Only rules exactly matching the managed set are dropped from the kept
+	// set and re-emitted at the front; every other rule is foreign and keeps
+	// its relative order, including user rtk rules such as a broad `rtk *`
+	// or an allow for a subcommand tokless does not manage. When the rtk
+	// command list is unavailable the managed set is unknown, so nothing is
+	// dropped.
 	wantRules := []string(nil)
 	if !remove && commandListAvailable {
 		wantRules = ampRtkRules(commands)
 	}
+	managed := map[string]bool{}
+	if commandListAvailable {
+		for _, rule := range ampRtkRules(commands) {
+			if rule != "rtk *" {
+				managed[rule] = true
+			}
+		}
+	}
 	kept := make([]any, 0, len(permissions))
 	for _, item := range permissions {
-		if m, ok := item.(*util.OrderedMap); ok {
-			tool, _ := m.Get("tool")
-			action, _ := m.Get("action")
-			matches, _ := m.Get("matches")
-			cmd, _ := anyString(asOrdered(matches), "cmd")
-			if tool == "Bash" && action == "allow" && strings.HasPrefix(cmd, "rtk ") {
-				continue
-			}
+		if cmd, ok := ampManagedRtkRuleCmd(item); ok && managed[cmd] {
+			continue
 		}
 		kept = append(kept, item)
 	}
@@ -75,7 +86,7 @@ func updateAmpRtkPermissions(remove bool, commands []string, commandListAvailabl
 	}
 	next := append(front, kept...)
 	changed := !ampPermissionsEqual(permissions, next)
-	if changed || !exists {
+	if changed {
 		cfg.Set(permissionsKey, next)
 		if util.WriteFile(f, util.StringifyJSON(cfg)) != nil {
 			return false
@@ -84,10 +95,32 @@ func updateAmpRtkPermissions(remove bool, commands []string, commandListAvailabl
 	return changed
 }
 
+// ampManagedRtkRuleCmd returns the cmd of a rule with exactly the shape
+// tokless writes ({tool:Bash, matches:{cmd}, action:allow} and no other
+// keys). Anything else is a foreign rule, even if its cmd looks managed.
+func ampManagedRtkRuleCmd(item any) (string, bool) {
+	m, ok := item.(*util.OrderedMap)
+	if !ok || m.Len() != 3 {
+		return "", false
+	}
+	tool, _ := m.Get("tool")
+	action, _ := m.Get("action")
+	matches, _ := m.Get("matches")
+	mm := asOrdered(matches)
+	if tool != "Bash" || action != "allow" || mm == nil || mm.Len() != 1 {
+		return "", false
+	}
+	return anyString(mm, "cmd")
+}
+
 // ampPermissionsEqual compares two permission lists by their serialized form so
 // a pure reordering (which changes first-match-wins semantics) counts as a change.
+// An absent list (nil) equals an empty one, so a no-op never writes the key.
 func ampPermissionsEqual(a, b []any) bool {
 	wrap := func(list []any) string {
+		if list == nil {
+			list = []any{}
+		}
 		m := util.NewOrderedMap()
 		m.Set("permissions", list)
 		return util.StringifyJSON(m)
@@ -145,36 +178,22 @@ func AmpRtkPermissionsWiredWith(commands []string, available bool) bool {
 	if !ok {
 		return false
 	}
+	// Wired means every managed rule is present. Foreign rtk rules (a user
+	// `rtk *`, an unmanaged subcommand) neither satisfy nor break wiring.
 	found := map[string]bool{}
 	for _, item := range rules {
-		m, ok := item.(*util.OrderedMap)
-		if !ok {
-			continue
-		}
-		t, _ := m.Get("tool")
-		a, _ := m.Get("action")
-		mm, _ := m.Get("matches")
-		cmd, _ := anyString(asOrdered(mm), "cmd")
-		if t == "Bash" && a == "allow" && strings.HasPrefix(cmd, "rtk ") {
-			if cmd == "rtk *" || !containsAmpRtkCommand(ampRtkRules(commands), cmd) {
-				return false
-			}
+		if cmd, ok := ampManagedRtkRuleCmd(item); ok {
 			found[cmd] = true
 		}
 	}
 	for _, cmd := range ampRtkRules(commands) {
+		if cmd == "rtk *" {
+			continue
+		}
 		if !found[cmd] {
 			return false
 		}
 	}
-	return len(found) == len(commands)
-}
-func containsAmpRtkCommand(commands []string, command string) bool {
-	for _, candidate := range commands {
-		if candidate == command {
-			return true
-		}
-	}
-	return false
+	return true
 }
 func asOrdered(v any) *util.OrderedMap { m, _ := v.(*util.OrderedMap); return m }
