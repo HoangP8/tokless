@@ -54,3 +54,24 @@ func TestResyncWiringSkipsUnverifiableAndReportsNotOk(t *testing.T) {
 		t.Fatalf("wire !ok must surface as error: called=%v errs=%v", called, errs)
 	}
 }
+
+// Exit 1 is for wired-but-broken only; unwired/incomplete agents and
+// outdated tools warn in the report but must not fail scripts.
+func TestDoctorExitCodeOnlyRuntimeIssuesFail(t *testing.T) {
+	cases := []struct {
+		name    string
+		reports []agentReport
+		want    int
+	}{
+		{"none", nil, 0},
+		{"wired", []agentReport{{installed: true, wired: true}}, 0},
+		{"intentionally unwired", []agentReport{{installed: true, missing: []string{"RTK", "CodeGraph"}}}, 0},
+		{"runtime broken", []agentReport{{installed: true, runtime: []runtimeIssue{{kind: "hook", detail: "hook timed out"}}}}, 1},
+		{"unwired plus broken", []agentReport{{installed: true, missing: []string{"RTK"}}, {installed: true, runtime: []runtimeIssue{{kind: "mcp"}}}}, 1},
+	}
+	for _, tc := range cases {
+		if got := doctorExitCode(tc.reports); got != tc.want {
+			t.Errorf("%s: doctorExitCode = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
