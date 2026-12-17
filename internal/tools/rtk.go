@@ -366,6 +366,7 @@ func kiloRtkUnwire(core.RunOpts) (bool, error) {
 	path := kiloRtkPath()
 	if raw, ok := util.ReadFileSafe(path); ok && strings.Contains(raw, kiloRtkMarker) {
 		_ = os.Remove(path)
+		restoreClineRtkBackup(path)
 	}
 	removeKiloOldGlobalRtk()
 	removeKiloLegacyRtk()

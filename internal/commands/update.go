@@ -164,19 +164,24 @@ func RunUpdate(opts InitOptions) int {
 		return 0
 	}
 
-	if ctxWiringStale {
-		if ctx := core.GetTool("context-mode"); ctx != nil {
-			_, errs := resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{}, false)
-			for id, e := range errs {
-				util.L.Debug(id + " wiring refresh failed: " + firstLine(e.Error()))
+	// Mutations are deferred until after the selection prompt below, so
+	// cancelling / selecting nothing applies no wiring or plugin changes.
+	refreshWiring := func() {
+		if ctxWiringStale {
+			if ctx := core.GetTool("context-mode"); ctx != nil {
+				_, errs := resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{}, false)
+				for id, e := range errs {
+					util.L.Debug(id + " wiring refresh failed: " + firstLine(e.Error()))
+				}
 			}
 		}
-	}
-	if !scoped {
-		toolsPkg.RefreshManagedPlugins()
+		if !scoped {
+			toolsPkg.RefreshManagedPlugins()
+		}
 	}
 
 	if len(changed) == 0 {
+		refreshWiring()
 		toolsPkg.ConfigureInstructionConflicts(true)
 		repaired := resyncStaleWiring(scope, changed)
 		resyncInstructionWiring(opts.Tools...)
@@ -220,6 +225,7 @@ func RunUpdate(opts InitOptions) int {
 			return 0
 		}
 	}
+	refreshWiring()
 
 	nodeOK := true
 	if !opts.DryRun {
@@ -396,6 +402,8 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts, staleOnly boo
 			if !ok {
 				continue
 			}
+			// No verifier means we cannot tell whether it is already wired;
+			// resync must never newly wire (or resurrect) such agents.
 			if staleOnly {
 				if !staleWiring(tool, agent.ID) {
 					continue
@@ -408,6 +416,8 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts, staleOnly boo
 				if r := verify(); r == nil || !*r {
 					continue
 				}
+			} else {
+				continue
 			}
 			if !agent.Detect().Installed {
 				continue
@@ -418,7 +428,10 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts, staleOnly boo
 				done, e = wire(ro)
 				return nil
 			})
-			if e == nil && staleOnly && (!done || staleWiring(tool, agent.ID)) {
+			if e == nil && !done {
+				e = fmt.Errorf("wire %s for %s reported not-ok", tool.ID, agent.ID)
+			}
+			if e == nil && staleOnly && staleWiring(tool, agent.ID) {
 				e = fmt.Errorf("repair did not take effect")
 			}
 			if e != nil {
