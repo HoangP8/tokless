@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -43,5 +44,21 @@ func TestDownloadFileRefusesExistingPath(t *testing.T) {
 	b, _ := os.ReadFile(target)
 	if string(b) != "original" {
 		t.Fatalf("victim overwritten: %q", b)
+	}
+}
+
+// Oversize downloads fail with a size error, not a silent truncation
+// that later reads as a checksum mismatch.
+func TestDownloadFileRejectsOversize(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	prev := maxDownloadSize
+	maxDownloadSize = 4
+	t.Cleanup(func() { maxDownloadSize = prev })
+	err := downloadFile(context.Background(), srv.URL, filepath.Join(t.TempDir(), "tokless.download"))
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize download err = %v, want size limit error", err)
 	}
 }

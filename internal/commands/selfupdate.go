@@ -23,6 +23,9 @@ const repo = "tokless"
 const installSh = "https://raw.githubusercontent.com/HoangP8/tokless/main/scripts/install.sh"
 const selfUpdateRuleWidth = 52
 
+// maxDownloadSize bounds a self-update download; var so tests can shrink it.
+var maxDownloadSize int64 = 512 << 20
+
 func RunSelfUpdate() int {
 	local := util.ToklessVersion()
 	latest := fetchLatestReleaseTagCached()
@@ -217,10 +220,17 @@ func downloadFile(ctx context.Context, url, path string) error {
 	if err != nil {
 		return err
 	}
-	// Bound download size; release binaries are tens of MB.
-	if _, err := io.Copy(f, io.LimitReader(resp.Body, 512<<20)); err != nil {
+	// Bound download size; release binaries are tens of MB. Read one
+	// byte past the limit so oversize is a clear error, not a silent
+	// truncation that surfaces later as a checksum mismatch.
+	written, err := io.Copy(f, io.LimitReader(resp.Body, maxDownloadSize+1))
+	if err != nil {
 		_ = f.Close()
 		return err
+	}
+	if written > maxDownloadSize {
+		_ = f.Close()
+		return fmt.Errorf("download exceeds %d MB limit", maxDownloadSize>>20)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()

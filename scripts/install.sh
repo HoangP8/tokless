@@ -23,7 +23,21 @@ case "$(uname -m)" in
   *) err "Unsupported architecture: $(uname -m)."; exit 1 ;;
 esac
 asset="tokless-${os}-${arch}"
-url="https://github.com/${OWNER}/${REPO}/releases/latest/download/${asset}"
+# Resolve "latest" to a concrete tag once, then fetch the binary and
+# SHA256SUMS from that same release; two latest/ fetches could straddle
+# a release landing between them and spuriously fail verification.
+# Resolve via the releases/latest page redirect (-> /releases/tag/<tag>),
+# NOT latest/download/<asset>: following that chain ends at a signed
+# release-assets URL with no tag in it.
+effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${OWNER}/${REPO}/releases/latest")" || effective=""
+tag="$(printf '%s' "$effective" | sed -n 's|.*/releases/tag/\([^/]*\)$|\1|p')"
+# Only version-shaped tags get interpolated into the download URL.
+if ! printf '%s' "$tag" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+  err "Could not resolve latest release. See https://github.com/${OWNER}/${REPO}/releases"
+  exit 1
+fi
+base="https://github.com/${OWNER}/${REPO}/releases/download/${tag}"
+url="${base}/${asset}"
 
 # Download + install.
 mkdir -p "$DEST"
@@ -35,7 +49,7 @@ if ! curl -fSL --progress-bar -o "$tmp" "$url" || [ ! -s "$tmp" ]; then
 fi
 # Verify against published SHA256SUMS, fail closed (parity with install.ps1).
 sums="$(mktemp)"; trap 'rm -f "$tmp" "$sums"' EXIT
-if ! curl -fsSL -o "$sums" "https://github.com/${OWNER}/${REPO}/releases/latest/download/SHA256SUMS"; then
+if ! curl -fsSL -o "$sums" "${base}/SHA256SUMS"; then
   err "Could not download SHA256SUMS; refusing to install unverified binary."
   exit 1
 fi
