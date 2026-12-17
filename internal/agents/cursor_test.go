@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -18,7 +19,7 @@ func TestMain(m *testing.M) {
 		_ = os.Unsetenv(name)
 	}
 	util.SetHomeOverride("")
-	code := m.Run()
+	code := testhome.Run(m)
 	for name, value := range values {
 		if present[name] {
 			_ = os.Setenv(name, value)
