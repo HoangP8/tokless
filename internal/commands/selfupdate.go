@@ -211,11 +211,18 @@ func downloadFile(ctx context.Context, url, path string) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("download status %s", resp.Status)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	// O_EXCL: path is predictable (exe.download); never follow a pre-planted
+	// symlink. Caller removes any stale file first.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	// Bound download size; release binaries are tens of MB.
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 512<<20)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -422,7 +429,25 @@ func fetchLatestReleaseTag() string {
 	if json.NewDecoder(resp.Body).Decode(&j) != nil {
 		return ""
 	}
-	return strings.TrimPrefix(j.TagName, "v")
+	tag := strings.TrimPrefix(j.TagName, "v")
+	if !validReleaseTag(tag) {
+		return ""
+	}
+	return tag
+}
+
+// validReleaseTag accepts only version-shaped tags; the tag is interpolated
+// into the download URL and may come from the on-disk cache.
+func validReleaseTag(tag string) bool {
+	if tag == "" || len(tag) > 64 {
+		return false
+	}
+	for _, r := range tag {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '-' || r == '+') {
+			return false
+		}
+	}
+	return tag[0] >= '0' && tag[0] <= '9'
 }
 
 // selfUpdateCacheTTL bounds how stale a cached "latest tag" may be.
@@ -452,7 +477,7 @@ func selfUpdateCachedTag() (tag string, fresh bool) {
 		Tag string `json:"tag"`
 		Ts  int64  `json:"ts"`
 	}
-	if json.Unmarshal(b, &c) != nil {
+	if json.Unmarshal(b, &c) != nil || (c.Tag != "" && !validReleaseTag(c.Tag)) {
 		return "", false
 	}
 	age := time.Since(time.UnixMilli(c.Ts))

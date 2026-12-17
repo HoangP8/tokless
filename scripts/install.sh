@@ -33,6 +33,29 @@ if ! curl -fSL --progress-bar -o "$tmp" "$url" || [ ! -s "$tmp" ]; then
   err "Download failed ($asset). See https://github.com/${OWNER}/${REPO}/releases"
   exit 1
 fi
+# Verify against published SHA256SUMS, fail closed (parity with install.ps1).
+sums="$(mktemp)"; trap 'rm -f "$tmp" "$sums"' EXIT
+if ! curl -fsSL -o "$sums" "https://github.com/${OWNER}/${REPO}/releases/latest/download/SHA256SUMS"; then
+  err "Could not download SHA256SUMS; refusing to install unverified binary."
+  exit 1
+fi
+expected="$(awk -v a="$asset" '$2 == a {print $1}' "$sums")"
+if [ -z "$expected" ]; then
+  err "No published SHA-256 for $asset; refusing to install."
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  actual="$(sha256sum "$tmp" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+  actual="$(shasum -a 256 "$tmp" | awk '{print $1}')"
+else
+  err "No sha256sum/shasum available; refusing to install unverified binary."
+  exit 1
+fi
+if [ "$actual" != "$expected" ]; then
+  err "Checksum mismatch for $asset (got $actual)."
+  exit 1
+fi
 chmod +x "$tmp"
 install -m 0755 "$tmp" "${DEST}/tokless"
 ok "installed tokless $("${DEST}/tokless" --version 2>/dev/null) → ${DEST}/tokless"
