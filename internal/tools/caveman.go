@@ -68,6 +68,21 @@ func cavemanVerifyFor(agent string) core.VerifyFn {
 	}
 }
 
+// cavemanWiredAnyFor is the loose presence gate (resync/unwire): a claimed
+// caveman section counts even when its body is stale, so resync re-wires
+// and refreshes it instead of skipping it as unwired.
+func cavemanWiredAnyFor(agent string) core.VerifyFn {
+	return func() *bool {
+		v := HasOwnerSection(agent, "caveman")
+		return &v
+	}
+}
+
+func cavemanKiloWiredAny() *bool {
+	v := kiloHasOwnerSection("caveman")
+	return &v
+}
+
 var caveman = &core.ToolManifest{
 	ID:              "caveman",
 	Label:           "Caveman",
@@ -125,6 +140,20 @@ var caveman = &core.ToolManifest{
 		"omp":         cavemanVerifyFor("omp"),
 		"kilo":        cavemanKiloVerify,
 		"cline":       cavemanVerifyFor("cline"),
+	},
+	WiredAnyFor: map[string]core.VerifyFn{
+		"claude":      cavemanWiredAnyFor("claude"),
+		"opencode":    cavemanWiredAnyFor("opencode"),
+		"opencode2":   cavemanWiredAnyFor("opencode2"),
+		"codex":       cavemanWiredAnyFor("codex"),
+		"antigravity": cavemanWiredAnyFor("antigravity"),
+		"copilot":     cavemanWiredAnyFor("copilot"),
+		"droid":       cavemanWiredAnyFor("droid"),
+		"grok":        cavemanWiredAnyFor("grok"),
+		"pi":          cavemanWiredAnyFor("pi"),
+		"omp":         cavemanWiredAnyFor("omp"),
+		"kilo":        cavemanKiloWiredAny,
+		"cline":       cavemanWiredAnyFor("cline"),
 	},
 	Install: func(opts core.RunOpts) (bool, error) {
 		return true, nil

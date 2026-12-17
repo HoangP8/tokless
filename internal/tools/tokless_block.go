@@ -497,6 +497,58 @@ func removeOwnerAtPath(path, owner string) {
 func hasOwnerInRaw(raw, owner string) bool {
 	cleaned := stripLegacy(raw)
 	_, blocks, _ := fileParts(cleaned)
+	want := util.ManagedSectionText(owner)
+	if want == "" {
+		return false
+	}
+	for _, b := range blocks {
+		if b.owner != owner {
+			continue
+		}
+		got := strings.TrimRight(strings.Join(b.lines, "\n"), " \t\n")
+		// Legacy headings verify only when the body is exactly the managed
+		// text; a user section that merely shares a generic heading
+		// (e.g. "## Style") must not report healthy.
+		if got == want || strings.HasPrefix(got, want+"\n") {
+			return true
+		}
+		if len(b.lines) > 0 {
+			legacy := b.lines[0] + strings.TrimPrefix(want, util.SectionsByOwner[owner])
+			if got == legacy || strings.HasPrefix(got, legacy+"\n") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasOwnerSection reports whether a managed section for owner is present,
+// whatever body version it carries. fileParts claims tokless's canonical
+// headings unconditionally and legacy/generic headings only on an exact
+// managed-text match, so a present block is a section tokless wrote -
+// possibly with a stale body from an older release, which is exactly what
+// resync refreshes. HasOwner is the stricter health check: it additionally
+// requires the current managed content. Presence gates resync and unwire
+// (the WiredAnyFor manifests); it never reports health on its own.
+func HasOwnerSection(agent, owner string) bool {
+	path := instructionPath(agent)
+	if path == "" {
+		return false
+	}
+	return hasOwnerSectionAtPath(path, owner)
+}
+
+func hasOwnerSectionAtPath(path, owner string) bool {
+	raw, ok := util.ReadFileSafe(path)
+	if !ok {
+		return false
+	}
+	return hasOwnerSectionInRaw(raw, owner)
+}
+
+func hasOwnerSectionInRaw(raw, owner string) bool {
+	cleaned := stripLegacy(raw)
+	_, blocks, _ := fileParts(cleaned)
 	for _, b := range blocks {
 		if b.owner == owner {
 			return true

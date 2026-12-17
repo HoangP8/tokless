@@ -299,13 +299,13 @@ func codegraphVerifyExtras(agent string) bool {
 	switch agent {
 	case "antigravity":
 		agents.CleanupDeadIdeHooks()
-		return agents.HasAntigravityCodegraphIndexHook()
+		return agents.HasAntigravityCodegraphIndexHook() && HasOwner("antigravity", "codegraph")
 	case "copilot":
-		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook()
+		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook() && HasOwner("copilot", "codegraph")
 	case "droid":
-		return agents.HasDroidCodegraphIndexHook()
+		return agents.HasDroidCodegraphIndexHook() && HasOwner("droid", "codegraph")
 	case "pi":
-		return piCodegraphIndexExtensionPresent()
+		return piCodegraphIndexExtensionPresent() && HasOwner("pi", "codegraph")
 	case "omp":
 		return HasOwner("omp", "codegraph")
 	case "grok":
@@ -315,8 +315,14 @@ func codegraphVerifyExtras(agent string) bool {
 	case "cline":
 		return HasOwner("cline", "codegraph")
 	case "cursor":
-		return agents.HasCursorCodegraphIndexHook()
+		return agents.HasCursorCodegraphIndexHook() && agents.HasCursorMcpPermissions("codegraph")
 	}
+	// Agents without a case above have no extra surface beyond the MCP
+	// entry: the strict mcpHas gate in codegraphVerify already requires
+	// the entry tokless wrote, so there is nothing further to check.
+	// The owner block is an additional surface only for the agents whose
+	// case requires it (antigravity/copilot/droid/pi above, and
+	// omp/grok/kilo/cline, mirroring projectmemVerify).
 	return true
 }
 
@@ -508,7 +514,8 @@ func piCodegraphIndexSource(tokless string) string {
 }
 
 func piCodegraphIndexExtensionPresent() bool {
-	return util.Exists(piCodegraphIndexPath())
+	raw, ok := util.ReadFileSafe(piCodegraphIndexPath())
+	return ok && raw == piCodegraphIndexSource(util.ToklessAbs())
 }
 
 func codegraphWire(agent string) core.AgentFn {
