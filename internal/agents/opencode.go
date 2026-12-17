@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"context"
 	"regexp"
+	"time"
 	"strings"
 
 	"github.com/HoangP8/tokless/internal/core"
@@ -1102,7 +1104,11 @@ var openCodeVersionPattern = regexp.MustCompile(`(?:^|\s)v?(\d+)\.`)
 
 // OpenCodeMajorVersion returns the major version reported by <bin> --version.
 func OpenCodeMajorVersion(bin string) int {
-	out, err := exec.Command(bin, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return 0
 	}

@@ -65,6 +65,13 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	return res
 }
 
+// PrepareCommandForTreeKill puts c in its own process group (unix) so
+// KillProcessTree can reap grandchildren, e.g. behind cmd /c shims.
+func PrepareCommandForTreeKill(c *exec.Cmd) { prepareCommandForTreeKill(c) }
+
+// KillProcessTree force-kills c and its descendants.
+func KillProcessTree(c *exec.Cmd) { killProcessTree(c) }
+
 func runCmd(c *exec.Cmd, ctx context.Context) error {
 	if ctx == nil {
 		return c.Run()

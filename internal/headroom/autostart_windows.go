@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"context"
 	"unicode/utf8"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -22,6 +23,19 @@ import (
 // Windows autostart: a scheduled task that runs `tokless __proxy-watch` at
 // logon with the user's own environment.
 const proxyAutostartTask = "tokless-headroom-proxy"
+
+// schtasksRun bounds every schtasks call; a hung Task Scheduler service
+// must not stall proxy startup/stop.
+func schtasksRun(combined bool, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "schtasks", args...)
+	cmd.WaitDelay = time.Second
+	if combined {
+		return cmd.CombinedOutput()
+	}
+	return cmd.Output()
+}
 
 const proxyAutostartMechanism = `Task Scheduler task "` + proxyAutostartTask + `"`
 
@@ -97,7 +111,7 @@ func scheduledTaskMatches(raw []byte, bin string) bool {
 }
 
 var queryScheduledTaskState = func() ([]byte, error) {
-	return exec.Command("schtasks", "/query", "/tn", proxyAutostartTask, "/fo", "CSV", "/nh").CombinedOutput()
+	return schtasksRun(true, "/query", "/tn", proxyAutostartTask, "/fo", "CSV", "/nh")
 }
 
 func scheduledTaskRunning() (bool, error) {
@@ -128,7 +142,7 @@ func scheduledTaskRunning() (bool, error) {
 // runSchtasks runs schtasks and, on failure, includes its output in the error
 // so users see why (e.g. "Access is denied") instead of a bare exit status.
 func runSchtasks(args ...string) error {
-	out, err := exec.Command("schtasks", args...).CombinedOutput()
+	out, err := schtasksRun(true, args...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(out)); msg != "" {
 			return fmt.Errorf("schtasks %s: %s: %w", args[0], msg, err)
@@ -139,11 +153,11 @@ func runSchtasks(args ...string) error {
 }
 
 var readScheduledTask = func() ([]byte, error) {
-	return exec.Command("schtasks", "/query", "/tn", proxyAutostartTask, "/xml").CombinedOutput()
+	return schtasksRun(true, "/query", "/tn", proxyAutostartTask, "/xml")
 }
 
 var listScheduledTasks = func() ([]byte, error) {
-	return exec.Command("schtasks", "/query", "/fo", "CSV", "/nh").Output()
+	return schtasksRun(false, "/query", "/fo", "CSV", "/nh")
 }
 
 // scheduledTaskAbsent is a locale-independent missing-task check: the full
@@ -179,7 +193,7 @@ func scheduledTaskNotFound(output []byte) bool {
 }
 
 var endProxyAutostartTask = func() error {
-	out, err := exec.Command("schtasks", "/end", "/tn", proxyAutostartTask).CombinedOutput()
+	out, err := schtasksRun(true, "/end", "/tn", proxyAutostartTask)
 	if err != nil && (scheduledTaskNotFound(out) || scheduledTaskAbsent()) {
 		return nil
 	}
@@ -187,7 +201,7 @@ var endProxyAutostartTask = func() error {
 }
 
 var deleteProxyAutostartTask = func() error {
-	out, err := exec.Command("schtasks", "/delete", "/tn", proxyAutostartTask, "/f").CombinedOutput()
+	out, err := schtasksRun(true, "/delete", "/tn", proxyAutostartTask, "/f")
 	if err != nil && (scheduledTaskNotFound(out) || scheduledTaskAbsent()) {
 		return nil
 	}

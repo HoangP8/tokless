@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"context"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -35,7 +37,11 @@ func identifyProcess(pid int) (processIdentityInfo, error) {
 		if _, lookErr := exec.LookPath(shell); lookErr != nil {
 			continue
 		}
-		out, err = exec.Command(shell, "-NoProfile", "-Command", script).Output()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-Command", script)
+		cmd.WaitDelay = time.Second
+		out, err = cmd.Output()
+		cancel()
 		if err == nil {
 			break
 		}
