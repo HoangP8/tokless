@@ -495,6 +495,17 @@ func TestCommandFromToolArgs(t *testing.T) {
 	}
 }
 
+// The trace log follows the current Copilot home, not the one at package init.
+func TestCopilotRtkTraceFollowsCurrentHome(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("COPILOT_HOME", dir)
+	copilotRtkTrace("git status")
+	raw, err := os.ReadFile(filepath.Join(dir, "tokless-rtk.log"))
+	if err != nil || !strings.Contains(string(raw), "| git status") {
+		t.Fatalf("trace not written under current COPILOT_HOME: %q, %v", raw, err)
+	}
+}
+
 func TestRunRtkHookCopilot(t *testing.T) {
 	if !utilHaveRtk() {
 		t.Skip("rtk binary not installed")

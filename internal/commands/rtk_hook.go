@@ -320,13 +320,15 @@ func RunRtkHookDroid() int {
 	return 0
 }
 
-// RunRtkHookCopilot rewrites bash/shell via `rtk rewrite` only.
-var copilotRtkTracePath = filepath.Join(util.CopilotPathsResolved().Dir, "tokless-rtk.log")
+// copilotRtkTracePath resolves at call time so the current home is honored.
+func copilotRtkTracePath() string {
+	return filepath.Join(util.CopilotPathsResolved().Dir, "tokless-rtk.log")
+}
 
 func copilotRtkTrace(cmdLine string) {
 	t := time.Now().UTC().Format(time.RFC3339)
 	line := t + " | " + cmdLine + "\n"
-	f, err := os.OpenFile(copilotRtkTracePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(copilotRtkTracePath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
@@ -334,6 +336,7 @@ func copilotRtkTrace(cmdLine string) {
 	_, _ = f.WriteString(line)
 }
 
+// RunRtkHookCopilot rewrites bash/shell via `rtk rewrite` only.
 func RunRtkHookCopilot() int {
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil || len(input) == 0 {
