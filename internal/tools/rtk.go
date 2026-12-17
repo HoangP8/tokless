@@ -515,7 +515,7 @@ export const ToklessRtkPlugin = async () => ({
     const command = output?.args?.command
     if (typeof command !== "string") return
     const rewritten = await new Promise<string>((resolve) => {
-      const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5000 })
       let stdout = ""
       child.stdout.setEncoding("utf8")
       child.stdout.on("data", (chunk) => { stdout += chunk })
@@ -595,7 +595,7 @@ export default { id: "tokless-rtk", async setup(ctx: any) {
     try {
       const { spawn } = await import("node:child_process")
       const rewritten = await new Promise<string>((resolve) => {
-        const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+        const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5000 })
         let stdout = ""
         child.stdout.setEncoding("utf8")
         child.stdout.on("data", (chunk) => { stdout += chunk })
@@ -1144,7 +1144,7 @@ export default function (amp: any) {
     if (typeof command !== "string" || command.length === 0) return
     try {
       const { spawnSync } = await import("node:child_process")
-      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5000 })
       if (r.status !== 0 || typeof r.stdout !== "string") return
       const rewritten = r.stdout.trim()
       if (!rewritten || rewritten === command) return

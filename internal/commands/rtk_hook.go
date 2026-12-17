@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -115,6 +116,10 @@ func RunRtkHookCursor() int {
 	return 0
 }
 
+// rtkRewriteTimeout bounds the rewrite hook: a hung rtk must fail open to
+// the original command instead of hanging every shell command.
+var rtkRewriteTimeout = 5 * time.Second
+
 func rtkRewrite(cmdLine string) (string, bool) {
 	if cmdLine == "" || rtkUnsafeFind(cmdLine) || hasShellPipe(cmdLine) {
 		return "", false
@@ -123,7 +128,12 @@ func rtkRewrite(cmdLine string) (string, bool) {
 	if rtkPath == "" {
 		return "", false
 	}
-	cmd := exec.Command(rtkPath, "rewrite", cmdLine)
+	ctx, cancel := context.WithTimeout(context.Background(), rtkRewriteTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rtkPath, "rewrite", cmdLine)
+	// Bound pipe drain after kill: grandchildren (e.g. a .bat shim's child)
+	// can hold stdout open long after the direct child dies.
+	cmd.WaitDelay = time.Second
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = io.Discard

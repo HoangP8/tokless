@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ExecResult mirrors the TS { code, stdout, stderr } shape.
@@ -30,6 +31,8 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	c := exec.Command(cmd, args...)
 	if opts.Ctx != nil {
 		prepareCommandForTreeKill(c)
+		// Bound pipe drain after kill: grandchildren can hold stdout open.
+		c.WaitDelay = time.Second
 	}
 	if opts.Cwd != "" {
 		c.Dir = opts.Cwd
@@ -172,8 +175,14 @@ func RtkInstallDirs() []string {
 }
 
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
+// binaryHealthyTimeout bounds --version probes; ResolveRtkBin runs in the
+// per-shell-command hot path, so a hung binary must not hang the hook.
+var binaryHealthyTimeout = 3 * time.Second
+
 func BinaryHealthy(p string) bool {
-	r := Run(p, []string{"--version"}, RunOptions{Capture: true})
+	ctx, cancel := context.WithTimeout(context.Background(), binaryHealthyTimeout)
+	defer cancel()
+	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
 }
 
@@ -184,20 +193,10 @@ func ResolveRtkBin() string {
 			return p
 		}
 	}
-	sep := ":"
-	if IsWin {
-		sep = ";"
-	}
-	cur := os.Getenv("PATH")
-	prefix := ""
 	for _, d := range RtkInstallDirs() {
-		if d == "" {
-			continue
+		if d != "" {
+			PrependProcessPath(d)
 		}
-		prefix += d + sep
-	}
-	if prefix != "" {
-		os.Setenv("PATH", prefix+cur)
 	}
 	return Which("rtk")
 }
