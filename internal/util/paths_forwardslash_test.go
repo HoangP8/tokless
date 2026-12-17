@@ -22,3 +22,31 @@ func TestPersistedToklessCommand(t *testing.T) {
 		t.Fatalf("command = %q, want %q", got, want)
 	}
 }
+
+func TestPersistedToklessCommandMetachars(t *testing.T) {
+	origIsWin := IsWin
+	defer func() { IsWin = origIsWin }()
+	IsWin = true
+	cases := map[string]string{
+		`C:\Users\A&B\tokless.exe`:      `"C:/Users/A&B/tokless.exe" rtk-hook claude`,
+		`C:\Users\a^b\tokless.exe`:      `"C:/Users/a^b/tokless.exe" rtk-hook claude`,
+		`C:\Users\a(b)\tokless.exe`:     `"C:/Users/a(b)/tokless.exe" rtk-hook claude`,
+		`C:\Users\%PATH%\tokless.exe`:   `"C:/Users/%PATH%/tokless.exe" rtk-hook claude`,
+		"C:\\Users\\a$b\\tokless.exe":   `"C:/Users/a\$b/tokless.exe" rtk-hook claude`,
+		"C:\\Users\\O'Brien\\tokless.exe": `"C:/Users/O'Brien/tokless.exe" rtk-hook claude`,
+	}
+	for exe, want := range cases {
+		if got := PersistedToklessCommand(exe, "rtk-hook", "claude"); got != want {
+			t.Fatalf("%s: got %q want %q", exe, got, want)
+		}
+	}
+	// SplitCommand round-trip keeps managed-hook detection working.
+	fields := SplitCommand(PersistedToklessCommand(`C:\Users\A&B\tokless.exe`, "rtk-hook", "claude"))
+	if len(fields) != 3 || fields[0] != "C:/Users/A&B/tokless.exe" {
+		t.Fatalf("round-trip fields = %q", fields)
+	}
+	IsWin = false
+	if got, want := PersistedToklessCommand(`/home/a&b/tokless`, "rtk-hook", "claude"), `'/home/a&b/tokless' rtk-hook claude`; got != want {
+		t.Fatalf("posix metachar: got %q want %q", got, want)
+	}
+}
