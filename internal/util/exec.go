@@ -26,6 +26,38 @@ type RunOptions struct {
 	Ctx     context.Context
 }
 
+// maxCaptureBytes bounds each captured stream. A chatty or hung child
+// (npm install spew, a server printing in a loop) must not OOM the parent;
+// output past the cap is drained and discarded so the child never blocks
+// on a full pipe, and a truncation marker is appended.
+const maxCaptureBytes = 10 << 20 // 10 MiB
+
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if room := maxCaptureBytes - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			b.buf.Write(p[:room])
+			b.truncated = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil // always consume: draining prevents pipe deadlock
+}
+
+func (b *cappedBuffer) String() string {
+	if b.truncated {
+		return b.buf.String() + "\n[tokless: output truncated at 10 MiB]"
+	}
+	return b.buf.String()
+}
+
 // Run executes a command; Capture pipes stdio, Quiet discards it, else inherit.
 func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	c := exec.Command(cmd, args...)
@@ -38,7 +70,7 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	if opts.Env != nil {
 		c.Env = append(os.Environ(), opts.Env...)
 	}
-	var outBuf, errBuf bytes.Buffer
+	var outBuf, errBuf cappedBuffer
 	if opts.Capture {
 		c.Stdout = &outBuf
 		c.Stderr = &errBuf
