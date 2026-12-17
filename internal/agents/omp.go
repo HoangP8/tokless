@@ -109,7 +109,10 @@ func ConfigureOmpMcp(toolID string) (changed bool, file string) {
 	}
 	f := ompMcpFile()
 	_ = util.EnsureDir(filepath.Dir(f))
-	raw, _ := util.ReadFileSafe(f)
+	raw, readable := util.ReadFileSafe(f)
+	if !readable && util.Exists(f) {
+		return false, f
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -341,6 +344,46 @@ const ompDiscoveryType = "openai-models-list"
 
 func ompRoleTarget() string { return "headroom/" + ompRoleModel + ":high" }
 
+// ompRoleState records who owned modelRoles.default before tokless wired
+// it, so unwire restores exactly that and nothing else. A default role
+// that already pointed at the headroom target is foreign: it is recorded
+// as pre-existing and left in place on unwire instead of being deleted.
+type ompRoleState struct {
+	mode string // "absent", "value" or "preexisting"
+	prev string // previous default value when mode is "value"
+}
+
+const ompRoleStatePrefix = "tokless-omp-role-v1\n"
+
+func (s ompRoleState) encode() string {
+	if s.mode == "value" {
+		return ompRoleStatePrefix + "value\n" + s.prev
+	}
+	return ompRoleStatePrefix + s.mode + "\n"
+}
+
+// decodeOmpRoleState also accepts the legacy plain previous-value format;
+// an empty legacy file meant there was no default role before wiring.
+func decodeOmpRoleState(raw string) ompRoleState {
+	if strings.HasPrefix(raw, ompRoleStatePrefix) {
+		rest := raw[len(ompRoleStatePrefix):]
+		mode, prev, _ := strings.Cut(rest, "\n")
+		switch mode {
+		case "absent", "preexisting":
+			return ompRoleState{mode: mode}
+		case "value":
+			return ompRoleState{mode: "value", prev: prev}
+		}
+	}
+	if raw == "" {
+		return ompRoleState{mode: "absent"}
+	}
+	if raw == ompRoleTarget() {
+		return ompRoleState{mode: "preexisting"}
+	}
+	return ompRoleState{mode: "value", prev: raw}
+}
+
 // ConfigureOmpProxy wires omp through its additive OpenAI-compatible provider.
 func ConfigureOmpProxy() (changed bool, file string) {
 	file = ompModelsFile()
@@ -415,12 +458,19 @@ func configureOmpProxyLocked() (changed bool, file string) {
 	config := ompConfigFile()
 	modelsBefore := raw
 	roleStateBefore, roleStateExisted := util.ReadFileSafe(ompRoleStateFile())
-	_, configExisted := util.ReadFileSafe(config)
-	configRaw, ok := util.ReadFileSafe(config)
-	if !ok {
+	if !roleStateExisted && util.Exists(ompRoleStateFile()) {
+		// An unreadable ownership record must not be overwritten;
+		// without it unwire could not tell foreign from managed.
+		return false, p
+	}
+	configRaw, configExisted := util.ReadFileSafe(config)
+	if !configExisted {
+		if util.Exists(config) {
+			return false, p
+		}
 		configRaw = ""
 	}
-	roleNext, rolePrev, roleChanged, ok := ompYamlWriteRole(configRaw, ompRoleTarget())
+	roleNext, roleState, roleChanged, stateWrite, ok := ompYamlWriteRole(configRaw, ompRoleTarget(), roleStateExisted)
 	if !ok {
 		return false, p
 	}
@@ -430,16 +480,19 @@ func configureOmpProxyLocked() (changed bool, file string) {
 		}
 		changed = true
 	}
-	if roleChanged {
-		if err := util.WriteFile(ompRoleStateFile(), rolePrev); err != nil {
+	if stateWrite {
+		if err := util.WriteFile(ompRoleStateFile(), roleState.encode()); err != nil {
 			if next != modelsBefore {
 				_ = ompWriteFile(p, modelsBefore)
 			}
 			return false, p
 		}
+	}
+	if roleChanged {
 		if err := ompWriteFile(config, roleNext); err != nil {
-			_ = util.WriteFile(ompRoleStateFile(), roleStateBefore)
-			if !roleStateExisted {
+			if roleStateExisted {
+				_ = util.WriteFile(ompRoleStateFile(), roleStateBefore)
+			} else {
 				_ = os.Remove(ompRoleStateFile())
 			}
 			if next != modelsBefore {
@@ -619,15 +672,16 @@ func removeOmpProxyLocked() bool {
 			changed = true
 		}
 	}
-	if raw, ok := util.ReadFileSafe(ompConfigFile()); ok {
-		if prev, ok := util.ReadFileSafe(ompRoleStateFile()); ok {
-			if next, did := ompYamlRestoreRole(raw, prev); did && ompWriteFile(ompConfigFile(), next) == nil {
+	// Role unwire is ownership driven: only a recorded state may touch
+	// modelRoles.default. With no state the role is foreign (or its
+	// record is gone) and stays exactly as the user left it.
+	if stateRaw, ok := util.ReadFileSafe(ompRoleStateFile()); ok {
+		if raw, ok := util.ReadFileSafe(ompConfigFile()); ok {
+			if next, did := ompYamlRestoreRole(raw, decodeOmpRoleState(stateRaw)); did && ompWriteFile(ompConfigFile(), next) == nil {
 				changed = true
 			}
-			if err := os.Remove(ompRoleStateFile()); err == nil {
-				changed = true
-			}
-		} else if next, did := ompYamlRemoveManagedRole(raw); did && ompWriteFile(ompConfigFile(), next) == nil {
+		}
+		if err := os.Remove(ompRoleStateFile()); err == nil {
 			changed = true
 		}
 	}
@@ -1066,12 +1120,38 @@ func ompYamlWriteHeadroom(raw string) (string, bool) {
 	ref := ompYamlScan(raw)
 	want := ompManagedHeadroomFields()
 	if ref.provider >= 0 {
+		if _, _, hasValue, _ := ompYamlKeyLine(lines[ref.provider]); hasValue {
+			// A scalar or flow headroom value is foreign; nested
+			// managed fields cannot be added without corrupting it.
+			return raw, false
+		}
 		for _, key := range []string{"apiKey", "baseUrl", "api"} {
 			value := want[key]
 			if i, exists := ref.fields[key]; exists {
 				_, _, _, have := ompYamlKeyLine(lines[i])
 				if have != "" && have != value {
 					return raw, false
+				}
+			}
+		}
+		discoveryTypeMissing := false
+		if i, exists := ref.fields["discovery"]; exists {
+			if _, _, hasValue, _ := ompYamlKeyLine(lines[i]); hasValue {
+				return raw, false
+			}
+			discoveryTypeMissing = true
+			for j := i + 1; j < ref.providerEnd; j++ {
+				ind, key, _, value := ompYamlKeyLine(lines[j])
+				if ind >= 0 && ind <= ref.providerIndent+2 {
+					break
+				}
+				if ind == ref.providerIndent+4 && key == "type" {
+					if value != ompDiscoveryType {
+						// Foreign discovery transport; adopting
+						// the provider would never report wired.
+						return raw, false
+					}
+					discoveryTypeMissing = false
 				}
 			}
 		}
@@ -1086,12 +1166,18 @@ func ompYamlWriteHeadroom(raw string) (string, bool) {
 		}
 		if i, exists := ref.fields["discovery"]; exists {
 			lines[i] = strings.Repeat(" ", ref.providerIndent+2) + "discovery:"
+			if discoveryTypeMissing {
+				lines = ompYamlInsertLine(lines, i+1, strings.Repeat(" ", ref.providerIndent+4)+"type: "+ompDiscoveryType)
+			}
 		} else {
-			lines = ompYamlInsertLines(lines, ref.providerEnd, strings.Repeat(" ", ref.providerIndent+2)+"discovery:", strings.Repeat(" ", ref.providerIndent+4)+"type: openai-models-list")
+			lines = ompYamlInsertLines(lines, ref.providerEnd, strings.Repeat(" ", ref.providerIndent+2)+"discovery:", strings.Repeat(" ", ref.providerIndent+4)+"type: "+ompDiscoveryType)
 		}
 		return strings.Join(lines, "\n"), true
 	}
 	if ref.prov >= 0 {
+		if _, _, hasValue, _ := ompYamlKeyLine(lines[ref.prov]); hasValue {
+			return raw, false
+		}
 		return strings.Join(ompYamlInsertLines(lines, ref.provEnd, "  headroom:", "    baseUrl: "+want["baseUrl"], "    apiKey: "+want["apiKey"], "    api: "+want["api"], "    discovery:", "      type: "+ompDiscoveryType), "\n"), true
 	}
 	{
@@ -1104,12 +1190,68 @@ func ompYamlWriteHeadroom(raw string) (string, bool) {
 	}
 }
 
+// ompYamlRemoveHeadroom strips only the managed fields from the headroom
+// provider. A provider the user already had (name, models, headers,
+// comments, extra discovery keys) keeps everything foreign; the block
+// itself is deleted only when nothing but blank lines remains.
 func ompYamlRemoveHeadroom(raw string) (string, bool) {
 	ref := ompYamlScan(raw)
 	if ref.provider < 0 || !ompYamlHeadroomManaged(raw) {
 		return raw, false
 	}
 	lines := strings.Split(raw, "\n")
+	want := ompManagedHeadroomFields()
+	remove := map[int]bool{}
+	for i := ref.provider + 1; i < ref.providerEnd; i++ {
+		ind, key, _, value := ompYamlKeyLine(lines[i])
+		if ind == ref.providerIndent+2 {
+			if managed, isManaged := want[key]; isManaged && value == managed {
+				remove[i] = true
+			}
+		}
+	}
+	if discovery, exists := ref.fields["discovery"]; exists {
+		childEnd := ref.providerEnd
+		for j := discovery + 1; j < ref.providerEnd; j++ {
+			if ind, _, _, _ := ompYamlKeyLine(lines[j]); ind >= 0 && ind <= ref.providerIndent+2 {
+				childEnd = j
+				break
+			}
+		}
+		for j := discovery + 1; j < childEnd; j++ {
+			ind, key, _, value := ompYamlKeyLine(lines[j])
+			if ind == ref.providerIndent+4 && key == "type" && value == ompDiscoveryType {
+				remove[j] = true
+			}
+		}
+		discoveryEmpty := true
+		for j := discovery + 1; j < childEnd; j++ {
+			if !remove[j] && strings.TrimSpace(lines[j]) != "" {
+				discoveryEmpty = false
+				break
+			}
+		}
+		if discoveryEmpty {
+			remove[discovery] = true
+		}
+	}
+	if len(remove) == 0 {
+		return raw, false
+	}
+	kept := make([]string, 0, len(lines))
+	foreignRemains := false
+	for i, line := range lines {
+		if remove[i] {
+			continue
+		}
+		if i > ref.provider && i < ref.providerEnd && strings.TrimSpace(line) != "" {
+			foreignRemains = true
+		}
+		kept = append(kept, line)
+	}
+	if foreignRemains {
+		return strings.Join(kept, "\n"), true
+	}
 	return strings.Join(append(lines[:ref.provider], lines[ref.providerEnd:]...), "\n"), true
 }
 
@@ -1156,12 +1298,22 @@ func ompYamlRole(raw string) string {
 	return ""
 }
 
-func ompYamlWriteRole(raw, target string) (string, string, bool, bool) {
+// ompYamlWriteRole points modelRoles.default at target and reports the
+// ownership state to persist. When the default already is the target and
+// no state exists yet, the role is foreign: stateWrite records it as
+// pre-existing so a later unwire leaves it alone. When state already
+// exists, tokless wired the role earlier and the recorded state stands.
+func ompYamlWriteRole(raw, target string, stateExisted bool) (next string, state ompRoleState, roleChanged, stateWrite, ok bool) {
 	lines := strings.Split(raw, "\n")
 	for i, line := range lines {
-		ind, key, _, _ := ompYamlKeyLine(line)
+		ind, key, hasValue, _ := ompYamlKeyLine(line)
 		if ind != 0 || key != "modelRoles" {
 			continue
+		}
+		if hasValue {
+			// A scalar or flow mapping cannot take a nested default
+			// line without corrupting the file; refuse.
+			return raw, ompRoleState{}, false, false, false
 		}
 		for j := i + 1; j < len(lines); j++ {
 			childInd, childKey, _, value := ompYamlKeyLine(lines[j])
@@ -1170,39 +1322,25 @@ func ompYamlWriteRole(raw, target string) (string, string, bool, bool) {
 			}
 			if childKey == "default" {
 				if value == target {
-					return raw, "", false, true
+					return raw, ompRoleState{mode: "preexisting"}, false, !stateExisted, true
 				}
 				lines[j] = strings.Repeat(" ", childInd) + "default: " + target
-				return strings.Join(lines, "\n"), value, true, true
+				return strings.Join(lines, "\n"), ompRoleState{mode: "value", prev: value}, true, true, true
 			}
 		}
-		return strings.Join(ompYamlInsertLine(lines, i+1, "  default: "+target), "\n"), "", true, true
+		return strings.Join(ompYamlInsertLine(lines, i+1, "  default: "+target), "\n"), ompRoleState{mode: "absent"}, true, true, true
 	}
-	return strings.Join(ompYamlInsertLines(lines, len(lines), "modelRoles: ", "  default: "+target), "\n"), "", true, true
+	return strings.Join(ompYamlInsertLines(lines, len(lines), "modelRoles: ", "  default: "+target), "\n"), ompRoleState{mode: "absent"}, true, true, true
 }
 
-func ompYamlRestoreRole(raw, previous string) (string, bool) {
-	lines := strings.Split(raw, "\n")
-	for i, line := range lines {
-		ind, key, _, _ := ompYamlKeyLine(line)
-		if ind != 0 || key != "modelRoles" {
-			continue
-		}
-		for j := i + 1; j < len(lines); j++ {
-			ci, ck, _, _ := ompYamlKeyLine(lines[j])
-			if ci == 0 {
-				break
-			}
-			if ck == "default" {
-				lines[j] = strings.Repeat(" ", ci) + "default: " + previous
-				return strings.Join(lines, "\n"), true
-			}
-		}
+// ompYamlRestoreRole undoes a tokless role write per the recorded
+// ownership state. It acts only while the default still is the headroom
+// target: a pre-existing foreign role stays, and a role the user changed
+// after wiring is theirs, not something unwire may overwrite.
+func ompYamlRestoreRole(raw string, state ompRoleState) (string, bool) {
+	if state.mode == "preexisting" {
+		return raw, false
 	}
-	return raw, false
-}
-
-func ompYamlRemoveManagedRole(raw string) (string, bool) {
 	lines := strings.Split(raw, "\n")
 	for i, line := range lines {
 		ind, key, _, _ := ompYamlKeyLine(line)
@@ -1214,8 +1352,15 @@ func ompYamlRemoveManagedRole(raw string) (string, bool) {
 			if ci == 0 {
 				break
 			}
-			if ck == "default" && value == ompRoleTarget() {
-				return strings.Join(append(lines[:j], lines[j+1:]...), "\n"), true
+			if ck == "default" {
+				if value != ompRoleTarget() {
+					return raw, false
+				}
+				if state.mode == "absent" {
+					return strings.Join(append(lines[:j], lines[j+1:]...), "\n"), true
+				}
+				lines[j] = strings.Repeat(" ", ci) + "default: " + state.prev
+				return strings.Join(lines, "\n"), true
 			}
 		}
 	}

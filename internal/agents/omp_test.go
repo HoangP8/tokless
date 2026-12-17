@@ -237,3 +237,210 @@ func TestOmpMcpPreservesGenericToklessCollision(t *testing.T) {
 		})
 	}
 }
+
+func TestOmpProxyForeignHeadroomProviderPreservedOnRemove(t *testing.T) {
+	ompProxyTestHome(t)
+	raw := "providers:\n  headroom:\n    name: Headroom\n    headers:\n      x-user: keep\n    models:\n      - id: user-model\n  openai:\n    baseUrl: https://api.openai.com/v1\n"
+	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); !changed || !OmpProxyWired() {
+		t.Fatal("foreign headroom provider not wired")
+	}
+	if !RemoveOmpProxy() || OmpProxyWired() {
+		t.Fatal("remove failed")
+	}
+	got, _ := util.ReadFileSafe(ompModelsFile())
+	for _, want := range []string{"  headroom:", "    name: Headroom", "      x-user: keep", "user-model", "  openai:", "https://api.openai.com/v1"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("foreign provider content %q lost on unwire:\n%s", want, got)
+		}
+	}
+	for _, gone := range []string{"apiKey: tokless", "discovery:", "openai-models-list"} {
+		if strings.Contains(got, gone) {
+			t.Fatalf("managed field %q survived unwire:\n%s", gone, got)
+		}
+	}
+	if RemoveOmpProxy() {
+		t.Fatal("second remove must be a no-op")
+	}
+	got, _ = util.ReadFileSafe(ompModelsFile())
+	if !strings.Contains(got, "    name: Headroom") {
+		t.Fatalf("foreign provider deleted by second remove:\n%s", got)
+	}
+}
+
+func TestOmpProxyForeignDiscoveryExtrasPreservedOnRemove(t *testing.T) {
+	ompProxyTestHome(t)
+	raw := "providers:\n  headroom:\n    name: Headroom\n    discovery:\n      type: openai-models-list\n      refresh: 60\n"
+	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); !changed || !OmpProxyWired() {
+		t.Fatal("configure failed")
+	}
+	if !RemoveOmpProxy() {
+		t.Fatal("remove failed")
+	}
+	got, _ := util.ReadFileSafe(ompModelsFile())
+	for _, want := range []string{"    name: Headroom", "    discovery:", "      refresh: 60"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("foreign discovery content %q lost on unwire:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "openai-models-list") {
+		t.Fatalf("managed discovery type survived unwire:\n%s", got)
+	}
+}
+
+func TestOmpProxyForeignDiscoveryTypeRefused(t *testing.T) {
+	ompProxyTestHome(t)
+	raw := "providers:\n  headroom:\n    name: Headroom\n    discovery:\n      type: user-discovery\n"
+	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	config := "modelRoles:\n  default: user/model\n"
+	if err := util.WriteFile(ompConfigFile(), config); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); changed || OmpProxyWired() {
+		t.Fatal("foreign discovery type must block configure")
+	}
+	if got, _ := util.ReadFileSafe(ompModelsFile()); got != raw {
+		t.Fatalf("models.yml changed on refused configure:\n%s", got)
+	}
+	if got, _ := util.ReadFileSafe(ompConfigFile()); got != config {
+		t.Fatalf("config.yml changed on refused configure:\n%s", got)
+	}
+}
+
+func TestOmpProxyScalarHeadroomRefused(t *testing.T) {
+	ompProxyTestHome(t)
+	raw := "providers:\n  headroom: user-value\n"
+	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); changed {
+		t.Fatal("scalar headroom provider must block configure")
+	}
+	if got, _ := util.ReadFileSafe(ompModelsFile()); got != raw {
+		t.Fatalf("scalar headroom provider changed:\n%s", got)
+	}
+}
+
+func TestOmpProxyForeignRolePreservedOnRemove(t *testing.T) {
+	ompProxyTestHome(t)
+	if err := util.WriteFile(ompModelsFile(), "models:\n  x: y\n"); err != nil {
+		t.Fatal(err)
+	}
+	config := "modelRoles:\n  default: " + ompRoleTarget() + "\n  fallback: keep\n"
+	if err := util.WriteFile(ompConfigFile(), config); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); !changed || !OmpProxyWired() {
+		t.Fatal("configure failed")
+	}
+	if changed, _ := ConfigureOmpProxy(); changed {
+		t.Fatal("second configure should be a no-op")
+	}
+	if !RemoveOmpProxy() || OmpProxyWired() {
+		t.Fatal("remove failed")
+	}
+	got, _ := util.ReadFileSafe(ompConfigFile())
+	if got != config {
+		t.Fatalf("foreign default role not preserved on unwire:\n%s", got)
+	}
+	if util.Exists(ompRoleStateFile()) {
+		t.Fatal("role state must be cleared after remove")
+	}
+	if RemoveOmpProxy() {
+		t.Fatal("second remove must be a no-op")
+	}
+	if got, _ := util.ReadFileSafe(ompConfigFile()); got != config {
+		t.Fatalf("foreign default role deleted by second remove:\n%s", got)
+	}
+}
+
+func TestOmpProxyRemoveWithoutStateLeavesForeignRole(t *testing.T) {
+	ompProxyTestHome(t)
+	fields := ompManagedHeadroomFields()
+	raw := "providers:\n  headroom:\n    baseUrl: " + fields["baseUrl"] + "\n    apiKey: " + fields["apiKey"] + "\n    api: " + fields["api"] + "\n    discovery:\n      type: openai-models-list\n"
+	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	config := "modelRoles:\n  default: " + ompRoleTarget() + "\n"
+	if err := util.WriteFile(ompConfigFile(), config); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveOmpProxy() {
+		t.Fatal("remove should strip the managed provider")
+	}
+	if got, _ := util.ReadFileSafe(ompConfigFile()); got != config {
+		t.Fatalf("role with no ownership state must be left alone:\n%s", got)
+	}
+}
+
+func TestOmpProxyRemovePreservesUserChangedRole(t *testing.T) {
+	ompProxyTestHome(t)
+	if err := util.WriteFile(ompModelsFile(), "models:\n  x: y\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(ompConfigFile(), "modelRoles:\n  default: user/model\n"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); !changed || !OmpProxyWired() {
+		t.Fatal("configure failed")
+	}
+	if err := util.WriteFile(ompConfigFile(), "modelRoles:\n  default: other/model\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveOmpProxy() {
+		t.Fatal("remove failed")
+	}
+	got, _ := util.ReadFileSafe(ompConfigFile())
+	if !strings.Contains(got, "default: other/model") {
+		t.Fatalf("user-changed role overwritten on unwire:\n%s", got)
+	}
+}
+
+func TestOmpProxyAbsentRoleRemovedNotEmptied(t *testing.T) {
+	ompProxyTestHome(t)
+	if err := util.WriteFile(ompModelsFile(), "models:\n  x: y\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(ompConfigFile(), "modelRoles:\n  fallback: keep\n"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOmpProxy(); !changed || !OmpProxyWired() {
+		t.Fatal("configure failed")
+	}
+	if !RemoveOmpProxy() {
+		t.Fatal("remove failed")
+	}
+	got, _ := util.ReadFileSafe(ompConfigFile())
+	if strings.Contains(got, "default:") || !strings.Contains(got, "fallback: keep") {
+		t.Fatalf("absent prior role must be removed, siblings kept:\n%s", got)
+	}
+}
+
+func TestOmpProxyLegacyRoleStateRestores(t *testing.T) {
+	ompProxyTestHome(t)
+	fields := ompManagedHeadroomFields()
+	raw := "providers:\n  headroom:\n    baseUrl: " + fields["baseUrl"] + "\n    apiKey: " + fields["apiKey"] + "\n    api: " + fields["api"] + "\n    discovery:\n      type: openai-models-list\n"
+	if err := util.WriteFile(ompModelsFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(ompConfigFile(), "modelRoles:\n  default: "+ompRoleTarget()+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(ompRoleStateFile(), "user/model"); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveOmpProxy() {
+		t.Fatal("remove failed")
+	}
+	got, _ := util.ReadFileSafe(ompConfigFile())
+	if !strings.Contains(got, "default: user/model") {
+		t.Fatalf("legacy role state not restored:\n%s", got)
+	}
+}

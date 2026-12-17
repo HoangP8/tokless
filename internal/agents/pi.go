@@ -107,6 +107,46 @@ func piPackagesLoad() *util.OrderedMap {
 	return util.NewOrderedMap()
 }
 
+// piSettingsLoadWritable loads settings.json for a rewrite. It refuses when
+// the file exists but cannot be read or parsed, or carries JSONC comments a
+// rewrite would drop, so a broken user file is preserved instead of being
+// replaced by a packages-only stub. A missing or empty file is safe.
+func piSettingsLoadWritable() (*util.OrderedMap, bool) {
+	f := piSettingsFile()
+	raw, ok := util.ReadFileSafe(f)
+	if !ok {
+		if util.Exists(f) {
+			return nil, false
+		}
+		return util.NewOrderedMap(), true
+	}
+	if util.HasJSONCComments(raw) {
+		return nil, false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return nil, false
+	}
+	if v, exists := cfg.Get("packages"); exists {
+		if _, isArr := v.([]any); !isArr {
+			// A non-array packages value is user data; its contents
+			// cannot be proven or preserved by a packages rewrite.
+			return nil, false
+		}
+	}
+	return cfg, true
+}
+
+// piSettingsWritable reports whether settings.json may be rewritten at all.
+func piSettingsWritable() bool {
+	_, ok := piSettingsLoadWritable()
+	return ok
+}
+
+func warnPiSettingsPreserved() {
+	util.L.Warn("pi settings.json is unreadable or unparseable; leaving it untouched: " + piSettingsFile())
+}
+
 func piPackageEntrySource(entry any) string {
 	if s, ok := entry.(string); ok {
 		return s
@@ -217,15 +257,6 @@ func PiPackageSettingsSource(source string) string {
 	return ""
 }
 
-func getOrCreateArr(m *util.OrderedMap, key string) []any {
-	if v, ok := m.Get(key); ok {
-		if a, ok := v.([]any); ok {
-			return a
-		}
-	}
-	return []any{}
-}
-
 func piPackagesAdd(source string) bool {
 	if !strings.Contains(source, ":") {
 		source = "npm:" + source
@@ -234,8 +265,21 @@ func piPackagesAdd(source string) bool {
 	if source == "" {
 		return false
 	}
-	cfg := piPackagesLoad()
-	arr := getOrCreateArr(cfg, "packages")
+	cfg, ok := piSettingsLoadWritable()
+	if !ok {
+		warnPiSettingsPreserved()
+		return false
+	}
+	arr := []any{}
+	if v, exists := cfg.Get("packages"); exists {
+		a, isArr := v.([]any)
+		if !isArr {
+			// A non-array packages value is user data; never replace it.
+			warnPiSettingsPreserved()
+			return false
+		}
+		arr = a
+	}
 	for _, entry := range arr {
 		if piSourceIdentity(piPackageEntrySource(entry)) == source {
 			return false
@@ -250,7 +294,11 @@ func piPackagesRemove(source string) bool {
 		source = "npm:" + source
 	}
 	want := piSourceIdentity(source)
-	cfg := piPackagesLoad()
+	cfg, writable := piSettingsLoadWritable()
+	if !writable {
+		warnPiSettingsPreserved()
+		return false
+	}
 	v, ok := cfg.Get("packages")
 	if !ok {
 		return false
@@ -306,7 +354,9 @@ func piUnpinIfNeeded(source string) bool {
 	}
 	util.L.Sub("unpinning " + exact + " → " + source)
 	if os.Getenv("TOKLESS_TEST") == "1" || util.Which("pi") == "" {
-		_ = piPackagesRemove(source)
+		if !piPackagesRemove(source) {
+			return false
+		}
 		return piPackagesAdd(source)
 	}
 	_ = util.Run("pi", []string{"remove", exact}, util.RunOptions{Capture: true})
@@ -335,6 +385,12 @@ func PiInstallSource(source string) bool {
 	if PiSourceHas(source) {
 		return piUnpinIfNeeded(source)
 	}
+	if !piSettingsWritable() {
+		// Do not hand an unparseable settings.json to `pi install` either;
+		// it may rewrite the file and drop what the user had there.
+		warnPiSettingsPreserved()
+		return false
+	}
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		_ = util.EnsureDir(piAgentDir())
 		return piPackagesAdd(source)
@@ -356,25 +412,31 @@ func PiInstallSource(source string) bool {
 	return PiSourceHas(source)
 }
 
-// PiRemoveSource removes via `pi remove`.
+// PiRemoveSource removes via `pi remove`. True means the source is gone;
+// an unparseable settings.json cannot prove absence, so it reports false
+// and leaves the file untouched instead of claiming success.
 func PiRemoveSource(source string) bool {
 	if !strings.Contains(source, ":") {
 		source = "npm:" + source
+	}
+	if !piSettingsWritable() {
+		warnPiSettingsPreserved()
+		return false
+	}
+	if !PiSourceHas(source) {
+		return true
 	}
 	exact := source
 	if got := PiPackageSettingsSource(source); got != "" {
 		exact = got
 	}
 	if os.Getenv("TOKLESS_TEST") == "1" || util.Which("pi") == "" {
-		return piPackagesRemove(source)
-	}
-	if !PiSourceHas(source) {
-		return true
+		return piPackagesRemove(source) && !PiSourceHas(source)
 	}
 	r := util.Run("pi", []string{"remove", exact}, util.RunOptions{Capture: true})
 	if r.Code != 0 {
 		util.L.Debug("pi remove " + exact + " failed: " + clipStr(r.Stderr))
-		return piPackagesRemove(source)
+		return piPackagesRemove(source) && !PiSourceHas(source)
 	}
 	return !PiSourceHas(source)
 }
@@ -425,33 +487,18 @@ func piMcpEntryMatches(em *util.OrderedMap, spawn util.McpSpawn) bool {
 	return ec == spawn.Command && argsEq(ea, spawn.Args) && ex == "direct" && !lc && !dt
 }
 
-// piStripAdapterFields removes pi-mcp-adapter-only keys; other keys stay untouched.
-func piStripAdapterFields(cfg *util.OrderedMap) {
-	if s, ok := cfg.Get("settings"); ok {
-		if sm, isMap := s.(*util.OrderedMap); isMap {
-			for _, k := range []string{"toolPrefix", "idleTimeout", "directTools"} {
-				sm.Delete(k)
-			}
-			if sm.Len() == 0 {
-				cfg.Delete("settings")
-			}
-		}
-	}
-	if v, ok := cfg.Get("mcpServers"); ok {
-		if sm, isMap := v.(*util.OrderedMap); isMap {
-			for _, k := range sm.Keys() {
-				if child, exists := sm.Get(k); exists {
-					if em, isMap := child.(*util.OrderedMap); isMap {
-						em.Delete("lifecycle")
-						em.Delete("directTools")
-					}
-				}
-			}
-		}
-	}
+// piStripAdapterFields removes pi-mcp-adapter-only keys from the single
+// entry tokless is migrating. Other servers and the top-level adapter
+// settings block are foreign data and stay untouched.
+func piStripAdapterFields(entry *util.OrderedMap) {
+	entry.Delete("lifecycle")
+	entry.Delete("directTools")
 }
 
-// ConfigurePiMcp writes the server to ~/.pi/agent/mcp.json, strips adapter leftovers, leaves foreign entries alone.
+// ConfigurePiMcp writes the server to ~/.pi/agent/mcp.json. It migrates
+// only the target entry: a foreign entry under the same toolID is refused
+// with no write at all, so changed=true always means the target ended up
+// wired, never that unrelated adapter fields were stripped elsewhere.
 func ConfigurePiMcp(toolID string) (changed bool, file string) {
 	if toolID == "headroom" {
 		return false, piMcpFile()
@@ -459,7 +506,10 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 	spawn := piMcpSpawn(toolID)
 	f := piMcpFile()
 	_ = util.EnsureDir(filepath.Dir(f))
-	raw, _ := util.ReadFileSafe(f)
+	raw, ok := util.ReadFileSafe(f)
+	if !ok && util.Exists(f) {
+		return false, f
+	}
 	if util.HasJSONCComments(raw) {
 		return false, f
 	}
@@ -470,7 +520,6 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 		}
 		cfg = util.NewOrderedMap()
 	}
-	piStripAdapterFields(cfg)
 	servers, ok := mapChild(cfg, "mcpServers")
 	if !ok {
 		if _, exists := cfg.Get("mcpServers"); exists {
@@ -480,32 +529,48 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 		cfg.Set("mcpServers", servers)
 	}
 
-	entry := util.NewOrderedMap()
-	entry.Set("command", spawn.Command)
-	if len(spawn.Args) > 0 {
-		entry.Set("args", spawn.Args)
-	}
-	entry.Set("exposure", "direct")
-
-	if existing, ok := servers.Get(toolID); ok {
-		if em, isMap := existing.(*util.OrderedMap); isMap {
-			if !piMcpEntryMatches(em, spawn) {
-				if ec, _ := em.Get("command"); ec == spawn.Command {
-					servers.Set(toolID, entry)
-				}
-			}
+	if existing, exists := servers.Get(toolID); exists {
+		em, isMap := existing.(*util.OrderedMap)
+		if !isMap {
+			return false, f
 		}
+		if ec, _ := em.Get("command"); ec != spawn.Command {
+			// Foreign entry owns this slot; refuse rather than
+			// overwrite it or report a strip elsewhere as success.
+			return false, f
+		}
+		// Same command: migrate in place so extra keys the user set
+		// on the entry (env, headers, timeouts) survive the rewrite.
+		piStripAdapterFields(em)
+		em.Set("command", spawn.Command)
+		if len(spawn.Args) > 0 {
+			em.Set("args", spawn.Args)
+		} else {
+			em.Delete("args")
+		}
+		em.Set("exposure", "direct")
 	} else {
+		entry := util.NewOrderedMap()
+		entry.Set("command", spawn.Command)
+		if len(spawn.Args) > 0 {
+			entry.Set("args", spawn.Args)
+		}
+		entry.Set("exposure", "direct")
 		servers.Set(toolID, entry)
 	}
 	next := util.StringifyJSON(cfg)
-	if next != raw {
-		if err := util.WriteFile(f, next); err != nil {
-			return false, f
-		}
-		return true, f
+	if next == raw {
+		return false, f
 	}
-	return false, f
+	if err := util.WriteFile(f, next); err != nil {
+		return false, f
+	}
+	// Verify the written entry really is the bounded one before
+	// reporting a change callers treat as a successful wire.
+	if !PiMcpBounded(toolID) {
+		return false, f
+	}
+	return true, f
 }
 
 func RemovePiMcp(toolID string) bool {
@@ -953,8 +1018,13 @@ func PiProxyWired() bool {
 	return ok && jsonEqual(existing, piProxyProviderEntry(ProxyEndpointFor("pi")))
 }
 
-// PiRemoveMcpAdapter removes pi-mcp-adapter; false only when removal was attempted and failed.
+// PiRemoveMcpAdapter removes pi-mcp-adapter. False when removal failed or
+// when settings.json is unparseable and absence cannot be proven.
 func PiRemoveMcpAdapter() bool {
+	if !piSettingsWritable() {
+		warnPiSettingsPreserved()
+		return false
+	}
 	if !PiSourceHas(PiSrcMcpAdapter) {
 		return true
 	}
