@@ -298,6 +298,10 @@ func kiloForeignBackupPath(path string) string {
 	}
 }
 
+// kiloRtkPluginSource: the $ template interpolations (${rtk}, ${command})
+// are escaped by Bun's shell runtime, so paths/commands containing spaces
+// or metacharacters are passed as single arguments. Do not add explicit
+// quotes around the interpolations; Bun would treat them as literal text.
 func kiloRtkPluginSource(executable string) string {
 	source := strings.Replace(kiloRtkPlugin, "RTK_PATH_PLACEHOLDER", strconv.Quote(executable), 1)
 	return strings.Replace(source, "KILO_COMMAND_TEMPLATE", "`"+"${rtk} rtk-rewrite -- ${command}"+"`", 1)
@@ -515,7 +519,7 @@ export const ToklessRtkPlugin = async () => ({
     const command = output?.args?.command
     if (typeof command !== "string") return
     const rewritten = await new Promise<string>((resolve) => {
-      const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
       let stdout = ""
       child.stdout.setEncoding("utf8")
       child.stdout.on("data", (chunk) => { stdout += chunk })
@@ -595,7 +599,7 @@ export default { id: "tokless-rtk", async setup(ctx: any) {
     try {
       const { spawn } = await import("node:child_process")
       const rewritten = await new Promise<string>((resolve) => {
-        const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+        const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
         let stdout = ""
         child.stdout.setEncoding("utf8")
         child.stdout.on("data", (chunk) => { stdout += chunk })
@@ -1149,7 +1153,7 @@ export default function (amp: any) {
     if (typeof command !== "string" || command.length === 0) return
     try {
       const { spawnSync } = await import("node:child_process")
-      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
       if (r.status !== 0 || typeof r.stdout !== "string") return
       const rewritten = r.stdout.trim()
       if (!rewritten || rewritten === command) return
