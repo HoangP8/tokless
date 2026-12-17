@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/tools"
@@ -38,15 +39,28 @@ func runMcpProxyAfterStart(agent, path string, argv, env []string, tool string, 
 func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Reader, output, stderr io.Writer, tool string, afterStart func()) int {
 	exe, args := resolveMcpCommand(path, argv)
 	cmd := exec.Command(exe, args...)
+	util.PrepareCommandForTreeKill(cmd)
 	util.HideWindow(cmd) // MCP server child, often a cmd /c shim; stdio is piped
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
+		// Bounded path scans stdout to EOF before waiting, so WaitDelay
+		// only bounds pipe drain after exit there. The unbounded path
+		// must not set it: Wait would close stdout while the copy to a
+		// slow consumer is still draining, silently truncating output.
+		cmd.WaitDelay = time.Second
 		return runBoundedMcpProxy(cmd, input, output, allowed, mcpInitializeInstructions(tool, env), afterStart)
 	}
-	cmd.Stdin = input
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cmd.Stdin = input
+		cmd.Stdout = output
+		_ = cmd.Start()
+		return waitExit(cmd)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		cmd.Stdin = input
 		cmd.Stdout = output
 		_ = cmd.Start()
 		return waitExit(cmd)
@@ -57,8 +71,45 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	if afterStart != nil {
 		afterStart()
 	}
-	io.Copy(output, stdout)
-	return waitExit(cmd)
+	// Proxy stdin through a pipe so input EOF is observable: a server
+	// that ignores EOF gets the same grace-then-kill as the bounded path,
+	// instead of hanging teardown forever.
+	inputDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(stdin, input)
+		_ = stdin.Close()
+		close(inputDone)
+	}()
+	copied := make(chan struct{})
+	go func() { _, _ = io.Copy(output, stdout); close(copied) }()
+	// Do not Wait until the stdout copy completes: Wait closes the pipe
+	// after observing exit, truncating output still draining to a slow
+	// consumer. Sequence on copy completion or input EOF instead.
+	select {
+	case <-copied:
+		// Stdout EOF: server exited or closed stdout. Close stdin so a
+		// server still alive gets EOF, then grace-then-kill as bounded.
+		_ = stdin.Close()
+		return waitExitGrace(cmd)
+	case <-inputDone:
+	}
+	// Input EOF: give the server the grace period to exit and drain
+	// fully, then force-kill the tree (hung server, or a grandchild
+	// inheriting stdout) and bound the remaining drain the same way.
+	select {
+	case <-copied:
+	case <-time.After(mcpShutdownGrace):
+		util.KillProcessTree(cmd)
+		select {
+		case <-copied:
+		case <-time.After(mcpShutdownGrace):
+			// Kill failed to free stdout; only now let Wait close the
+			// pipe, accepting truncation in this pathological case
+			// rather than hanging teardown forever.
+			cmd.WaitDelay = time.Second
+		}
+	}
+	return waitExitGrace(cmd)
 }
 
 // contextModeTools is the union allowlist across versions.
@@ -120,7 +171,7 @@ func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowe
 	}()
 	outputErr := scanMcpOutput(stdout, lockedOutput, listIDs, allowed, instructions)
 	_ = stdin.Close() // Upstream EOF must not wait for a client that keeps stdin open.
-	code := waitExit(cmd)
+	code := waitExitGrace(cmd)
 	if outputErr != nil || code != 0 {
 		return 1
 	}
@@ -744,6 +795,22 @@ func normalizedCmdBatchArgs(command string, args []string, windows bool) []strin
 		out[1] = strings.ReplaceAll(out[1], "/", "\\")
 	}
 	return out
+}
+
+// mcpShutdownGrace bounds how long shutdown waits for a server that ignores
+// stdin EOF before force-killing its process tree.
+var mcpShutdownGrace = 5 * time.Second
+
+func waitExitGrace(cmd *exec.Cmd) int {
+	done := make(chan int, 1)
+	go func() { done <- waitExit(cmd) }()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(mcpShutdownGrace):
+		util.KillProcessTree(cmd)
+		return <-done
+	}
 }
 
 func waitExit(cmd *exec.Cmd) int {

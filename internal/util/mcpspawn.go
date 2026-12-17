@@ -209,11 +209,14 @@ func codegraphMcpToolsHealthyMode(command string, prefixArgs []string, framed bo
 		return false
 	}
 	cmd.Stderr = io.Discard
+	prepareCommandForTreeKill(cmd)
+	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
 		return false
 	}
 	defer func() {
-		_ = cmd.Process.Kill()
+		_ = stdin.Close()
+		killProcessTree(cmd)
 		_ = cmd.Wait()
 	}()
 

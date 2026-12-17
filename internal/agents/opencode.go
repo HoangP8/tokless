@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
@@ -1102,9 +1104,12 @@ var openCodeVersionPattern = regexp.MustCompile(`(?:^|\s)v?(\d+)\.`)
 
 // OpenCodeMajorVersion returns the major version reported by <bin> --version.
 func OpenCodeMajorVersion(bin string) int {
-	probe := exec.Command(bin, "--version")
-	util.HideWindow(probe)
-	out, err := probe.Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	util.HideWindow(cmd)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return 0
 	}

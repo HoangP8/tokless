@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ExecResult mirrors the TS { code, stdout, stderr } shape.
@@ -69,6 +70,13 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	return res
 }
 
+// PrepareCommandForTreeKill puts c in its own process group (unix) so
+// KillProcessTree can reap grandchildren, e.g. behind cmd /c shims.
+func PrepareCommandForTreeKill(c *exec.Cmd) { prepareCommandForTreeKill(c) }
+
+// KillProcessTree force-kills c and its descendants.
+func KillProcessTree(c *exec.Cmd) { killProcessTree(c) }
+
 func runCmd(c *exec.Cmd, ctx context.Context) error {
 	if ctx == nil {
 		return c.Run()
@@ -87,6 +95,11 @@ func runCmd(c *exec.Cmd, ctx context.Context) error {
 	}
 }
 
+// executableExts are the PATHEXT entries exec.Command can actually run.
+// PATHEXT often also lists .PS1/.VBS/.JS etc.; returning those gives a path
+// that cannot be spawned directly.
+var executableExts = map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
+
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
 func Which(bin string) string {
 	pathEnv := os.Getenv("PATH")
@@ -98,12 +111,26 @@ func Which(bin string) string {
 		if pe == "" {
 			pe = ".EXE;.CMD;.BAT"
 		}
-		exts = strings.Split(pe, ";")
-		exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		if executableExts[strings.ToLower(filepath.Ext(bin))] {
+			exts = []string{""} // already has an extension; do not append another
+		} else {
+			for _, e := range strings.Split(pe, ";") {
+				// Lowercase: PATHEXT is usually uppercase (.EXE) but the
+				// file on disk may not be, and case-sensitive filesystems
+				// (and tests simulating Windows on Linux) would miss it.
+				if e = strings.ToLower(strings.TrimSpace(e)); executableExts[e] {
+					exts = append(exts, e)
+				}
+			}
+			exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		}
 	} else {
 		exts = []string{""}
 	}
 	for _, dir := range strings.Split(pathEnv, sep) {
+		if IsWin {
+			dir = strings.Trim(strings.TrimSpace(dir), `"`) // quoted PATH entries are legal on Windows
+		}
 		if dir == "" {
 			continue
 		}
@@ -122,7 +149,7 @@ func FindBinary(bin string, extraDirs []string) string {
 		return p
 	}
 	names := []string{bin}
-	if IsWin {
+	if IsWin && !executableExts[strings.ToLower(filepath.Ext(bin))] {
 		names = []string{bin + ".exe", bin + ".cmd", bin + ".bat", bin}
 	}
 	for _, dir := range extraDirs {
@@ -176,16 +203,29 @@ func RtkInstallDirs() []string {
 	return []string{filepath.Join(Home(), ".local", "bin")}
 }
 
+// binaryHealthyTimeout bounds --version probes so a hung binary cannot hang
+// the caller; generous enough for a first run under AV/Gatekeeper scans.
+var binaryHealthyTimeout = 8 * time.Second
+
+// rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
+var rtkProbeTimeout = 3 * time.Second
+
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
 func BinaryHealthy(p string) bool {
-	r := Run(p, []string{"--version"}, RunOptions{Capture: true})
+	return binaryHealthyWithin(p, binaryHealthyTimeout)
+}
+
+func binaryHealthyWithin(p string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
 }
 
 // ResolveRtkBin finds a working rtk binary, surviving PATH drift.
 func ResolveRtkBin() string {
 	if p := Which("rtk"); p != "" {
-		if BinaryHealthy(p) {
+		if binaryHealthyWithin(p, rtkProbeTimeout) {
 			return p
 		}
 	}

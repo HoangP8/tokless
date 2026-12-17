@@ -19,9 +19,9 @@ func TestHideWindowSetsFlagAndMerges(t *testing.T) {
 	}
 	// Existing attributes (e.g. creation flags from daemon spawn) survive.
 	c2 := exec.Command("cmd", "/c", "echo", "hi")
-	c2.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x200} // CREATE_NEW_PROCESS_GROUP
+	c2.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x200 | 0x8} // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS (daemon spawn)
 	HideWindow(c2)
-	if !c2.SysProcAttr.HideWindow || c2.SysProcAttr.CreationFlags != 0x200|0x08000000 {
+	if !c2.SysProcAttr.HideWindow || c2.SysProcAttr.CreationFlags != 0x200|0x8|0x08000000 {
 		t.Fatalf("HideWindow clobbered SysProcAttr: %+v", c2.SysProcAttr)
 	}
 }
