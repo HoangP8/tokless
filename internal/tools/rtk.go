@@ -501,7 +501,7 @@ func rtkWirePi() core.AgentFn {
 		if exe == "" {
 			return false, nil
 		}
-		return util.WriteFile(path, fmt.Sprintf(piRtkExtension, strconv.Quote(exe))) == nil && agents.HasPiRtkExtension(), nil
+		return util.WriteFile(path, fmt.Sprintf(piRtkExtension, strconv.Quote(exe))) == nil && piRtkExtensionValid(), nil
 	}
 }
 
@@ -777,6 +777,11 @@ export default function (pi: any) {
   })
 }
 `
+
+func piRtkExtensionValid() bool {
+	raw, ok := util.ReadFileSafe(filepath.Join(agents.PiAgentDirResolved(), "extensions", "rtk.ts"))
+	return ok && raw == fmt.Sprintf(piRtkExtension, strconv.Quote(util.ToklessPersistedAbs()))
+}
 
 func writePiRtkExtension(path string) bool {
 	exe := util.ToklessPersistedAbs()
@@ -1539,7 +1544,7 @@ var rtk = &core.ToolManifest{
 		},
 	},
 	VerifyFor: map[string]core.VerifyFn{
-		"amp": func() *bool { return core.BoolPtr(ampRtkVerify()) },
+		"amp": func() *bool { return core.BoolPtr(ampRtkVerify() && agents.AmpRtkPermissionsWired()) },
 		"zcode": func() *bool {
 			return core.BoolPtr(zcodeRtkVerify())
 		},
@@ -1569,13 +1574,13 @@ var rtk = &core.ToolManifest{
 			return core.BoolPtr(agents.HasDroidRtkHook())
 		},
 		"pi": func() *bool {
-			return core.BoolPtr(agents.HasPiRtkExtension())
+			return core.BoolPtr(piRtkExtensionValid())
 		},
 		"omp":   func() *bool { return core.BoolPtr(ompRtkExtensionValid()) },
 		"kilo":  func() *bool { return core.BoolPtr(kiloRtkVerify()) },
 		"cline": func() *bool { return core.BoolPtr(clineRtkVerify()) },
 		"grok": func() *bool {
-			return core.BoolPtr(agents.HasGrokRtkHook())
+			return core.BoolPtr(agents.HasGrokRtkHook() && agents.HasGrokCodegraphSessionHook())
 		},
 	},
 }

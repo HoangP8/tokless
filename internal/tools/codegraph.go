@@ -101,13 +101,13 @@ func codegraphVerifyExtras(agent string) bool {
 	switch agent {
 	case "antigravity":
 		agents.CleanupDeadIdeHooks()
-		return agents.HasAntigravityCodegraphIndexHook()
+		return agents.HasAntigravityCodegraphIndexHook() && HasOwner("antigravity", "codegraph")
 	case "copilot":
-		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook()
+		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook() && HasOwner("copilot", "codegraph")
 	case "droid":
-		return agents.HasDroidCodegraphIndexHook()
+		return agents.HasDroidCodegraphIndexHook() && HasOwner("droid", "codegraph")
 	case "pi":
-		return piCodegraphIndexExtensionPresent()
+		return piCodegraphIndexExtensionPresent() && HasOwner("pi", "codegraph")
 	case "omp":
 		return HasOwner("omp", "codegraph")
 	case "grok":
@@ -117,7 +117,13 @@ func codegraphVerifyExtras(agent string) bool {
 	case "cline":
 		return HasOwner("cline", "codegraph")
 	case "cursor":
-		return agents.HasCursorCodegraphIndexHook()
+		return agents.HasCursorCodegraphIndexHook() && agents.HasCursorMcpPermissions("codegraph")
+	}
+	// Wire writes the owner block for every agent with an instruction
+	// path; verify must not default to healthy without it. Agents with
+	// no instruction path (cmd) have nothing beyond the MCP entry.
+	if instructionPath(agent) != "" {
+		return HasOwner(agent, "codegraph")
 	}
 	return true
 }
@@ -310,7 +316,8 @@ func piCodegraphIndexSource(tokless string) string {
 }
 
 func piCodegraphIndexExtensionPresent() bool {
-	return util.Exists(piCodegraphIndexPath())
+	raw, ok := util.ReadFileSafe(piCodegraphIndexPath())
+	return ok && raw == piCodegraphIndexSource(util.ToklessAbs())
 }
 
 func codegraphWire(agent string) core.AgentFn {

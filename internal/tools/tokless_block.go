@@ -450,9 +450,26 @@ func removeOwnerAtPath(path, owner string) {
 func hasOwnerInRaw(raw, owner string) bool {
 	cleaned := stripLegacy(raw)
 	_, blocks, _ := fileParts(cleaned)
+	want := util.ManagedSectionText(owner)
+	if want == "" {
+		return false
+	}
 	for _, b := range blocks {
-		if b.owner == owner {
+		if b.owner != owner {
+			continue
+		}
+		got := strings.TrimRight(strings.Join(b.lines, "\n"), " \t\n")
+		// Legacy headings verify only when the body is exactly the managed
+		// text; a user section that merely shares a generic heading
+		// (e.g. "## Style") must not report healthy.
+		if got == want || strings.HasPrefix(got, want+"\n") {
 			return true
+		}
+		if len(b.lines) > 0 {
+			legacy := b.lines[0] + strings.TrimPrefix(want, util.SectionsByOwner[owner])
+			if got == legacy || strings.HasPrefix(got, legacy+"\n") {
+				return true
+			}
 		}
 	}
 	return false
