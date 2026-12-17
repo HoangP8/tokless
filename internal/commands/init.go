@@ -308,10 +308,12 @@ func RunInit(opts InitOptions) int {
 	toolBar := util.NewSectionProgress("Tools")
 	toolBar.Start(len(installTools))
 	installLogs := map[string]string{}
+	var installFailures []string
 	for _, tool := range installTools {
 		toolBar.Begin(tool.Label)
 		if toolNeedsNode(tool) && !nodeOK {
 			toolBar.Fail("needs Node.js or Bun — https://nodejs.org/en/download · https://bun.sh")
+			installFailures = append(installFailures, tool.Label)
 			continue
 		}
 		report := func(phase string, frac float64) { toolBar.Step(phase, frac) }
@@ -325,9 +327,11 @@ func RunInit(opts InitOptions) int {
 		case err != nil:
 			toolBar.Fail(firstLine(err.Error()))
 			installLogs[tool.Label] = logs
+			installFailures = append(installFailures, tool.Label)
 		case !installed:
 			toolBar.Fail("install failed")
 			installLogs[tool.Label] = logs
+			installFailures = append(installFailures, tool.Label)
 		default:
 			toolBar.Complete(toolVersionNote(tool))
 		}
@@ -367,6 +371,9 @@ func RunInit(opts InitOptions) int {
 			util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Non-interactive shell and no compatible agents detected — nothing to wire.")
 			util.TreeLeaf(util.C.Gray("Run tokless in a terminal to pick agents, or: ") + util.C.Cyan("tokless --agents claude,opencode,codex"))
 			util.L.Raw("")
+			if len(installFailures) > 0 {
+				return 1
+			}
 			return 0
 		}
 		labels := make([]string, len(requested))
@@ -406,6 +413,9 @@ func RunInit(opts InitOptions) int {
 				util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " No compatible agents detected — nothing to wire.")
 				util.TreeLeaf(util.C.Gray("Install an agent, then re-run tokless; or select one explicitly: ") + util.C.Cyan("tokless --agents claude,opencode,codex"))
 				util.L.Raw("")
+				if len(installFailures) > 0 {
+					return 1
+				}
 				return 0
 			}
 		} else {
@@ -520,8 +530,11 @@ func RunInit(opts InitOptions) int {
 		if len(requested) == 0 && len(tools) > 0 {
 			util.TreeLeaf(util.C.Gray("Nothing selected. Tools are installed; re-run to wire an agent."))
 		}
+		if len(installFailures) > 0 {
+			util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Install failed: " + joinComma(installFailures) + ". Re-run tokless to retry.")
+		}
 		util.L.Raw("")
-		if len(failures) > 0 {
+		if len(failures) > 0 || len(installFailures) > 0 {
 			return 1
 		}
 		return 0
@@ -669,7 +682,7 @@ func RunInit(opts InitOptions) int {
 		}
 		return 1
 	}
-	// A failed Cursor tool keeps the saved selection, so its new rule would point at an unwired tool.
+	// A failed Cursor tool is unwired, so its new rule would point at an unwired tool until the next run retries it.
 	if len(failures["cursor"]) > 0 && cursorRollback != nil {
 		cursorRollback(failures["cursor"])
 	}
@@ -694,15 +707,26 @@ func RunInit(opts InitOptions) int {
 			joinComma(failed) + " not wired. Run " + util.C.Cyan("tokless doctor") + " for details.")
 		printFailureDetail(map[string]string{core.GetAgent(id).Label: wireLogs[id]})
 	}
+	if len(installFailures) > 0 {
+		util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Install failed: " + joinComma(installFailures) + ". Re-run tokless to retry.")
+	}
 	printRepoFooter(true)
 	util.L.Raw("")
-	if len(failures) > 0 {
-		return 1
-	}
+	// Persist the selection whenever wiring was applied, even if some tools
+	// failed: excluded tools are already unwired and selected ones partially
+	// wired, so keeping the old selection would make the next run undo this
+	// run's choices. Failed tools stay selected and are retried next run.
+	// --add is the exception: a failed add must not record tools that never
+	// wired, but an install failure with successful wiring still merges.
 	if opts.Add {
-		mergeSelectionIfNeeded(tools, opts.DryRun)
+		if len(failures) == 0 {
+			mergeSelectionIfNeeded(tools, opts.DryRun)
+		}
 	} else {
 		saveSelectionIfNeeded(selectionMode, tools, opts.DryRun)
+	}
+	if len(failures) > 0 || len(installFailures) > 0 {
+		return 1
 	}
 	return 0
 }

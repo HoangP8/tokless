@@ -547,6 +547,7 @@ func TestCavemanNotTrackable(t *testing.T) {
 
 func TestInitPiWiring(t *testing.T) {
 	t.Setenv("TOKLESS_TEST", "1")
+	fakeUVPATH(t)
 	tempdir := t.TempDir()
 
 	// --- seed existing user config ---
