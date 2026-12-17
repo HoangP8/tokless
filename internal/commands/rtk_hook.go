@@ -1,13 +1,11 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -128,23 +126,15 @@ func rtkRewrite(cmdLine string) (string, bool) {
 	if rtkPath == "" {
 		return "", false
 	}
+	// util.Run kills the whole process tree on timeout (incl. .bat shim children).
 	ctx, cancel := context.WithTimeout(context.Background(), rtkRewriteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, rtkPath, "rewrite", cmdLine)
-	// Bound pipe drain after kill: grandchildren (e.g. a .bat shim's child)
-	// can hold stdout open long after the direct child dies.
-	cmd.WaitDelay = time.Second
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	if err != nil {
-		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
-			return "", false
-		}
+	r := util.Run(rtkPath, []string{"rewrite", cmdLine}, util.RunOptions{Capture: true, Ctx: ctx})
+	if r.Code != 0 && r.Code != 3 {
+		return "", false
 	}
 
-	newCmd := strings.TrimSpace(stdout.String())
+	newCmd := strings.TrimSpace(r.Stdout)
 	if newCmd == "" || newCmd == cmdLine {
 		return "", false
 	}

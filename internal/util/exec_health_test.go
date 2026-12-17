@@ -8,22 +8,27 @@ import (
 	"time"
 )
 
-// A hung --version probe must not hang the caller: ResolveRtkBin runs in
-// the per-shell-command hot path.
-func TestBinaryHealthyTimesOut(t *testing.T) {
+// sleepingRtk writes a fake rtk whose --version hangs for about 5s.
+func sleepingRtk(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	var fake string
 	if runtime.GOOS == "windows" {
-		fake = filepath.Join(dir, "rtk.bat")
+		fake := filepath.Join(dir, "rtk.bat")
 		if err := os.WriteFile(fake, []byte("@echo off\r\nping -n 6 127.0.0.1 >nul\r\necho rtk 1.0.0\r\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-	} else {
-		fake = filepath.Join(dir, "rtk")
-		if err := os.WriteFile(fake, []byte("#!/bin/sh\nsleep 5\necho rtk 1.0.0\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		return fake
 	}
+	fake := filepath.Join(dir, "rtk")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nsleep 5\necho rtk 1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return fake
+}
+
+// A hung --version probe must not hang the caller.
+func TestBinaryHealthyTimesOut(t *testing.T) {
+	fake := sleepingRtk(t)
 	prev := binaryHealthyTimeout
 	binaryHealthyTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { binaryHealthyTimeout = prev })
@@ -33,5 +38,19 @@ func TestBinaryHealthyTimesOut(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("probe took %v; timeout did not bound it", elapsed)
+	}
+}
+
+// ResolveRtkBin runs on every shell command, so its probe uses the tight bound.
+func TestResolveRtkBinProbeTimesOut(t *testing.T) {
+	fake := sleepingRtk(t)
+	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prev := rtkProbeTimeout
+	rtkProbeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { rtkProbeTimeout = prev })
+	start := time.Now()
+	ResolveRtkBin()
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("ResolveRtkBin took %v; probe timeout did not bound it", elapsed)
 	}
 }

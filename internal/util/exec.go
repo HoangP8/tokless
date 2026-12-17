@@ -31,8 +31,6 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	c := exec.Command(cmd, args...)
 	if opts.Ctx != nil {
 		prepareCommandForTreeKill(c)
-		// Bound pipe drain after kill: grandchildren can hold stdout open.
-		c.WaitDelay = time.Second
 	}
 	if opts.Cwd != "" {
 		c.Dir = opts.Cwd
@@ -174,13 +172,20 @@ func RtkInstallDirs() []string {
 	return []string{filepath.Join(Home(), ".local", "bin")}
 }
 
-// BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
-// binaryHealthyTimeout bounds --version probes; ResolveRtkBin runs in the
-// per-shell-command hot path, so a hung binary must not hang the hook.
-var binaryHealthyTimeout = 3 * time.Second
+// binaryHealthyTimeout bounds --version probes so a hung binary cannot hang
+// the caller; generous enough for a first run under AV/Gatekeeper scans.
+var binaryHealthyTimeout = 8 * time.Second
 
+// rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
+var rtkProbeTimeout = 3 * time.Second
+
+// BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
 func BinaryHealthy(p string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), binaryHealthyTimeout)
+	return binaryHealthyWithin(p, binaryHealthyTimeout)
+}
+
+func binaryHealthyWithin(p string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
@@ -189,14 +194,24 @@ func BinaryHealthy(p string) bool {
 // ResolveRtkBin finds a working rtk binary, surviving PATH drift.
 func ResolveRtkBin() string {
 	if p := Which("rtk"); p != "" {
-		if BinaryHealthy(p) {
+		if binaryHealthyWithin(p, rtkProbeTimeout) {
 			return p
 		}
 	}
+	sep := ":"
+	if IsWin {
+		sep = ";"
+	}
+	cur := os.Getenv("PATH")
+	prefix := ""
 	for _, d := range RtkInstallDirs() {
-		if d != "" {
-			PrependProcessPath(d)
+		if d == "" {
+			continue
 		}
+		prefix += d + sep
+	}
+	if prefix != "" {
+		os.Setenv("PATH", prefix+cur)
 	}
 	return Which("rtk")
 }
