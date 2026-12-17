@@ -94,14 +94,76 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 			}
 			continue
 		}
-		if _, err := os.Stat(path); err == nil {
+		if info, err := os.Lstat(path); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if _, err := os.Stat(path); err != nil {
+					// Dangling symlink: writing would create the target,
+					// possibly outside the workspace. Refuse.
+					return false, fmt.Errorf("Cursor rule %s is a dangling symlink; refusing to create its target", spec.Filename)
+				}
+			}
 			continue
 		}
-		if err := os.WriteFile(path, []byte(CursorProjectRuleContent(spec)), 0o644); err != nil {
+		if err := createCursorRuleFile(rulesDir, path, CursorProjectRuleContent(spec)); err != nil {
+			if os.IsExist(err) {
+				// Appeared after the check above (or a symlink was
+				// planted): never overwrite, never follow.
+				continue
+			}
 			return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
 		}
 	}
 	return true, nil
+}
+
+// createCursorRuleFile creates path with content, failing with an
+// IsExist error if path already exists. Content is written to a temp file
+// in the same directory and hardlinked into place, so the rule appears
+// atomically: a crash never leaves a partial rule that later runs would
+// accept as installed, and a symlink planted at path is not followed
+// (Link fails with EEXIST). Filesystems without hardlinks (e.g. FAT)
+// fall back to O_EXCL create, which keeps the no-follow/no-overwrite
+// properties but not the atomic appearance.
+func createCursorRuleFile(dir, path, content string) error {
+	tmp, err := os.CreateTemp(dir, ".tokless-cursor-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmpPath, path); err == nil || os.IsExist(err) {
+		return err
+	}
+	// No hardlink support: direct exclusive create.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 var legacySectionsByOwner = map[string][]string{

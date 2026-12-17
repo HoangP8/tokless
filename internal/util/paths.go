@@ -337,32 +337,87 @@ var writeFileOverride func(string, string) error
 // SetWriteFileOverride installs a narrow persistence seam for tests.
 func SetWriteFileOverride(fn func(string, string) error) { writeFileOverride = fn }
 
+// resolveWriteTarget follows a symlinked destination to the real file so
+// atomic replacement updates the target instead of detaching the link
+// (the dotfiles case). A dangling link resolves lexically to its target
+// path, which the write then creates. Returns target, existing mode, exists.
+func resolveWriteTarget(p string) (string, os.FileMode, bool, error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return p, 0, false, nil
+		}
+		return "", 0, false, err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return p, info.Mode().Perm(), true, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		if target, err := os.Stat(resolved); err == nil {
+			return resolved, target.Mode().Perm(), true, nil
+		}
+	}
+	// Dangling link (or unresolvable): follow the chain lexically.
+	target := p
+	for i := 0; i < 40; i++ {
+		link, err := os.Readlink(target)
+		if err != nil {
+			return "", 0, false, err
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(target), link)
+		}
+		target = filepath.Clean(link)
+		next, err := os.Lstat(target)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return target, 0, false, nil
+			}
+			return "", 0, false, err
+		}
+		if next.Mode()&os.ModeSymlink == 0 {
+			return target, next.Mode().Perm(), true, nil
+		}
+	}
+	return "", 0, false, &os.PathError{Op: "resolve symlink", Path: p, Err: os.ErrInvalid}
+}
+
 func WriteFile(p, content string) error {
 	if writeFileOverride != nil {
 		return writeFileOverride(p, content)
 	}
-	if err := EnsureDir(filepath.Dir(p)); err != nil {
+	target, mode, exists, err := resolveWriteTarget(p)
+	if err != nil {
 		return err
 	}
-	if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return os.WriteFile(p, []byte(content), 0o644)
+	if !exists {
+		mode = 0o644
 	}
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(p); err == nil {
-		mode = info.Mode().Perm()
+	if err := EnsureDir(filepath.Dir(target)); err != nil {
+		return err
 	}
-	return writeFileAtomic(p, content, mode)
+	return writeFileAtomic(target, content, mode)
 }
 
 // WriteFileAtomic replaces a file without exposing a truncated intermediate.
+// Symlinks are followed to their target. The requested mode applies to new
+// files; for existing files it never widens group/other permissions, so a
+// 0o644 call cannot expose a 0o600 token-bearing config.
 func WriteFileAtomic(p, content string, mode os.FileMode) error {
 	if writeFileOverride != nil {
 		return writeFileOverride(p, content)
 	}
-	if err := EnsureDir(filepath.Dir(p)); err != nil {
+	target, existing, exists, err := resolveWriteTarget(p)
+	if err != nil {
 		return err
 	}
-	return writeFileAtomic(p, content, mode)
+	if exists {
+		mode = (mode & 0o700) | (existing & mode & 0o077)
+	}
+	if err := EnsureDir(filepath.Dir(target)); err != nil {
+		return err
+	}
+	return writeFileAtomic(target, content, mode)
 }
 
 func writeFileAtomic(p, content string, mode os.FileMode) error {
@@ -387,24 +442,37 @@ func writeFileAtomic(p, content string, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return ReplaceFile(tmpPath, p)
+	if err := ReplaceFile(tmpPath, p); err != nil {
+		return err
+	}
+	// Best-effort: make the rename itself durable, not just the file
+	// contents. The content has already landed, so a dir-fsync failure
+	// (unsupported on some NFS/FAT/tmpfs setups) must not report the
+	// write as failed.
+	_ = syncDir(filepath.Dir(p))
+	return nil
 }
 
-// WriteFileMode writes content, using mode for new files.
+// syncDir is a seam so tests can force a dir-fsync failure.
+var syncDir = SyncDir
+
+// WriteFileMode writes content, using mode for new files and preserving the
+// existing mode (through symlinks) otherwise.
 func WriteFileMode(p, content string, mode os.FileMode) error {
 	if writeFileOverride != nil {
 		return writeFileOverride(p, content)
 	}
-	if err := EnsureDir(filepath.Dir(p)); err != nil {
+	target, existing, exists, err := resolveWriteTarget(p)
+	if err != nil {
 		return err
 	}
-	if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return os.WriteFile(p, []byte(content), mode)
+	if exists {
+		mode = existing
 	}
-	if info, err := os.Stat(p); err == nil {
-		mode = info.Mode().Perm()
+	if err := EnsureDir(filepath.Dir(target)); err != nil {
+		return err
 	}
-	return writeFileAtomic(p, content, mode)
+	return writeFileAtomic(target, content, mode)
 }
 
 func Exists(p string) bool {

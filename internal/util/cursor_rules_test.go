@@ -111,3 +111,59 @@ func TestInstallCursorProjectRulesRequiresWorkspace(t *testing.T) {
 		t.Fatal("empty workspace was accepted")
 	}
 }
+
+func TestInstallCursorProjectRulesRefusesDanglingSymlink(t *testing.T) {
+	workspace := t.TempDir()
+	rulesDir := filepath.Join(workspace, ".cursor", "rules")
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.mdc")
+	link := filepath.Join(rulesDir, CursorProjectRuleSpecs()[0].Filename)
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err == nil || ok {
+		t.Fatalf("dangling symlink accepted: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatal("target outside workspace was created")
+	}
+}
+
+func TestCreateCursorRuleFileAtomicNoReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rule.mdc")
+	if err := createCursorRuleFile(dir, path, "content"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "content" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("temp leftover: %v", entries)
+	}
+	// Second create must refuse, not overwrite.
+	if err := createCursorRuleFile(dir, path, "other"); !os.IsExist(err) {
+		t.Fatalf("second create err = %v, want IsExist", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "content" {
+		t.Fatalf("existing rule overwritten: %q", got)
+	}
+	// A planted symlink is not followed.
+	outside := filepath.Join(t.TempDir(), "outside.mdc")
+	link := filepath.Join(dir, "planted.mdc")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := createCursorRuleFile(dir, link, "content"); !os.IsExist(err) {
+		t.Fatalf("planted symlink err = %v, want IsExist", err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatal("symlink target outside dir was created")
+	}
+}

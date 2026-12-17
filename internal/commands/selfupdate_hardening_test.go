@@ -23,7 +23,8 @@ func TestValidReleaseTag(t *testing.T) {
 	}
 }
 
-// Predictable download path must not follow a pre-planted symlink.
+// Download temp is O_EXCL random (os.CreateTemp in selfUpdateDirect):
+// a pre-planted symlink at the old predictable path is never followed.
 func TestDownloadFileRefusesExistingPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("payload"))
@@ -38,8 +39,15 @@ func TestDownloadFileRefusesExistingPath(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if err := downloadFile(context.Background(), srv.URL, link); err == nil {
-		t.Fatal("downloadFile followed pre-planted symlink")
+	tmp, err := os.CreateTemp(dir, "tokless.download-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tmp.Name() == link {
+		t.Fatal("download temp reused predictable symlink path")
+	}
+	if err := downloadToFile(context.Background(), srv.URL, tmp); err != nil {
+		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(target)
 	if string(b) != "original" {
@@ -57,7 +65,11 @@ func TestDownloadFileRejectsOversize(t *testing.T) {
 	prev := maxDownloadSize
 	maxDownloadSize = 4
 	t.Cleanup(func() { maxDownloadSize = prev })
-	err := downloadFile(context.Background(), srv.URL, filepath.Join(t.TempDir(), "tokless.download"))
+	tmp, err := os.CreateTemp(t.TempDir(), "tokless.download-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = downloadToFile(context.Background(), srv.URL, tmp)
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversize download err = %v, want size limit error", err)
 	}
