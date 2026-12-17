@@ -45,6 +45,9 @@ func TestBinaryHealthyTimesOut(t *testing.T) {
 func TestResolveRtkBinProbeTimesOut(t *testing.T) {
 	fake := sleepingRtk(t)
 	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	oldHome := homeOverride
+	homeOverride = t.TempDir()
+	t.Cleanup(func() { homeOverride = oldHome })
 	prev := rtkProbeTimeout
 	rtkProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { rtkProbeTimeout = prev })
