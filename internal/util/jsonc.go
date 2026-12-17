@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode/utf16"
 )
@@ -109,6 +110,18 @@ func decodeOrdered(raw json.RawMessage) (any, error) {
 	return v, nil
 }
 
+// marshalNoEscape is json.Marshal without HTML escaping, so hook commands
+// containing && or < > survive byte-stable instead of churning to \u0026.
+func marshalNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
 // MarshalJSON writes object keys in preserved order.
 func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
@@ -117,13 +130,13 @@ func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		kb, err := json.Marshal(k)
+		kb, err := marshalNoEscape(k)
 		if err != nil {
 			return nil, err
 		}
 		buf.Write(kb)
 		buf.WriteByte(':')
-		vb, err := json.Marshal(m.values[k])
+		vb, err := marshalNoEscape(m.values[k])
 		if err != nil {
 			return nil, err
 		}
@@ -134,11 +147,14 @@ func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 }
 
 // stripComments removes // and /* */ comments and trailing commas.
-func stripComments(s string) string {
+// ok=false on a comma with no preceding value (leading or doubled comma):
+// blanking a trailing comma must not turn "[,]" or "[1,,]" into valid JSON.
+func stripComments(s string) (string, bool) {
 	out := make([]byte, 0, len(s))
 	i, n := 0, len(s)
 	inStr, esc := false, false
 	var strCh byte
+	prev := byte(0) // last significant byte outside strings/comments
 	for i < n {
 		ch := s[i]
 		if inStr {
@@ -149,6 +165,7 @@ func stripComments(s string) string {
 				esc = true
 			} else if ch == strCh {
 				inStr = false
+				prev = '"'
 			}
 			i++
 			continue
@@ -174,6 +191,9 @@ func stripComments(s string) string {
 			i += 2
 			continue
 		}
+		if ch == ',' && (prev == 0 || prev == ',' || prev == '{' || prev == '[' || prev == ':') {
+			return "", false
+		}
 		if ch == '}' || ch == ']' {
 			last := len(bytes.TrimRight(out, " \t\r\n")) - 1
 			if last >= 0 && out[last] == ',' {
@@ -181,9 +201,12 @@ func stripComments(s string) string {
 			}
 		}
 		out = append(out, ch)
+		if ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+			prev = ch
+		}
 		i++
 	}
-	return string(out)
+	return string(out), true
 }
 
 // NormalizeJSONText strips a UTF-8 BOM and decodes UTF-16 text from Windows editors.
@@ -214,7 +237,10 @@ func decodeUTF16(b []byte, order binary.ByteOrder) string {
 
 // ParseJsonc parses JSON-with-comments into an ordered map.
 func ParseJsonc(text string) (*OrderedMap, error) {
-	stripped := stripComments(NormalizeJSONText(text))
+	stripped, ok := stripComments(NormalizeJSONText(text))
+	if !ok {
+		return nil, errors.New("invalid comma in JSONC")
+	}
 	m := NewOrderedMap()
 	if strings.TrimSpace(stripped) == "" {
 		return m, nil
