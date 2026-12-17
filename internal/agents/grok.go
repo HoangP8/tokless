@@ -41,6 +41,9 @@ func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 		return false, grokConfigFile(), fmt.Errorf("Headroom is HTTP proxy-only; MCP wiring is disabled")
 	}
 	raw, _ := util.ReadFileSafe(grokConfigFile())
+	if _, _, _, present := grokMcpFields(raw, toolID); present && !grokMcpOwned(raw, toolID) {
+		return false, grokConfigFile(), fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
+	}
 	var spawn util.McpSpawn
 	if toolID == "codegraph" {
 		spawn = util.WrapAutoIndex("grok", util.PickMcpSpawn("codegraph", "serve", "--mcp"))
@@ -67,6 +70,9 @@ func RemoveGrokMcp(toolID string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
+	if _, _, _, present := grokMcpFields(raw, toolID); present && !grokMcpOwned(raw, toolID) {
+		return false, fmt.Errorf("mcp %s: foreign entry present; refusing to remove", toolID)
+	}
 	next := util.RemoveBlock(raw, "mcp_servers."+toolID)
 	if next == raw {
 		return false, nil
@@ -75,6 +81,23 @@ func RemoveGrokMcp(toolID string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// grokMcpOwned ignores enabled/disabled-list state: shape only.
+func grokMcpOwned(raw, toolID string) bool {
+	command, args, _, ok := grokMcpFields(raw, toolID)
+	if !ok || !grokToklessCommand(command) {
+		return false
+	}
+	switch toolID {
+	case "codegraph":
+		return grokCodegraphArgs(args)
+	case "context-mode":
+		return grokContextModeArgs(args)
+	case "projectmem":
+		return grokProjectmemArgs(args)
+	}
+	return false
 }
 
 func GrokMcpHas(toolID string) bool {

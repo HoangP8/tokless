@@ -293,7 +293,11 @@ func ctxWireOpenCodeShape(opts core.RunOpts, v2 bool) (bool, error) {
 		util.L.Err("couldn't write context-mode plugin to OpenCode config: " + err.Error())
 		return false, err
 	}
-	WriteOwner(ctxOpenCodeAgentID(v2), "context-mode")
+	if !WriteOwner(ctxOpenCodeAgentID(v2), "context-mode") && !HasOwner(ctxOpenCodeAgentID(v2), "context-mode") {
+		// Ownerless partial wire would be unverifiable and unwirable: roll back.
+		_, _ = agents.RemoveOpenCodePluginHiding(v2, ctxPluginPkg, agents.OpenCodeHiddenCtxTools)
+		return false, nil
+	}
 	return ctxVerifyOpenCodeShape(v2), nil
 }
 
@@ -512,6 +516,12 @@ func ctxUnwireOpenCodeShape(opts core.RunOpts, v2 bool) (bool, error) {
 	}
 	id := ctxOpenCodeAgentID(v2)
 	if !HasOwner(id, "context-mode") {
+		if ctxVerifyOpenCodeShape(v2) && !agents.OpenCodeHidingMissing(v2, agents.OpenCodeHiddenCtxTools) {
+			// Partial wire from before owner-gating: pinned spec + tokless
+			// deny-hiding is our shape; remove it instead of orphaning.
+			_, err := agents.RemoveOpenCodePluginHiding(v2, ctxPluginPkg, agents.OpenCodeHiddenCtxTools)
+			return err == nil, err
+		}
 		_, err := agents.RemoveOpenCodeToklessMcp(v2, ctxPluginPkg)
 		return err == nil, err
 	}

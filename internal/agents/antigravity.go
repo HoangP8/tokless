@@ -1200,13 +1200,17 @@ var antigravity = &core.AgentManifest{
 }
 
 // RemoveAntigravityMcp deletes mcpServers.<tool> from supported and legacy MCP config surfaces.
-func RemoveAntigravityMcp(toolID string) {
+func RemoveAntigravityMcp(toolID string) bool {
 	files := append(antigravityMcpConfigFiles(), antigravityLegacyMcpFiles()...)
-	RemoveAntigravityEntry("mcp(" + toolID + "/*)")
-	removeAntigravityMcpFromFiles(toolID, files)
+	changed := removeAntigravityMcpFromFiles(toolID, files)
+	if changed {
+		RemoveAntigravityEntry("mcp(" + toolID + "/*)")
+	}
+	return changed
 }
 
-func removeAntigravityMcpFromFiles(toolID string, files []string) {
+func removeAntigravityMcpFromFiles(toolID string, files []string) bool {
+	anyChanged := false
 	entry := "mcp(" + toolID + "/*)"
 	for _, f := range files {
 		raw, ok := util.ReadFileSafe(f)
@@ -1220,14 +1224,19 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) {
 		if cfg == nil {
 			continue
 		}
+		managed := false
 		if s, ok := cfg.Get("mcpServers"); ok {
 			if sm, ok := s.(*util.OrderedMap); ok {
 				if existing, has := sm.Get(toolID); has && antigravityMcpManaged(toolID, existing) {
+					managed = true
 					sm.Delete(toolID)
-					_ = util.WriteFile(f, util.StringifyJSON(cfg))
 				}
 			}
 		}
+		if !managed {
+			continue
+		}
+		changed := true
 		if p, ok := cfg.Get("permissions"); ok {
 			if pm, ok := p.(*util.OrderedMap); ok {
 				if v, ok := pm.Get("allow"); ok {
@@ -1252,7 +1261,11 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) {
 				}
 			}
 		}
+		if changed && util.WriteFile(f, util.StringifyJSON(cfg)) == nil {
+			anyChanged = true
+		}
 	}
+	return anyChanged
 }
 
 // antigravityMcpManaged accepts tokless entries, including a stale command path.

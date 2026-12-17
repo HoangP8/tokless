@@ -903,12 +903,8 @@ func RemoveDshBridgeRow() bool {
 		rowStart++
 	}
 	lineEnd := idx + len(marker)
-	end := strings.Index(raw[lineEnd:], "\n- ")
-	if end < 0 {
-		end = len(raw)
-	} else {
-		end += lineEnd
-	}
+	end := dshBlockEnd(raw, lineEnd)
+	rowStart = dshRemovalStart(raw, rowStart, idx, end)
 	block := raw[rowStart:end]
 	if !strings.Contains(block, yamlQuote(dshHooksFile())) {
 		return false

@@ -174,6 +174,9 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 		if em, isMap := entry.(*util.OrderedMap); isMap && openCodeMcpEntryEnabled(em) && openCodeMcpEntryCommandMatches(em, command) {
 			return false, path
 		}
+		if !expectedMcpCommand(openCodeAgentID(v2), toolID, mcpEntryCommand(entry)) {
+			return false, path
+		}
 	}
 	entry := util.NewOrderedMap()
 	entry.Set("type", "local")
