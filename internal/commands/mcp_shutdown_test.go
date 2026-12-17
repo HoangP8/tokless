@@ -73,13 +73,21 @@ func (w *slowWriter) Write(p []byte) (int, error) {
 // Wait closes the pipe after observing exit, silently truncating output
 // still draining to a slow consumer (exit code stayed 0).
 func TestUnboundedMcpProxySlowConsumerNoTruncation(t *testing.T) {
+	// Input EOF is immediate, so the shutdown grace would otherwise
+	// include payload startup (PowerShell on Windows) plus the slow
+	// drain and expire before the copy completes. This test proves
+	// no truncation while draining; the grace bound itself is
+	// covered by the hung-server tests above.
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 30 * time.Second
+	t.Cleanup(func() { mcpShutdownGrace = prev })
 	const total = 2_000_000
 	path, argv := "sh", []string{"sh", "-c", "head -c 2000000 /dev/zero"}
 	if runtime.GOOS == "windows" {
 		path, argv = "powershell", []string{"powershell", "-NoProfile", "-Command", "[Console]::Out.Write('x' * 2000000)"}
 	}
 	// 20ms per 32KiB copy chunk drains in ~1.3s: past the old 1s
-	// WaitDelay that truncated, inside the 5s shutdown grace.
+	// WaitDelay that truncated.
 	output := &slowWriter{delay: 20 * time.Millisecond}
 	code := runMcpProxyIO("", path, argv, nil, strings.NewReader(""), output, io.Discard, "")
 	if code != 0 {
