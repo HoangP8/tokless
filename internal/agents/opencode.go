@@ -140,6 +140,10 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 	if !exists && util.Exists(path) {
 		return false, path
 	}
+	if util.HasJSONCComments(raw) {
+		// Rewriting via ParseJsonc would silently drop user comments.
+		return false, path
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -198,6 +202,9 @@ func ensureOpenCodeEnabledProvider(path, provider string) (changed, ok bool) {
 	if !exists {
 		return false, true
 	}
+	if util.HasJSONCComments(raw) {
+		return false, false
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		return false, false
@@ -239,7 +246,7 @@ func RemoveOpenCodeMcpV2(toolID string) bool {
 
 func removeOpenCodeMcp(toolID, path string, v2 bool) bool {
 	raw, ok := util.ReadFileSafe(path)
-	if !ok {
+	if !ok || util.HasJSONCComments(raw) {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
