@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func ocSetup(t *testing.T, v2 bool, body string) string {
 func staleMcpEntry(t *testing.T) string {
 	t.Helper()
 	spawn := util.PickMcpSpawn("context-mode")
-	return `{"type":"local","command":["` + spawn.Command + `","run-mcp","--context-mode"],"enabled":true}`
+	return `{"type":"local","command":[` + strconv.Quote(spawn.Command) + `,"run-mcp","--context-mode"],"enabled":true}`
 }
 
 func ocCfg(t *testing.T, path string) *util.OrderedMap {

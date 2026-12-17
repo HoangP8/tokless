@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,7 +39,7 @@ func legacyCtxMcpConfig(t *testing.T) string {
 	tools.WriteOwner("opencode", "context-mode")
 	cfgPath := util.OpenCodePathsResolved().Config
 	spawn := util.PickMcpSpawn("context-mode")
-	body := `{"mcp":{"context-mode":{"type":"local","command":["` + spawn.Command + `","run-mcp","--context-mode"],"enabled":true}}}`
+	body := `{"mcp":{"context-mode":{"type":"local","command":[` + strconv.Quote(spawn.Command) + `,"run-mcp","--context-mode"],"enabled":true}}}`
 	if err := util.WriteFile(cfgPath, body); err != nil {
 		t.Fatal(err)
 	}

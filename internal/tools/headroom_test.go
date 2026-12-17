@@ -100,12 +100,26 @@ func TestHeadroomWiresEverySupportedAgentIdempotently(t *testing.T) {
 		t.Fatal(err)
 	}
 	// copilot/cline applicability and Detect are CLI-based; fake CLIs make
-	// them hermetically applicable under any HOME.
+	// them hermetically applicable under any HOME. A fake OpenCode v1
+	// keeps v1 detection hermetic on machines with only v2 installed,
+	// where verify would otherwise pass vacuously.
 	cliBin := t.TempDir()
 	for _, cli := range []string{"copilot", "cline"} {
 		if err := os.WriteFile(filepath.Join(cliBin, cli), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if util.IsWin {
+			if err := os.WriteFile(filepath.Join(cliBin, cli+".bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if util.IsWin {
+		if err := os.WriteFile(filepath.Join(cliBin, "opencode.bat"), []byte("@echo off\r\necho 1.0.0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(filepath.Join(cliBin, "opencode"), []byte("#!/bin/sh\necho 1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", cliBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, agent := range []string{"claude", "codex", "opencode", "omp", "kilo", "pi", "droid", "antigravity", "copilot", "cline"} {
