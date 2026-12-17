@@ -27,7 +27,10 @@ func SplitCommand(cmd string) []string {
 		r := runes[i]
 		if r == '\\' && i+1 < len(runes) {
 			next := runes[i+1]
-			if (inDouble && (next == '"' || next == '\\')) || (!inSingle && !inDouble && (next == '"' || next == '\'' || next == ' ' || next == '\t')) {
+			// Inside double quotes backslash escapes $, `, " and \ in
+			// POSIX shells; quotePersisted emits all four, so the
+			// round-trip must unescape all four.
+			if (inDouble && (next == '"' || next == '\\' || next == '$' || next == '`')) || (!inSingle && !inDouble && (next == '"' || next == '\'' || next == ' ' || next == '\t')) {
 				token.WriteRune(next)
 				i++
 				continue

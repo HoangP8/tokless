@@ -17,7 +17,7 @@ func TestWhichPathextFiltering(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATHEXT", ".PS1;.EXE;.CMD;.BAT")
+	t.Setenv("PATHEXT", ".PS1; .EXE; .CMD;.BAT")
 	t.Setenv("PATH", `"`+dir+`";C:\nonexistent`)
 	if got, want := Which("tool"), filepath.Join(dir, "tool.exe"); !strings.EqualFold(got, want) {
 		t.Fatalf("Which(tool) = %q, want %q (.ps1 must be skipped, quoted PATH entry honoured)", got, want)

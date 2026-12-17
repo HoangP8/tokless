@@ -102,7 +102,10 @@ func Which(bin string) string {
 			exts = []string{""} // already has an extension; do not append another
 		} else {
 			for _, e := range strings.Split(pe, ";") {
-				if executableExts[strings.ToLower(e)] {
+				// Lowercase: PATHEXT is usually uppercase (.EXE) but the
+				// file on disk may not be, and case-sensitive filesystems
+				// (and tests simulating Windows on Linux) would miss it.
+				if e = strings.ToLower(strings.TrimSpace(e)); executableExts[e] {
 					exts = append(exts, e)
 				}
 			}
@@ -112,7 +115,9 @@ func Which(bin string) string {
 		exts = []string{""}
 	}
 	for _, dir := range strings.Split(pathEnv, sep) {
-		dir = strings.Trim(strings.TrimSpace(dir), `"`) // quoted PATH entries are legal on Windows
+		if IsWin {
+			dir = strings.Trim(strings.TrimSpace(dir), `"`) // quoted PATH entries are legal on Windows
+		}
 		if dir == "" {
 			continue
 		}
