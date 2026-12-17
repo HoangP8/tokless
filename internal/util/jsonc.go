@@ -2,9 +2,9 @@ package util
 
 import (
 	"bytes"
-	"errors"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode/utf16"
 )

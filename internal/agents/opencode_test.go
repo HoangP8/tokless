@@ -78,6 +78,11 @@ func TestConfigureOpenCodeProxyRefusesUnreadableConfig(t *testing.T) {
 }
 
 func TestOpenCodeTransportPluginPathUsesWindowsLayout(t *testing.T) {
+	// Isolate home: an installed headroom index.js on the machine
+	// would otherwise change the resolved layout.
+	t.Setenv("TOKLESS_TEST", "1")
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
 	oldWin := util.IsWin
 	util.IsWin = true
 	t.Cleanup(func() { util.IsWin = oldWin })
