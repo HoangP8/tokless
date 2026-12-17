@@ -52,9 +52,6 @@ func instructionPath(agent string) string {
 	return ""
 }
 
-// legacyBlockHeadings lists old sections removed by unified-body migration.
-var legacyBlockHeadings = []string{"## Process Noise"}
-
 var legacyFences = [][2]string{
 	{"<!-- caveman-begin -->", "<!-- caveman-end -->"},
 	{"<!-- CODEGRAPH_START -->", "<!-- CODEGRAPH_END -->"},
@@ -114,81 +111,65 @@ func stripLegacy(raw string) string {
 			raw = raw[:i] + raw[j:]
 		}
 	}
-	for _, h := range legacyBlockHeadings {
-		raw = stripLegacyHeading(raw, h)
-	}
+	// Heading-only legacy sections (e.g. "## Process Noise") are not stripped:
+	// the heading alone does not prove tokless wrote the section.
 	return raw
 }
 
-// stripLegacyHeading removes a `## Heading` block and surrounding blank lines.
-func stripLegacyHeading(raw, heading string) string {
-	for {
-		i := strings.Index(raw, heading)
-		if i < 0 {
-			return raw
+// fileParts splits raw into head, managed sections, and tail. User content
+// after (or between) managed sections is preserved as tail: a managed block
+// ends at the first heading tokless does not own, or where the exact managed
+// text ends. Legacy/generic headings are only claimed when the section body
+// exactly matches the current managed text, so a user's own "## Style"
+// section is never adopted and regenerated away.
+func fileParts(raw string) (head []string, blocks []managedSection, tail []string) {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r", ""), "\n")
+	claimed := claimedHeadings(lines)
+	if len(claimed) == 0 {
+		return lines, nil, nil
+	}
+	first := len(lines)
+	for i := range claimed {
+		if i < first {
+			first = i
 		}
-		// back up to start of line
-		start := i
-		if start > 0 && raw[start-1] != '\n' {
-			// not at line start; skip — likely a mid-line mention
-			return raw
-		}
-		// forward to end of block: next `## ` line or EOF
-		end := len(raw)
-		rest := raw[i+len(heading):]
-		for k := 0; k < len(rest); k++ {
-			if rest[k] == '\n' {
-				peek := rest[k+1:]
-				if strings.HasPrefix(peek, "## ") {
-					end = i + len(heading) + k + 1
+	}
+	head = append([]string(nil), lines[:first]...)
+	seenManaged := false
+	for i := first; i < len(lines); {
+		if owner, ok := claimed[i]; ok {
+			seenManaged = true
+			end := i + 1
+			for end < len(lines) {
+				if _, isClaimed := claimed[end]; isClaimed {
+					break
+				}
+				if isHeading(lines[end]) {
+					break
+				}
+				end++
+			}
+			blockLines := lines[i:end]
+			// Plain user text appended after the exact managed text, current
+			// or from a released version, is tail, not part of the block.
+			for _, text := range util.ManagedSectionTexts(owner) {
+				exact := sectionLines(text, lines[i])
+				if len(exact) > 0 && len(blockLines) > len(exact) &&
+					strings.Join(blockLines[:len(exact)], "\n") == strings.Join(exact, "\n") &&
+					strings.TrimSpace(strings.Join(blockLines[len(exact):], "\n")) != "" {
+					tail = append(tail, blockLines[len(exact):]...)
+					blockLines = blockLines[:len(exact)]
 					break
 				}
 			}
+			blocks = append(blocks, managedSection{owner: owner, lines: append([]string(nil), blockLines...)})
+			i = end
+			continue
 		}
-		// trim trailing blank lines from the removed range
-		for end > start && (raw[end-1] == '\n' || raw[end-1] == ' ') {
-			if raw[end-1] == '\n' {
-				end--
-			} else {
-				// collapse spaces into a single trim pass
-				break
-			}
+		if seenManaged {
+			tail = append(tail, lines[i])
 		}
-		// also trim one preceding blank line so we don't leave a gap
-		if start > 0 && raw[start-1] == '\n' {
-			peek := start - 2
-			for peek > 0 && raw[peek] == '\n' {
-				peek--
-			}
-			if peek >= 0 {
-				start = peek + 1
-			}
-		}
-		raw = raw[:start] + raw[end:]
-	}
-}
-
-// fileParts splits raw into head, managed sections, and tail.
-func fileParts(raw string) (head []string, blocks []managedSection, tail []string) {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r", ""), "\n")
-	ownerIdx := make([]int, 0)
-	for i, line := range lines {
-		if ownerOf(line) != "" {
-			ownerIdx = append(ownerIdx, i)
-		}
-	}
-	if len(ownerIdx) == 0 {
-		return lines, nil, nil
-	}
-	head = append([]string(nil), lines[:ownerIdx[0]]...)
-	// Last block runs to EOF; earlier blocks run to the next owner heading.
-	for i, start := range ownerIdx {
-		end := len(lines)
-		if i+1 < len(ownerIdx) {
-			end = ownerIdx[i+1]
-		}
-		bs := blocksFromLines(lines[start:end])
-		blocks = append(blocks, bs...)
+		i++
 	}
 	return
 }
@@ -198,38 +179,94 @@ type managedSection struct {
 	lines []string
 }
 
-func blocksFromLines(lines []string) []managedSection {
-	var out []managedSection
-	var cur *managedSection
-	for _, line := range lines {
-		if o := ownerOf(line); o != "" {
-			if cur != nil {
-				out = append(out, *cur)
-			}
-			cur = &managedSection{owner: o, lines: []string{line}}
+// claimedHeadings maps line index to owner for headings tokless may claim.
+func claimedHeadings(lines []string) map[int]string {
+	claimed := map[int]string{}
+	for i, line := range lines {
+		owner, canonical := headingOwner(line)
+		if owner == "" {
 			continue
 		}
-		if cur != nil {
-			cur.lines = append(cur.lines, line)
+		if canonical && owner != "principles" {
+			claimed[i] = owner
+			continue
+		}
+		// Legacy and generic headings: claim only on exact managed-text match.
+		if sectionMatchesAt(lines, i, owner) {
+			claimed[i] = owner
 		}
 	}
-	if cur != nil {
-		out = append(out, *cur)
+	// "## Principles" right before a claimed tool section is tokless's even
+	// when its text is from an older version; a user's own Principles section
+	// is never directly followed by a tool section.
+	for i, line := range lines {
+		if _, ok := claimed[i]; ok || line != util.SectionsByOwner["principles"] {
+			continue
+		}
+		end := i + 1
+		for end < len(lines) && !isHeading(lines[end]) {
+			end++
+		}
+		if o, ok := claimed[end]; ok && o != "principles" {
+			claimed[i] = "principles"
+		}
 	}
-	return out
+	return claimed
+}
+
+// headingOwner returns the owner for a marker line and whether it is the
+// current canonical marker (vs a legacy alias).
+func headingOwner(line string) (string, bool) {
+	line = strings.TrimRight(line, "\r")
+	for _, o := range util.ToklessOwners {
+		if line == util.SectionsByOwner[o] {
+			return o, true
+		}
+		for _, marker := range util.SectionMarkers(o) {
+			if line == marker {
+				return o, false
+			}
+		}
+	}
+	return "", false
+}
+
+// exactSectionLines renders owner's section with the given heading line.
+func exactSectionLines(owner, heading string) []string {
+	return sectionLines(util.ManagedSectionText(owner), heading)
+}
+
+// sectionLines splits a section text and swaps in the given heading line.
+func sectionLines(text, heading string) []string {
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	lines[0] = heading
+	return lines
+}
+
+func sectionMatchesAt(lines []string, start int, owner string) bool {
+	exact := exactSectionLines(owner, lines[start])
+	if len(exact) == 0 || start+len(exact) > len(lines) {
+		return false
+	}
+	for j, want := range exact {
+		if strings.TrimRight(lines[start+j], "\r") != want {
+			return false
+		}
+	}
+	return true
+}
+
+func isHeading(line string) bool {
+	return strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")
 }
 
 // ownerOf returns owner id for a known heading.
 func ownerOf(line string) string {
-	line = strings.TrimRight(line, "\r")
-	for _, o := range util.ToklessOwners {
-		for _, marker := range util.SectionMarkers(o) {
-			if line == marker {
-				return o
-			}
-		}
-	}
-	return ""
+	owner, _ := headingOwner(line)
+	return owner
 }
 
 // WriteOwner wires owner into the agent's unified body. Idempotent.
@@ -275,6 +312,9 @@ func HasOwner(agent, owner string) bool {
 
 func writeOwnerInPath(path, cur, owner string) bool {
 	write := func(content string) error {
+		if strings.Contains(cur, "\r\n") {
+			content = strings.ReplaceAll(content, "\n", "\r\n")
+		}
 		if agentPathIsCopilotProject(path) {
 			return agents.WriteCopilotProjectFile(path, content)
 		}
@@ -352,6 +392,9 @@ func sortOwnersByRegistry(owners []string) {
 
 func removeOwnerInPath(path, cur, owner string) error {
 	write := func(content string) error {
+		if strings.Contains(cur, "\r\n") {
+			content = strings.ReplaceAll(content, "\n", "\r\n")
+		}
 		if agentPathIsCopilotProject(path) {
 			return agents.WriteCopilotProjectFile(path, content)
 		}
@@ -363,11 +406,15 @@ func removeOwnerInPath(path, cur, owner string) error {
 	owners := ownersFromBlocks(blocks)
 	if owner == "principles" && len(owners) == 0 {
 		// Only the exact tokless text is ours; the heading is common in user files.
-		rest, ours := strings.CutPrefix(joinManagedBlocks(blocks), util.ToklessAgentBody([]string{owner})+"\n")
-		if !ours {
+		joined := joinManagedBlocks(blocks)
+		body := util.ToklessAgentBody([]string{owner})
+		if joined == body {
+			// Exact section; any user text is already in tail.
+		} else if rest, ours := strings.CutPrefix(joined, body+"\n"); ours {
+			tail = append(strings.Split(rest, "\n"), tail...)
+		} else {
 			return nil
 		}
-		tail = strings.Split(rest, "\n")
 	} else if !containsOwner(owners, owner) {
 		return nil
 	}
