@@ -92,7 +92,7 @@ func TestStartGrokOAuthProxyRetainsRecordWhenRollbackProcessSurvives(t *testing.
 	grokProxyLiveZProbe = func(time.Duration) bool { return false }
 	now := time.Unix(100, 0)
 	proxyNow = func() time.Time { return now }
-	proxySleep = func(time.Duration) { now = now.Add(proxyReadyTimeout) }
+	proxySleep = func(time.Duration) { now = now.Add(headroomProxyReadyTimeout) }
 
 	if err := StartGrokOAuthProxy(); err == nil || !strings.Contains(err.Error(), "did not stop") {
 		t.Fatalf("StartGrokOAuthProxy error = %v", err)

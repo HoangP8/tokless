@@ -49,7 +49,12 @@ func replaceOnceInFile(path, old, new string) (bool, error) {
 		return false, err
 	}
 	if bytes.Count(data, []byte(old)) != 1 {
-		return false, nil
+		// Windows-installed sources may carry CRLF line endings.
+		oldCRLF := strings.ReplaceAll(old, "\n", "\r\n")
+		if bytes.Count(data, []byte(oldCRLF)) != 1 {
+			return false, nil
+		}
+		old, new = oldCRLF, strings.ReplaceAll(new, "\n", "\r\n")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -80,10 +85,15 @@ func patchCloudCodeGemini(path string) (bool, error) {
 
 	patched := data
 	for _, r := range replacements {
-		if bytes.Count(patched, r.old) != 1 {
-			return false, nil
+		old, new := r.old, r.new
+		if bytes.Count(patched, old) != 1 {
+			old = bytes.ReplaceAll(old, []byte("\n"), []byte("\r\n"))
+			new = bytes.ReplaceAll(new, []byte("\n"), []byte("\r\n"))
+			if bytes.Count(patched, old) != 1 {
+				return false, nil
+			}
 		}
-		patched = bytes.Replace(patched, r.old, r.new, 1)
+		patched = bytes.Replace(patched, old, new, 1)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
