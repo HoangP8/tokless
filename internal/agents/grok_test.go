@@ -732,7 +732,8 @@ func TestConfigureGrokMcpEnablesOnlyTargetServer(t *testing.T) {
 unrelated = "keep"
 
 [mcp_servers.codegraph]
-command = "wrong"
+command = "tokless"
+args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
 enabled = false
 
 [mcp_servers.other]
