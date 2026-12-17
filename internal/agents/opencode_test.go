@@ -413,3 +413,69 @@ func TestOpenCodeInstalledMajorNone(t *testing.T) {
 		t.Fatalf("OpenCodeInstalledMajor() = %d, want 0 when no binary", got)
 	}
 }
+
+func TestOpenCodePreExistingRetrieveFalsePreservedOnUnwire(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	if err := util.WriteFile(path, `{"theme":"dark","tools":{"headroom_retrieve":false}}`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOpenCodeProxy(); !changed {
+		t.Fatal("configure reported no change")
+	}
+	// Re-wire must not overwrite the recorded foreign value with Tokless's
+	// own suppression.
+	if changed, _ := ConfigureOpenCodeProxy(); changed {
+		t.Fatal("second configure reported a change")
+	}
+	if !RemoveOpenCodeProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if !strings.Contains(raw, `"headroom_retrieve": false`) {
+		t.Fatalf("pre-existing headroom_retrieve=false deleted on unwire:\n%s", raw)
+	}
+	if strings.Contains(raw, openCodeTransportPluginURL()) {
+		t.Fatalf("transport plugin survived unwire:\n%s", raw)
+	}
+	if _, exists := util.ReadFileSafe(openCodeRetrieveStatePath()); exists {
+		t.Fatal("retrieve stash not cleared after unwire")
+	}
+}
+
+func TestOpenCodeForeignRetrieveFalseWithoutStashPreserved(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	seed := "{\"plugin\":[[\"" + openCodeTransportPluginURL() + "\",{\"proxyUrl\":\"http://127.0.0.1:8787\"}]],\"tools\":{\"headroom_retrieve\":false}}"
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveOpenCodeProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if strings.Contains(raw, openCodeTransportPluginURL()) {
+		t.Fatalf("transport plugin survived unwire:\n%s", raw)
+	}
+	if !strings.Contains(raw, `"headroom_retrieve": false`) {
+		t.Fatalf("unrecorded headroom_retrieve=false deleted on unwire:\n%s", raw)
+	}
+}
+
+func TestOpenCodeToklessRetrieveFalseRemovedOnUnwire(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	if err := util.WriteFile(path, `{"theme":"dark"}`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOpenCodeProxy(); !changed {
+		t.Fatal("configure reported no change")
+	}
+	if !RemoveOpenCodeProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if strings.Contains(raw, "headroom_retrieve") {
+		t.Fatalf("Tokless-added retrieve suppression survived unwire:\n%s", raw)
+	}
+}
