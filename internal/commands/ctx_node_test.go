@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -212,7 +213,7 @@ func TestRunUpdateMigratesLegacyOpenCodeMcp(t *testing.T) {
 	tools.WriteOwner("opencode", "context-mode")
 	cfgPath := util.OpenCodePathsResolved().Config
 	spawn := util.PickMcpSpawn("context-mode")
-	body := `{"mcp":{"context-mode":{"type":"local","command":["` + spawn.Command + `","run-mcp","--context-mode"],"enabled":true}}}`
+	body := `{"mcp":{"context-mode":{"type":"local","command":[` + strconv.Quote(spawn.Command) + `,"run-mcp","--context-mode"],"enabled":true}}}`
 	if err := util.WriteFile(cfgPath, body); err != nil {
 		t.Fatal(err)
 	}

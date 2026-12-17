@@ -19,7 +19,18 @@ func copilotTestHome(t *testing.T) string {
 	t.Setenv("TOKLESS_HOME", home)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	tokless := filepath.Join(home, ".local", "bin", "tokless")
+	// Keep the install-dir fallthrough inside the temp home: a real
+	// tokless install must never receive test shim files.
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	name := "tokless"
+	if util.IsWin {
+		// stableExecutable requires a PATHEXT extension on Windows;
+		// without it the marker is rejected and resolution falls
+		// through to the real install directory.
+		name = "tokless.exe"
+	}
+	tokless := filepath.Join(home, ".local", "bin", name)
 	if err := os.MkdirAll(filepath.Dir(tokless), 0o755); err != nil {
 		t.Fatal(err)
 	}
