@@ -17,6 +17,8 @@ func copilotTestHome(t *testing.T) string {
 	tmp := t.TempDir()
 	t.Setenv("COPILOT_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "AppData", "Local"))
+	t.Setenv("APPDATA", filepath.Join(tmp, "AppData", "Roaming"))
 	util.SetHomeOverride(tmp)
 	agents.SetIdeProjectRoot(tmp)
 	return tmp
