@@ -1393,8 +1393,11 @@ func TestCursorMcpPermissionsRemoveOnlyToklessEntries(t *testing.T) {
 	util.SetHomeOverride(t.TempDir())
 	t.Cleanup(func() { util.SetHomeOverride("") })
 	p := cursorPermissionsFile()
-	if err := util.WriteFile(p, `{"version":1,"mcpAllowlist":["foreign:*","codegraph:*"]}`); err != nil {
+	if err := util.WriteFile(p, `{"version":1,"mcpAllowlist":["foreign:*"]}`); err != nil {
 		t.Fatal(err)
+	}
+	if !ConfigureCursorMcpPermissions("codegraph") {
+		t.Fatal("CodeGraph MCP permission not configured")
 	}
 	if !RemoveCursorMcpPermissions("codegraph") || HasCursorMcpPermissions("codegraph") {
 		t.Fatal("CodeGraph MCP permission not removed")
@@ -1402,6 +1405,116 @@ func TestCursorMcpPermissionsRemoveOnlyToklessEntries(t *testing.T) {
 	raw, _ := util.ReadFileSafe(p)
 	if !strings.Contains(raw, `"foreign:*"`) || strings.Contains(raw, `"codegraph:*"`) {
 		t.Fatalf("foreign permission changed: %s", raw)
+	}
+}
+
+func TestCursorPermissionsPreExistingGrantsPreservedOnUnwire(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"mcpAllowlist":["codegraph:*"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Mcp(codegraph:*)"]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if !ConfigureCursorMcpPermissions("codegraph") || !ConfigureCursorMcpPermissions("codegraph") {
+		t.Fatal("configure failed")
+	}
+	if !RemoveCursorMcpPermissions("codegraph") {
+		t.Fatal("remove failed")
+	}
+	if !HasCursorMcpPermissions("codegraph") {
+		t.Fatal("pre-existing grants were deleted on unwire")
+	}
+	if util.Exists(cursorPermissionStashPath()) {
+		t.Fatal("permission stash not cleared after unwire")
+	}
+}
+
+func TestCursorPermissionsMixedOwnership(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	// IDE grant pre-exists; CLI grant is added by Tokless.
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["rtk"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if !ConfigureCursorRtkPermissions() || !HasCursorRtkPermissions() {
+		t.Fatal("configure failed")
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed")
+	}
+	ide, _ := util.ReadFileSafe(cursorPermissionsFile())
+	if !strings.Contains(ide, `"rtk"`) {
+		t.Fatalf("pre-existing IDE grant deleted: %s", ide)
+	}
+	cli, _ := util.ReadFileSafe(cursorCLIConfigFile())
+	if strings.Contains(cli, "Shell(rtk)") {
+		t.Fatalf("Tokless-added CLI grant survived unwire: %s", cli)
+	}
+}
+
+func TestCursorPermissionsUnrecordedGrantsPreserved(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["foreign","rtk"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(rtk)"]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed")
+	}
+	if !HasCursorRtkPermissions() {
+		t.Fatal("unrecorded grants were deleted on unwire")
+	}
+}
+
+func TestCursorPermissionsDuplicateOwnedGrantRemovedOnce(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if !ConfigureCursorRtkPermissions() {
+		t.Fatal("configure failed")
+	}
+	// The user duplicates the IDE grant after wiring; only Tokless's one
+	// occurrence may be removed.
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["rtk","rtk"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed")
+	}
+	ide, _ := util.ReadFileSafe(cursorPermissionsFile())
+	if strings.Count(ide, `"rtk"`) != 1 {
+		t.Fatalf("expected one user duplicate to survive: %s", ide)
+	}
+}
+
+func TestCursorPermissionsMalformedStashRefused(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	original := `{"version":1,"terminalAllowlist":["rtk"]}`
+	if err := util.WriteFile(cursorPermissionsFile(), original); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorPermissionStashPath(), "{"); err != nil {
+		t.Fatal(err)
+	}
+	if ConfigureCursorRtkPermissions() {
+		t.Fatal("configure accepted malformed permission stash")
+	}
+	if RemoveCursorRtkPermissions() {
+		t.Fatal("remove accepted malformed permission stash")
+	}
+	raw, _ := util.ReadFileSafe(cursorPermissionsFile())
+	if raw != original {
+		t.Fatalf("config changed despite malformed stash: %s", raw)
 	}
 }
 
@@ -1562,13 +1675,18 @@ func TestRemoveCursorRtkPermissionsAbsentAndMixedSurfaces(t *testing.T) {
 			util.SetHomeOverride(t.TempDir())
 			t.Cleanup(func() { util.SetHomeOverride("") })
 			if tc.ide {
-				if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["foreign","rtk"],"mcpAllowlist":["keep:*"]}`); err != nil {
+				if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["foreign"],"mcpAllowlist":["keep:*"]}`); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.cli {
-				if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(foreign)","Shell(rtk)"]}}`); err != nil {
+				if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(foreign)"]}}`); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if tc.ide || tc.cli {
+				if !ConfigureCursorRtkPermissions() || !HasCursorRtkPermissions() {
+					t.Fatal("RTK permission configure failed")
 				}
 			}
 			if !RemoveCursorRtkPermissions() || HasCursorRtkPermissions() {

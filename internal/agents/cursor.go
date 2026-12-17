@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1376,7 +1377,9 @@ func cursorPermission(path, key, want string, nested bool, remove bool) bool {
 	kept := make([]any, 0, len(items)+1)
 	changed := false
 	for _, item := range items {
-		if remove && item == want {
+		// Remove exactly one occurrence: Tokless added at most one grant,
+		// so any duplicates are the user's and must survive unwire.
+		if remove && !changed && item == want {
 			changed = true
 			continue
 		}
@@ -1502,12 +1505,119 @@ func restoreCursorFiles(snapshots []cursorFileSnapshot) bool {
 	return ok
 }
 
+// cursorPermissionStash records, per permission surface, whether Tokless
+// added the grant (true) or found it already present (false). Permission
+// strings carry no ownership marker of their own, so without this record
+// unwire cannot tell a Tokless grant from a pre-existing user grant and
+// would delete the user's. Unrecorded grants are treated as the user's.
+type cursorPermissionStash struct {
+	Owned map[string]bool `json:"owned"`
+}
+
+func cursorPermissionStashPath() string {
+	return filepath.Join(util.ToklessDataDir(), "cursor.permissions.stash.json")
+}
+
+func (spec cursorPermissionSpec) stashKey() string {
+	return spec.path + "\x00" + spec.key + "\x00" + spec.want
+}
+
+func loadCursorPermissionStash() (cursorPermissionStash, bool) {
+	stash := cursorPermissionStash{Owned: map[string]bool{}}
+	raw, ok := util.ReadFileSafe(cursorPermissionStashPath())
+	if !ok {
+		return stash, !util.Exists(cursorPermissionStashPath())
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&stash); err != nil {
+		return stash, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return stash, false
+	}
+	if stash.Owned == nil {
+		stash.Owned = map[string]bool{}
+	}
+	return stash, true
+}
+
+func saveCursorPermissionStash(stash cursorPermissionStash) bool {
+	if len(stash.Owned) == 0 {
+		err := os.Remove(cursorPermissionStashPath())
+		return err == nil || os.IsNotExist(err)
+	}
+	raw, err := json.Marshal(stash)
+	if err != nil {
+		return false
+	}
+	return util.WriteFileMode(cursorPermissionStashPath(), string(raw)+"\n", 0o600) == nil
+}
+
+// cursorPermissionState reports whether want is present and whether the
+// surface is well-formed enough to edit, mirroring cursorPermission's
+// validation so callers can decide ownership before mutating anything.
+func cursorPermissionState(path, key, want string, nested bool) (present, valid bool) {
+	raw, exists := util.ReadFileSafe(path)
+	cfg := parseCursorPermissionConfig(raw, exists, !nested)
+	if cfg == nil {
+		return false, !exists || strings.TrimSpace(raw) == ""
+	}
+	root := cfg
+	if nested {
+		v, found := cfg.Get("permissions")
+		if !found {
+			return false, true
+		}
+		var ok bool
+		root, ok = v.(*util.OrderedMap)
+		if !ok {
+			return false, false
+		}
+	}
+	v, found := root.Get(key)
+	if !found {
+		return false, true
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return false, false
+	}
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return false, false
+		}
+		if s == want {
+			present = true
+		}
+	}
+	return present, true
+}
+
 func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
+	stash, ok := loadCursorPermissionStash()
+	if !ok {
+		return false
+	}
+	// Dedupe identical surfaces so decisions are made once per grant.
+	unique := make([]cursorPermissionSpec, 0, len(specs))
+	seenSpecs := map[string]bool{}
+	for _, spec := range specs {
+		if seenSpecs[spec.stashKey()] {
+			continue
+		}
+		seenSpecs[spec.stashKey()] = true
+		unique = append(unique, spec)
+	}
+	specs = unique
+
 	type snapshot struct {
 		path, raw string
 		exists    bool
 	}
-	snapshots := make([]snapshot, 0, len(specs))
+	snapshots := make([]snapshot, 0, len(specs)+1)
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		if seen[spec.path] {
@@ -1517,6 +1627,8 @@ func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
 		raw, exists := util.ReadFileSafe(spec.path)
 		snapshots = append(snapshots, snapshot{spec.path, raw, exists})
 	}
+	stashRaw, stashExists := util.ReadFileSafe(cursorPermissionStashPath())
+	snapshots = append(snapshots, snapshot{cursorPermissionStashPath(), stashRaw, stashExists})
 	rollback := func() {
 		for _, s := range snapshots {
 			if s.exists {
@@ -1526,11 +1638,64 @@ func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
 			}
 		}
 	}
+
+	// Decide every surface before mutating any: a malformed surface must
+	// leave all grants and records untouched.
+	var apply []cursorPermissionSpec
+	stashDirty := false
 	for _, spec := range specs {
-		if !cursorPermission(spec.path, spec.key, spec.want, spec.nested, remove) {
-			rollback()
+		present, valid := cursorPermissionState(spec.path, spec.key, spec.want, spec.nested)
+		if !valid {
 			return false
 		}
+		key := spec.stashKey()
+		if !remove {
+			if present {
+				if _, recorded := stash.Owned[key]; !recorded {
+					stash.Owned[key] = false
+					stashDirty = true
+				}
+			} else {
+				stash.Owned[key] = true
+				stashDirty = true
+				apply = append(apply, spec)
+			}
+			continue
+		}
+		owned, recorded := stash.Owned[key]
+		if !recorded {
+			continue // unrecorded grant: the user's, preserve it
+		}
+		delete(stash.Owned, key)
+		stashDirty = true
+		if owned && present {
+			apply = append(apply, spec)
+		}
+	}
+
+	applyConfigs := func() bool {
+		for _, spec := range apply {
+			if !cursorPermission(spec.path, spec.key, spec.want, spec.nested, remove) {
+				return false
+			}
+		}
+		return true
+	}
+	// Order matters on crash: wiring writes configs before the record (an
+	// unrecorded grant is preserved on unwire, the safe direction), while
+	// unwiring clears the record first (a leftover grant is likewise
+	// preserved rather than a stale record deleting a later user grant).
+	if remove && stashDirty && !saveCursorPermissionStash(stash) {
+		rollback()
+		return false
+	}
+	if !applyConfigs() {
+		rollback()
+		return false
+	}
+	if !remove && stashDirty && !saveCursorPermissionStash(stash) {
+		rollback()
+		return false
 	}
 	return true
 }
