@@ -517,7 +517,7 @@ func rtkWirePi() core.AgentFn {
 		if exe == "" {
 			return false, nil
 		}
-		return util.WriteFile(path, fmt.Sprintf(piRtkExtension, strconv.Quote(exe))) == nil && agents.HasPiRtkExtension(), nil
+		return util.WriteFile(path, fmt.Sprintf(piRtkExtension, strconv.Quote(exe))) == nil && piRtkWired(true), nil
 	}
 }
 
@@ -1647,7 +1647,7 @@ var rtk = &core.ToolManifest{
 	WiredAnyFor: rtkWiredAny,
 	OwnedFor:    rtkOwned,
 	VerifyFor: map[string]core.VerifyFn{
-		"amp": func() *bool { return core.BoolPtr(ampRtkVerify()) },
+		"amp": func() *bool { return core.BoolPtr(ampRtkVerify() && agents.AmpRtkPermissionsWired()) },
 		"zcode": func() *bool {
 			return core.BoolPtr(zcodeRtkVerify(true))
 		},
@@ -1683,7 +1683,7 @@ var rtk = &core.ToolManifest{
 		"kilo":  func() *bool { return core.BoolPtr(kiloRtkVerify()) },
 		"cline": func() *bool { return core.BoolPtr(clineRtkVerify(true)) },
 		"grok": func() *bool {
-			return core.BoolPtr(agents.HasGrokRtkHookCanonical())
+			return core.BoolPtr(agents.HasGrokRtkHookCanonical() && agents.HasGrokCodegraphSessionHook())
 		},
 	},
 }
