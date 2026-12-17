@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -8,10 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"context"
 	"regexp"
-	"time"
 	"strings"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
