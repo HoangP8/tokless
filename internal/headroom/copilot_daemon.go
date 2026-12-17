@@ -84,7 +84,7 @@ func StartCopilotProxy() error {
 	if err := util.EnsureDir(filepath.Dir(logFile)); err != nil {
 		return err
 	}
-	log, err := os.OpenFile(logFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	log, err := openDaemonLog(logFile)
 	if err != nil {
 		return err
 	}

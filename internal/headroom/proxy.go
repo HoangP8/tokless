@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -411,19 +412,17 @@ func ProxyRunning() bool { return proxyLiveZProbe(proxyProbeTimeout) }
 // EnsureProxyUp starts the daemon when it is not already running.
 // Reloads the BYOK route table so a warm daemon still matches current keys.
 // Quiet so hook/MCP stdout (JSON protocols) stays clean.
+// ensureProxyUpMu serializes concurrent callers; swapping the global
+// os.Stdout (the old approach) raced with any goroutine writing protocol
+// output. Quiet logger flags are atomic and warnings go to stderr.
+var ensureProxyUpMu sync.Mutex
+
 func EnsureProxyUp() error {
 	if !util.ProxyRoutingEnabled() {
 		return nil
 	}
-	saved := os.Stdout
-	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err == nil {
-		os.Stdout = devnull
-		defer func() {
-			os.Stdout = saved
-			_ = devnull.Close()
-		}()
-	}
+	ensureProxyUpMu.Lock()
+	defer ensureProxyUpMu.Unlock()
 	var startErr error
 	util.WithQuiet(func() { startErr = StartProxy() })
 	return startErr
@@ -972,7 +971,7 @@ func StartProxy() error {
 	if err := util.EnsureDir(filepath.Dir(logFile)); err != nil {
 		return err
 	}
-	log, err := os.Create(logFile)
+	log, err := openDaemonLog(logFile)
 	if err != nil {
 		return err
 	}
