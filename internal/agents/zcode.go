@@ -18,3 +18,13 @@ var zcode = &core.AgentManifest{
 		return detectAgent("zcode", util.ZcodePathsResolved().Dir, util.ExpectedBinDirs(), nil)
 	},
 }
+
+// The generic JSON adapter in mcp_adapters.go decides ownership by command
+// basename alone; replace zcode's registration with the shape-checked
+// adapter from kimi.go. All three registration slots are updated so init
+// order cannot resurrect the basename-only adapter.
+func init() {
+	zcodeMcpAdapter = ownedJSONMcpAdapter("zcode", func() string { return util.ZcodePathsResolved().McpConfig }, "mcp.servers")
+	agentMcpAdapters["zcode"] = zcodeMcpAdapter
+	zcode.Mcp = zcodeMcpAdapter
+}

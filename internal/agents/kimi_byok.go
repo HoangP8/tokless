@@ -594,6 +594,12 @@ func configureKimiProxyLocked() (changed bool, file string) {
 		}
 		routeChanges = append(routeChanges, byokRouteRollback{id: provider.ID, previous: previous})
 		header, hadHeader := kimiProviderHeaderValue(next, provider.ID)
+		if prior, wasStashed := stash[provider.ID]; wasStashed && provider.BaseURL == headroomBase {
+			// Rewire of a wired row: current header is ours, preserve stashed original.
+			hadHeader, header = prior.HadHeader, prior.Header
+		} else if hadHeader && (header == routeHeader || (previous.ID != "" && header == util.BYOKRouteHeader(previous))) {
+			hadHeader, header = false, ""
+		}
 		updated, ok := kimiApplyRoute(next, provider.ID, headroomBase, routeHeader)
 		if !ok {
 			rollback()
