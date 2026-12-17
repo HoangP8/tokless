@@ -60,7 +60,14 @@ func freeTestPort() (int, error) {
 func sandboxToklessPath(t *testing.T) {
 	t.Helper()
 	fakeBin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(fakeBin, "tokless"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	name := "tokless"
+	if util.IsWin {
+		// Windows resolves the real %LOCALAPPDATA% install before PATH and
+		// only accepts PATHEXT names, so sandbox both.
+		t.Setenv("LOCALAPPDATA", filepath.Join(t.TempDir(), "AppData", "Local"))
+		name = "tokless.exe"
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
