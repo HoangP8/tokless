@@ -122,6 +122,7 @@ func runHeadroomSupervised(bin string, args []string) error {
 	}
 	applyCloudCodePatch() // autostart launches never pass through StartProxy
 	cmd := exec.Command(bin, args...)
+	util.HideWindow(cmd) // autostart watchdog daemon
 	cmd.Env = proxyDaemonEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {

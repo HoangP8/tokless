@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"unsafe"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
 type processIdentityInfo struct {
@@ -35,7 +37,9 @@ func identifyProcess(pid int) (processIdentityInfo, error) {
 		if _, lookErr := exec.LookPath(shell); lookErr != nil {
 			continue
 		}
-		out, err = exec.Command(shell, "-NoProfile", "-Command", script).Output()
+		probe := exec.Command(shell, "-NoProfile", "-Command", script)
+		util.HideWindow(probe) // PowerShell CIM probe
+		out, err = probe.Output()
 		if err == nil {
 			break
 		}

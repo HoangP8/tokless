@@ -96,8 +96,16 @@ func scheduledTaskMatches(raw []byte, bin string) bool {
 	return strings.EqualFold(command, want)
 }
 
+// schtasksCmd builds a hidden schtasks invocation: these run from GUI/agent
+// contexts where a console flash per probe is the bug being fixed.
+func schtasksCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command("schtasks", args...)
+	util.HideWindow(cmd)
+	return cmd
+}
+
 var queryScheduledTaskState = func() ([]byte, error) {
-	return exec.Command("schtasks", "/query", "/tn", proxyAutostartTask, "/fo", "CSV", "/nh").CombinedOutput()
+	return schtasksCmd("/query", "/tn", proxyAutostartTask, "/fo", "CSV", "/nh").CombinedOutput()
 }
 
 func scheduledTaskRunning() (bool, error) {
@@ -128,7 +136,7 @@ func scheduledTaskRunning() (bool, error) {
 // runSchtasks runs schtasks and, on failure, includes its output in the error
 // so users see why (e.g. "Access is denied") instead of a bare exit status.
 func runSchtasks(args ...string) error {
-	out, err := exec.Command("schtasks", args...).CombinedOutput()
+	out, err := schtasksCmd(args...).CombinedOutput()
 	if err != nil {
 		if msg := strings.TrimSpace(string(out)); msg != "" {
 			return fmt.Errorf("schtasks %s: %s: %w", args[0], msg, err)
@@ -139,11 +147,11 @@ func runSchtasks(args ...string) error {
 }
 
 var readScheduledTask = func() ([]byte, error) {
-	return exec.Command("schtasks", "/query", "/tn", proxyAutostartTask, "/xml").CombinedOutput()
+	return schtasksCmd("/query", "/tn", proxyAutostartTask, "/xml").CombinedOutput()
 }
 
 var listScheduledTasks = func() ([]byte, error) {
-	return exec.Command("schtasks", "/query", "/fo", "CSV", "/nh").Output()
+	return schtasksCmd("/query", "/fo", "CSV", "/nh").Output()
 }
 
 // scheduledTaskAbsent is a locale-independent missing-task check: the full
@@ -179,7 +187,7 @@ func scheduledTaskNotFound(output []byte) bool {
 }
 
 var endProxyAutostartTask = func() error {
-	out, err := exec.Command("schtasks", "/end", "/tn", proxyAutostartTask).CombinedOutput()
+	out, err := schtasksCmd("/end", "/tn", proxyAutostartTask).CombinedOutput()
 	if err != nil && (scheduledTaskNotFound(out) || scheduledTaskAbsent()) {
 		return nil
 	}
@@ -187,7 +195,7 @@ var endProxyAutostartTask = func() error {
 }
 
 var deleteProxyAutostartTask = func() error {
-	out, err := exec.Command("schtasks", "/delete", "/tn", proxyAutostartTask, "/f").CombinedOutput()
+	out, err := schtasksCmd("/delete", "/tn", proxyAutostartTask, "/f").CombinedOutput()
 	if err != nil && (scheduledTaskNotFound(out) || scheduledTaskAbsent()) {
 		return nil
 	}

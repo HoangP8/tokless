@@ -301,7 +301,9 @@ func runDoctorCommand(binary string, args ...string) (string, error) {
 func runDoctorCommandTimeout(d time.Duration, binary string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binary, args...).Output()
+	cmd := exec.CommandContext(ctx, binary, args...)
+	util.HideWindow(cmd)
+	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
 

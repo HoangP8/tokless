@@ -556,6 +556,7 @@ func ProjectmemSessionText(root string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, pjm, "context")
+	util.HideWindow(cmd)
 	cmd.Dir = root
 	cmd.Env = projectmemChildEnv()
 	text := ""
@@ -638,7 +639,9 @@ func projectmemGlobalGotchas(ctx context.Context, root string) string {
 	if uv == "" {
 		return ""
 	}
-	dir, err := exec.CommandContext(ctx, uv, "tool", "dir").Output()
+	uvCmd := exec.CommandContext(ctx, uv, "tool", "dir")
+	util.HideWindow(uvCmd)
+	dir, err := uvCmd.Output()
 	if err != nil {
 		return ""
 	}
@@ -650,6 +653,7 @@ func projectmemGlobalGotchas(ctx context.Context, root string) string {
 		return ""
 	}
 	cmd := exec.CommandContext(ctx, py, "-c", projectmemGlobalGotchasScript, root)
+	util.HideWindow(cmd)
 	cmd.Env = projectmemChildEnv()
 	out, err := cmd.Output()
 	if err != nil {
@@ -705,6 +709,7 @@ func runPjm(dir, pjm string, timeout time.Duration, args ...string) ([]byte, err
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, pjm, args...)
+	util.HideWindow(cmd)
 	cmd.Dir = dir
 	cmd.Env = projectmemChildEnv()
 	return cmd.CombinedOutput()
@@ -754,6 +759,7 @@ func projectmemEnsureInstalled(opts core.RunOpts) (bool, error) {
 		return false, fmt.Errorf("%w; install uv, then: %s", err, command)
 	}
 	cmd := exec.CommandContext(ctx, uv, args...)
+	util.HideWindow(cmd)
 	cmd.Env = projectmemChildEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return false, fmt.Errorf("%s: %w: %s", command, err, pjmOutputSnippet(out))

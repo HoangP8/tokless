@@ -90,6 +90,7 @@ func StartCopilotProxy() error {
 	}
 	defer log.Close()
 	cmd := exec.Command(bin, args...)
+	util.HideWindow(cmd) // daemon, output to log file
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = headroomChildEnv()
 	if err := proxySpawn(cmd); err != nil {

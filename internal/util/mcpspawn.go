@@ -199,6 +199,7 @@ func codegraphMcpToolsHealthyMode(command string, prefixArgs []string, framed bo
 	defer cancel()
 	args := append(append([]string{}, prefixArgs...), "serve", "--mcp")
 	cmd := exec.CommandContext(ctx, command, args...)
+	HideWindow(cmd) // MCP probe, often a cmd /c shim
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return false

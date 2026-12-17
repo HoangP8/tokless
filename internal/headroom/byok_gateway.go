@@ -390,6 +390,7 @@ func StartBYOKGateway() error {
 	_ = os.Remove(byokGatewayPIDPath())
 	self := util.ToklessAbs()
 	cmd := exec.Command(self, byokGatewayServeArg)
+	util.HideWindow(cmd) // detached gateway daemon
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := spawnDetached(cmd); err != nil {
 		return fmt.Errorf("start BYOK gateway: %w", err)

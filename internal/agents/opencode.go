@@ -1102,7 +1102,9 @@ var openCodeVersionPattern = regexp.MustCompile(`(?:^|\s)v?(\d+)\.`)
 
 // OpenCodeMajorVersion returns the major version reported by <bin> --version.
 func OpenCodeMajorVersion(bin string) int {
-	out, err := exec.Command(bin, "--version").Output()
+	probe := exec.Command(bin, "--version")
+	util.HideWindow(probe)
+	out, err := probe.Output()
 	if err != nil {
 		return 0
 	}
