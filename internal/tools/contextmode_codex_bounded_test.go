@@ -17,10 +17,10 @@ import (
 func assertContextModeProxy(t *testing.T, registration, raw string) {
 	t.Helper()
 	want := util.PickMcpSpawn("context-mode")
-	// Written JSON/TOML escapes backslashes, so an absolute Windows
-	// command appears doubled in the file text; match either form.
+	// JSON and TOML basic strings must escape backslashes, so a Windows
+	// command is valid only in its escaped form; a raw path is a writer bug.
 	escaped := strings.ReplaceAll(want.Command, `\`, `\\`)
-	outer := regexp.MustCompile(`(?s)(?:"command"\s*:\s*(?:"|\[\s*")|command\s*=\s*")(?:` + regexp.QuoteMeta(want.Command) + `|` + regexp.QuoteMeta(escaped) + `)"`)
+	outer := regexp.MustCompile(`(?s)(?:"command"\s*:\s*(?:"|\[\s*")|command\s*=\s*")` + regexp.QuoteMeta(escaped) + `"`)
 	if !outer.MatchString(raw) {
 		t.Fatalf("%s outer command is not tokless run-mcp proxy %q:\n%s", registration, want.Command, raw)
 	}
