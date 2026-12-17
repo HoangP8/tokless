@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,8 +33,15 @@ func TestHasOwnerRequiresManagedContent(t *testing.T) {
 }
 
 func TestPiRtkExtensionValidRequiresExactContent(t *testing.T) {
+	// Hermetic on a clean machine (no tokless installed): sandboxed home
+	// (TOKLESS_TEST=1 via setupHome), empty PATH, and a pinned persisted
+	// executable, so ToklessPersistedAbs never depends on the host install.
+	setupHome(t)
+	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	util.PinToklessPersisted(filepath.Join(dir, "tokless"))
+	t.Cleanup(func() { util.PinToklessPersisted("") })
 	ext := filepath.Join(dir, "extensions", "rtk.ts")
 	if err := os.MkdirAll(filepath.Dir(ext), 0o755); err != nil {
 		t.Fatal(err)
@@ -45,6 +54,15 @@ func TestPiRtkExtensionValidRequiresExactContent(t *testing.T) {
 	}
 	if !writePiRtkExtension(ext) || !piRtkExtensionValid() {
 		t.Fatal("written extension not valid")
+	}
+	// Exact content includes the executable path: an extension written by
+	// a previous install location (stale path) does not verify.
+	stale := fmt.Sprintf(piRtkExtension, strconv.Quote(filepath.Join(dir, "old", "tokless")))
+	if err := os.WriteFile(ext, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if piRtkExtensionValid() {
+		t.Fatal("stale-path rtk.ts reported valid")
 	}
 }
 
