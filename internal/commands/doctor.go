@@ -277,6 +277,9 @@ func RunDoctor(offline, fix bool) int {
 	treeStatusLast(doctorStatusLines(outdated, broken, installedAgents)...)
 	printRepoFooter(true)
 	util.L.Raw("")
+	if broken > 0 || outdated > 0 {
+		return 1
+	}
 	return 0
 }
 
@@ -510,6 +513,9 @@ func agentLabelWidth() int {
 func agentTreeRow(r agentReport) string {
 	w := agentLabelWidth()
 	name := paintName(padEnd(r.label, w))
+	if r.installed && !r.wired {
+		return util.C.Yellow(util.Sym.Warn) + " " + name
+	}
 	return util.C.Green(util.Sym.Check) + " " + name
 }
 
@@ -573,7 +579,7 @@ func doctorAgentRows(r agentReport) []string {
 			}
 			if stale {
 				rows = append(rows, util.C.Yellow(util.Sym.Warn)+" "+tool.Label+util.C.Yellow(" — BYOK registered but not applied"))
-			} else if configured && agents.ProxyReadinessFor(r.id) == agents.ProxyReady && agents.ProxyAgentWired(r.id) || nonStale {
+			} else if (configured && agents.ProxyReadinessFor(r.id) == agents.ProxyReady && agents.ProxyAgentWired(r.id)) || nonStale {
 				endpoint := agents.ProxyEndpointFor(r.id)
 				if endpoint == "" {
 					endpoint = util.HeadroomProxyOpenAIURL()

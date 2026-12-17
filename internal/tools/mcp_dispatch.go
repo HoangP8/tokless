@@ -39,6 +39,9 @@ func mcpRemove(agentID, toolID string) bool {
 		return true
 	}
 	reply := a.RemoveMcp(toolID, core.WithCommand(agents.McpCommand(agentID, toolID)))
+	if reply.Err == nil && agentID == "codex" {
+		agents.CleanupCodexOrphanedConfig()
+	}
 	return reply.Err == nil
 }
 

@@ -1,0 +1,56 @@
+package commands
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/HoangP8/tokless/internal/core"
+	"github.com/HoangP8/tokless/internal/util"
+)
+
+// Doctor must never live-run the index hook: it mutates the project.
+func TestDoctorDoesNotLiveProbeIndexHook(t *testing.T) {
+	if isToklessManagedHook([]string{"tokless", "index", "--auto", "droid"}) {
+		t.Fatal("index hook must not be live-probed by doctor")
+	}
+	if !isToklessManagedHook([]string{"tokless", "rtk-hook", "claude"}) {
+		t.Fatal("rtk-hook should stay live-probeable")
+	}
+}
+
+func TestAgentTreeRowWarnsWhenUnwired(t *testing.T) {
+	row := stripDoctorANSI(agentTreeRow(agentReport{label: "Amp", installed: true, wired: false}))
+	if !strings.HasPrefix(row, util.Sym.Warn+" Amp") {
+		t.Fatalf("unwired agent row = %q, want warn mark", row)
+	}
+	row = stripDoctorANSI(agentTreeRow(agentReport{label: "Amp", installed: true, wired: true}))
+	if !strings.HasPrefix(row, util.Sym.Check+" Amp") {
+		t.Fatalf("wired agent row = %q, want check mark", row)
+	}
+}
+
+// Resync must skip agents without a verifier and surface wire !ok as error.
+func TestResyncWiringSkipsUnverifiableAndReportsNotOk(t *testing.T) {
+	ctxAgentEnv(t, true)
+	seedAgentInstalled(t, "opencode")
+	if !core.GetAgent("opencode").Detect().Installed {
+		t.Skip("opencode not detected in this environment")
+	}
+	called := false
+	tool := &core.ToolManifest{
+		ID: "fake-tool",
+		WireFor: map[string]core.AgentFn{
+			"opencode": func(core.RunOpts) (bool, error) { called = true; return false, nil },
+		},
+	}
+	if errs := resyncWiringOpts([]*core.ToolManifest{tool}, core.RunOpts{}); called || len(errs) != 0 {
+		t.Fatalf("no-verifier agent must be skipped: called=%v errs=%v", called, errs)
+	}
+	tool.VerifyFor = map[string]core.VerifyFn{
+		"opencode": func() *bool { return core.BoolPtr(true) },
+	}
+	errs := resyncWiringOpts([]*core.ToolManifest{tool}, core.RunOpts{})
+	if !called || errs["fake-tool"] == nil {
+		t.Fatalf("wire !ok must surface as error: called=%v errs=%v", called, errs)
+	}
+}

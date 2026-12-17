@@ -100,7 +100,7 @@ func codegraphVerify(agent string) bool {
 func codegraphVerifyExtras(agent string) bool {
 	switch agent {
 	case "antigravity":
-		agents.CleanupDeadIdeHooks()
+		// Verify must be pure; CleanupDeadIdeHooks runs on Wire/Unwire.
 		return agents.HasAntigravityCodegraphIndexHook()
 	case "copilot":
 		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook()

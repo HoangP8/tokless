@@ -1661,7 +1661,9 @@ func HasCodexRulesAllowlist() bool {
 
 func applyCodexApprovalPolicy(raw string) string {
 	if util.GetTomlTopKey(raw, "approval_policy") == "" {
-		return util.SetTomlTopKey(raw, "approval_policy", "on-request")
+		// Marker lets codexCleanupOrphanedConfig remove it on disable;
+		// without it the injected policy survived unwire forever.
+		return codexAddMarker(util.SetTomlTopKey(raw, "approval_policy", "on-request"), codexApprovalPolicyMarker)
 	}
 	return raw
 }
@@ -1699,6 +1701,9 @@ func codexAddMarker(raw, marker string) string {
 	return raw + "\n" + marker
 }
 
+// CleanupCodexOrphanedConfig is the exported entry for MCP unwire paths.
+func CleanupCodexOrphanedConfig() { codexCleanupOrphanedConfig() }
+
 // codexCleanupOrphanedConfig removes tokless-injected top-level config keys
 // when no tokless-managed hooks remain in hooks.json.
 func codexCleanupOrphanedConfig() {
@@ -1715,7 +1720,7 @@ func codexCleanupOrphanedConfig() {
 				changed = true
 			}
 		}
-		if strings.Contains(raw, codexApprovalPolicyMarker) {
+		if strings.Contains(raw, codexApprovalPolicyMarker) && !strings.Contains(raw, "[mcp_servers.") {
 			raw = strings.Replace(raw, codexApprovalPolicyMarker, "", 1)
 			if v := util.GetTomlTopKey(raw, "approval_policy"); v == "on-request" {
 				raw = util.RemoveTomlTopKey(raw, "approval_policy")
