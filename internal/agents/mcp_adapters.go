@@ -765,8 +765,8 @@ var claudeMcpAdapter = agentMcpAdapter{
 var opencodeMcpAdapter = agentMcpAdapter{
 	id: "opencode",
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureOpenCodeMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureOpenCodeMcpV1Safe(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: RemoveOpenCodeMcp(req.ToolID), File: util.OpenCodePathsResolved().Config}
@@ -786,8 +786,8 @@ var opencodeMcpAdapter = agentMcpAdapter{
 var opencode2McpAdapter = agentMcpAdapter{
 	id: "opencode2",
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureOpenCodeMcpV2(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureOpenCodeMcpV2Safe(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: RemoveOpenCodeMcpV2(req.ToolID), File: util.OpenCodePathsV2().Config}

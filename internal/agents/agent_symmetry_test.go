@@ -115,3 +115,25 @@ func TestExpectedMcpCommand(t *testing.T) {
 	}
 	_ = util.Home
 }
+
+func TestOpenCodeMcpForeignEntryRefusedWithError(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home+"/.config")
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	path := util.OpenCodePathsResolved().Config
+	foreign := `{"mcp":{"codegraph":{"type":"local","command":["my-server","x"],"enabled":true}}}` + "\n"
+	if err := util.WriteFile(path, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ConfigureOpenCodeMcpV1Safe("codegraph"); err == nil {
+		t.Fatal("wire overwrote foreign entry without error")
+	}
+	if reply := opencodeMcpAdapter.ConfigureMcp("codegraph"); reply.Err == nil {
+		t.Fatal("adapter did not surface foreign-entry error")
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != foreign {
+		t.Fatalf("foreign config changed:\n%s", raw)
+	}
+}
