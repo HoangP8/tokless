@@ -192,6 +192,21 @@ func claimedHeadings(lines []string) map[int]string {
 			claimed[i] = owner
 		}
 	}
+	// "## Principles" right before a claimed tool section is tokless's even
+	// when its text is from an older version; a user's own Principles section
+	// is never directly followed by a tool section.
+	for i, line := range lines {
+		if _, ok := claimed[i]; ok || line != util.SectionsByOwner["principles"] {
+			continue
+		}
+		end := i + 1
+		for end < len(lines) && !isHeading(lines[end]) {
+			end++
+		}
+		if o, ok := claimed[end]; ok && o != "principles" {
+			claimed[i] = "principles"
+		}
+	}
 	return claimed
 }
 

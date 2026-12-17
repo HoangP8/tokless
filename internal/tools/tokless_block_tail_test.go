@@ -94,6 +94,59 @@ func TestExactLegacySectionStillClaimed(t *testing.T) {
 	}
 }
 
+// A one-tool file from an older version has outdated Principles text. It must
+// be replaced, not duplicated, and must not be left behind on unwire.
+func TestOutdatedPrinciplesReplaced(t *testing.T) {
+	setupHome(t)
+	path := filepath.Join(util.Home(), ".codex", "AGENTS.md")
+	_ = util.EnsureDir(filepath.Dir(path))
+
+	writeOwnerAtPath(path, "caveman")
+	raw, _ := os.ReadFile(path)
+	principles := util.ManagedSectionText("principles")
+	old := util.SectionsByOwner["principles"] + "\nold principles text from an earlier release"
+	if !strings.Contains(string(raw), principles) {
+		t.Fatalf("fixture missing principles section:\n%s", raw)
+	}
+	_ = util.WriteFile(path, strings.Replace(string(raw), principles, old, 1)+"\n## My Notes\nkeep\n")
+
+	writeOwnerAtPath(path, "ponytail")
+	after, _ := os.ReadFile(path)
+	body := string(after)
+	if n := strings.Count(body, util.SectionsByOwner["principles"]+"\n"); n != 1 {
+		t.Fatalf("want one Principles section, got %d:\n%s", n, body)
+	}
+	if strings.Contains(body, "old principles text") {
+		t.Fatalf("outdated Principles text kept:\n%s", body)
+	}
+
+	removeOwnerAtPath(path, "ponytail")
+	removeOwnerAtPath(path, "caveman")
+	after, _ = os.ReadFile(path)
+	body = string(after)
+	if strings.Contains(body, util.SectionsByOwner["principles"]) {
+		t.Fatalf("Principles left after unwire:\n%s", body)
+	}
+	if !strings.Contains(body, "## My Notes\nkeep") {
+		t.Fatalf("user notes lost:\n%s", body)
+	}
+}
+
+// A user's own "## Principles" section not followed by a tool section stays.
+func TestUserPrinciplesSectionSurvives(t *testing.T) {
+	setupHome(t)
+	path := filepath.Join(util.Home(), ".codex", "AGENTS.md")
+	_ = util.EnsureDir(filepath.Dir(path))
+	_ = util.WriteFile(path, "## Principles\nmy own principles\n\n## Other\nx\n")
+
+	writeOwnerAtPath(path, "caveman")
+	removeOwnerAtPath(path, "caveman")
+	after, _ := os.ReadFile(path)
+	if !strings.Contains(string(after), "## Principles\nmy own principles") {
+		t.Fatalf("user Principles section removed:\n%s", after)
+	}
+}
+
 func TestCRLFPreserved(t *testing.T) {
 	setupHome(t)
 	path := filepath.Join(util.Home(), ".codex", "AGENTS.md")
