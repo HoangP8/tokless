@@ -143,6 +143,11 @@ func instructionIndexSection() string {
 	return body[:idx]
 }
 
+// ManagedSectionText returns the exact rendered section for an owner.
+func ManagedSectionText(owner string) string {
+	return instructionSection(owner)
+}
+
 func instructionSection(owner string) string {
 	marker := SectionsByOwner[owner]
 	if marker == "" {
