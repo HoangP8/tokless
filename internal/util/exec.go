@@ -205,7 +205,7 @@ var binaryHealthyTimeout = 8 * time.Second
 // BinaryHealthyTimeout is the --version probe bound for callers outside util.
 func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
 
-// rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
+// rtkProbeTimeout bounds the --version probe in ResolveRtkBin.
 var rtkProbeTimeout = 3 * time.Second
 
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
@@ -220,12 +220,17 @@ func binaryHealthyWithin(p string, timeout time.Duration) bool {
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
 }
 
-// ResolveRtkBin finds a working rtk binary, surviving PATH drift.
-func ResolveRtkBin() string {
-	if p := Which("rtk"); p != "" {
-		if binaryHealthyWithin(p, rtkProbeTimeout) {
-			return p
-		}
+// ResolveRtkBin finds a working rtk binary, surviving PATH drift. A binary that
+// fails its probe is still returned: a slow first run under AV is not a missing rtk.
+func ResolveRtkBin() string { return resolveRtkBin(true) }
+
+// ResolveRtkBinFast is ResolveRtkBin without the --version probe, for the
+// per-command rewrite hook: the rewrite call itself stays bounded.
+func ResolveRtkBinFast() string { return resolveRtkBin(false) }
+
+func resolveRtkBin(probe bool) string {
+	if p := Which("rtk"); p != "" && (!probe || binaryHealthyWithin(p, rtkProbeTimeout)) {
+		return p
 	}
 	sep := ":"
 	if IsWin {

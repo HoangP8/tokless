@@ -116,15 +116,15 @@ func RunRtkHookCursor() int {
 
 // rtkRewriteTimeout bounds the rewrite hook: a hung rtk must fail open to
 // the original command instead of hanging every shell command.
-// rtkProbeTimeout + rtkRewriteTimeout must stay under the 10s JS/host hook
-// timeouts so tokless, not the host, kills a hung rtk.
+// rtkRewriteTimeout must stay under the 10s JS/host hook timeouts so tokless,
+// not the host, kills a hung rtk.
 var rtkRewriteTimeout = 5 * time.Second
 
 func rtkRewrite(cmdLine string) (string, bool) {
 	if cmdLine == "" || rtkUnsafeFind(cmdLine) || hasShellPipe(cmdLine) {
 		return "", false
 	}
-	rtkPath := util.ResolveRtkBin()
+	rtkPath := util.ResolveRtkBinFast()
 	if rtkPath == "" {
 		return "", false
 	}

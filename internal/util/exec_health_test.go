@@ -48,6 +48,7 @@ func TestResolveRtkBinProbeTimesOut(t *testing.T) {
 	oldHome := homeOverride
 	homeOverride = t.TempDir()
 	t.Cleanup(func() { homeOverride = oldHome })
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	prev := rtkProbeTimeout
 	rtkProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { rtkProbeTimeout = prev })
@@ -55,5 +56,58 @@ func TestResolveRtkBinProbeTimesOut(t *testing.T) {
 	ResolveRtkBin()
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("ResolveRtkBin took %v; probe timeout did not bound it", elapsed)
+	}
+}
+
+// The rewrite hook skips the probe: a hung PATH rtk comes back at once and the
+// rewrite call's own timeout bounds it. ResolveRtkBin still keeps it for installers.
+func TestResolveRtkBinFastSkipsProbe(t *testing.T) {
+	fake := sleepingRtk(t)
+	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	oldHome := homeOverride
+	homeOverride = t.TempDir()
+	t.Cleanup(func() { homeOverride = oldHome })
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	prev := rtkProbeTimeout
+	rtkProbeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { rtkProbeTimeout = prev })
+	if got := ResolveRtkBinFast(); !sameFile(got, fake) {
+		t.Fatalf("ResolveRtkBinFast = %q, want unprobed PATH rtk %q", got, fake)
+	}
+	if ResolveRtkBin() == "" {
+		t.Fatal("ResolveRtkBin dropped a slow rtk; installers would treat it as missing")
+	}
+}
+
+// healthyRtkIn writes a fake rtk into dir whose --version answers at once.
+func healthyRtkIn(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		fake := filepath.Join(dir, "rtk.bat")
+		if err := os.WriteFile(fake, []byte("@echo off\r\necho rtk 1.0.0\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return fake
+	}
+	fake := filepath.Join(dir, "rtk")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho rtk 1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return fake
+}
+
+// With no rtk on PATH, the rewrite hook still finds the install-dir rtk.
+func TestResolveRtkBinFastFallsBackToInstallDir(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	oldHome := homeOverride
+	homeOverride = t.TempDir()
+	t.Cleanup(func() { homeOverride = oldHome })
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	want := healthyRtkIn(t, RtkInstallDirs()[0])
+	if got := ResolveRtkBinFast(); !sameFile(got, want) {
+		t.Fatalf("ResolveRtkBinFast = %q, want install-dir rtk %q", got, want)
 	}
 }
