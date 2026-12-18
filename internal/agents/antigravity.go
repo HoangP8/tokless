@@ -605,9 +605,7 @@ func toklessManagedCommand(command string, args ...string) bool {
 			return false
 		}
 	}
-	exe := strings.Trim(fields[0], `"'`)
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(exe, "\\", "/")))
-	return base == "tokless" || base == "tokless.exe" || strings.HasPrefix(base, "tokless-")
+	return util.IsToklessBinary(strings.Trim(fields[0], `"'`))
 }
 
 // InstallAntigravityRtkHook installs the PreToolUse hook for agy.
@@ -1450,8 +1448,7 @@ func antigravityMcpManaged(toolID string, existing any) bool {
 	if !ok {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(cmd, `\`, "/")))
-	if base != "tokless" && base != "tokless.exe" && !strings.HasPrefix(base, "tokless-") {
+	if !util.IsToklessBinary(cmd) {
 		return false
 	}
 	args, _ := em.Get("args")
