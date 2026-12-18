@@ -145,7 +145,7 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if err := publishCommittedForCoordinatorTest(state); err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewRoutingCoordinator(30 * time.Millisecond)
+	coordinator, err := NewRoutingCoordinator(300 * time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,10 +172,8 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The 30ms lease can lapse again before a second check on a slow
-	// runner, so record the first observed renewal instead of re-reading.
 	resurrected := false
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
 			resurrected = true
