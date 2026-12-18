@@ -12,23 +12,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	values := map[string]string{}
-	present := map[string]bool{}
-	for _, name := range []string{"CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"} {
-		values[name], present[name] = os.LookupEnv(name)
-		_ = os.Unsetenv(name)
-	}
-	util.SetHomeOverride("")
-	code := testhome.Run(m)
-	for name, value := range values {
-		if present[name] {
-			_ = os.Setenv(name, value)
-		} else {
-			_ = os.Unsetenv(name)
-		}
-	}
-	util.SetHomeOverride("")
-	os.Exit(code)
+	os.Exit(testhome.Run(m))
 }
 
 func skipOnWindows(t *testing.T) {

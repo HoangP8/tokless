@@ -18,9 +18,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Keep bun's global dir under the test HOME, never the developer's real one.
-	os.Unsetenv("BUN_INSTALL")
-	os.Unsetenv("XDG_CACHE_HOME")
 	agents.Register()
 	tools.Register()
 	os.Exit(testhome.Run(m))
