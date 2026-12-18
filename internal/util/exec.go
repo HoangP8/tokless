@@ -205,7 +205,7 @@ var binaryHealthyTimeout = 8 * time.Second
 // BinaryHealthyTimeout is the --version probe bound for callers outside util.
 func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
 
-// rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
+// rtkProbeTimeout is tighter: ResolveRtkBinFast runs on every shell command.
 var rtkProbeTimeout = 3 * time.Second
 
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
@@ -249,7 +249,7 @@ func resolveRtkBin(fast bool) string {
 		os.Setenv("PATH", prefix+cur)
 	}
 	q := Which("rtk")
-	if fast && q == p {
+	if fast && sameFile(p, q) {
 		return ""
 	}
 	return q
