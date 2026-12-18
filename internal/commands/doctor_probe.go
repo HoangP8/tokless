@@ -105,8 +105,7 @@ func isToklessManagedHook(fields []string) bool {
 	if len(fields) < 2 {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(fields[0], "\\", "/")))
-	if base != "tokless" && base != "tokless.exe" {
+	if !util.IsToklessBinary(fields[0]) {
 		return false
 	}
 	switch fields[1] {
@@ -180,8 +179,7 @@ func probeMcpSpawn(command string, args []string) string {
 }
 
 func unwrapRunMcp(command string, args []string) (string, []string) {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
-	if base != "tokless" && base != "tokless.exe" {
+	if !util.IsToklessBinary(command) {
 		return command, args
 	}
 	if len(args) == 0 || args[0] != "run-mcp" {
@@ -493,9 +491,8 @@ func extractClineHookCommand(raw string) string {
 		if strings.HasPrefix(line, "exec ") {
 			if i := strings.Index(line, " rtk-hook cline"); i >= 0 {
 				exe := strings.TrimSpace(line[len("exec "):i])
-				exe = strings.Trim(exe, "'\"")
-				if exe != "" {
-					return exe + " rtk-hook cline"
+				if parts := util.SplitCommand(exe); len(parts) == 1 {
+					return util.PersistedToklessCommand(parts[0]) + " rtk-hook cline"
 				}
 			}
 		}
@@ -560,8 +557,7 @@ func managedMcpSpawns(agentID string) []util.McpSpawn {
 
 // isManagedClineMcpSpawn reports whether the spawn is the tokless-owned Cline server.
 func isManagedClineMcpSpawn(toolID string, spawn util.McpSpawn) bool {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(spawn.Command, "\\", "/")))
-	if base != "tokless" && base != "tokless.exe" || len(spawn.Args) < 3 || spawn.Args[0] != "run-mcp" {
+	if !util.IsToklessBinary(spawn.Command) || len(spawn.Args) < 3 || spawn.Args[0] != "run-mcp" {
 		return false
 	}
 	switch toolID {
