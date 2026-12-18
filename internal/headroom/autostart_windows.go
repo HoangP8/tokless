@@ -74,7 +74,7 @@ func parseScheduledTask(raw []byte) (scheduledTask, bool) {
 func scheduledTaskManaged(raw []byte) bool {
 	task, ok := parseScheduledTask(raw)
 	command := filepath.Base(strings.Trim(strings.TrimSpace(task.Actions.Exec.Command), `"`))
-	return ok && (strings.EqualFold(command, "tokless") || strings.EqualFold(command, "tokless.exe")) &&
+	return ok && util.IsToklessBinary(command) &&
 		strings.TrimSpace(task.Actions.Exec.Arguments) == "__proxy-watch" &&
 		isLimitedRunLevel(task.Principals.Principal.RunLevel)
 }
