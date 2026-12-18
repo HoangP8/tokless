@@ -228,21 +228,22 @@ func TestHasDroidRtkHookRequiresExactManagedEntry(t *testing.T) {
 }
 
 // Hooks written before quotePersisted hold the raw path; they are still ours.
+// The legacy line is built from the raw path, so it is the same on every OS.
 func TestHasDroidRtkHookLegacyUnquotedPathOwned(t *testing.T) {
 	setTestHome(t)
-	util.PinToklessPersisted("/opt/work(2)/tokless")
+	const exe = "/opt/work(2)/tokless"
+	util.PinToklessPersisted(exe)
 	defer util.PinToklessPersisted("")
-	InstallDroidRtkHook()
-	raw, _ := util.ReadFileSafe(droidHooksFile())
-	legacy := strings.ReplaceAll(raw, "'/opt/work(2)/tokless'", "/opt/work(2)/tokless")
-	if legacy == raw {
-		t.Fatalf("install did not quote the path:\n%s", raw)
+	legacy := exe + " rtk-hook droid"
+	if util.PersistedToklessCommand(exe, "rtk-hook", "droid") == legacy {
+		t.Fatal("current install form must differ from legacy form")
 	}
-	if err := util.WriteFile(droidHooksFile(), legacy); err != nil {
+	raw := `{"PreToolUse":[{"matcher":"Execute","hooks":[{"type":"command","command":"` + legacy + `"}]}]}`
+	if err := util.WriteFile(droidHooksFile(), raw); err != nil {
 		t.Fatal(err)
 	}
 	if !HasDroidRtkHook() {
-		t.Fatalf("legacy rtk hook not treated as owned:\n%s", legacy)
+		t.Fatalf("legacy rtk hook not treated as owned:\n%s", raw)
 	}
 }
 
