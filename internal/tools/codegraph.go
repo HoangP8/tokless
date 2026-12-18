@@ -674,6 +674,7 @@ var codegraph = &core.ToolManifest{
 		"cline":       func() *bool { return core.BoolPtr(codegraphVerify("cline")) },
 		"amp":         func() *bool { return core.BoolPtr(codegraphVerify("amp")) }, "kimi": func() *bool { return core.BoolPtr(codegraphVerify("kimi")) }, "cmd": func() *bool { return core.BoolPtr(codegraphVerify("cmd")) }, "dsh": func() *bool { return core.BoolPtr(codegraphVerify("dsh")) }, "zcode": func() *bool { return core.BoolPtr(codegraphVerify("zcode")) },
 	},
+	OwnedFor: mcpOwnedFor("codegraph"),
 	WiredAnyFor: map[string]core.VerifyFn{
 		"claude":    func() *bool { return core.BoolPtr(mcpHas("claude", "codegraph", true)) },
 		"opencode":  func() *bool { return core.BoolPtr(mcpHas("opencode", "codegraph", true)) },

@@ -116,6 +116,42 @@ func IsToklessBinary(command string) bool {
 	return toklessBinaryName.MatchString(base)
 }
 
+// IsToklessCommand reports whether command runs tokless with exactly the trailing args.
+// An unquoted path with spaces splits into several fields, so the joined prefix is checked.
+func IsToklessCommand(command string, args ...string) bool {
+	fields := SplitCommand(strings.TrimSpace(command))
+	n := len(fields) - len(args)
+	if n < 1 {
+		return false
+	}
+	for i, arg := range args {
+		if fields[n+i] != arg {
+			return false
+		}
+	}
+	if n > 1 && !spacedPathPrefix(fields[:n]) {
+		return false
+	}
+	return IsToklessBinary(strings.Join(fields[:n], " "))
+}
+
+var driveLetter = regexp.MustCompile(`^[A-Za-z]:`)
+
+// spacedPathPrefix reports whether fields are one absolute path split at its spaces.
+// A wrapper such as env, nice or timeout ahead of the binary fails these checks.
+func spacedPathPrefix(fields []string) bool {
+	head := fields[0]
+	if !strings.HasPrefix(head, "/") && !driveLetter.MatchString(head) {
+		return false
+	}
+	for _, f := range fields[1:] {
+		if strings.HasPrefix(f, "/") || strings.HasPrefix(f, "-") || driveLetter.MatchString(f) {
+			return false
+		}
+	}
+	return strings.ContainsAny(fields[len(fields)-1], `/\`)
+}
+
 var homeOverride string
 
 // SetHomeOverride redirects all home-relative paths (used by tests/sandbox).

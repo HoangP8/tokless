@@ -1289,6 +1289,7 @@ var projectmem = &core.ToolManifest{
 	WireFor:      map[string]core.AgentFn{},
 	UnwireFor:    map[string]core.AgentFn{},
 	VerifyFor:    map[string]core.VerifyFn{},
+	OwnedFor:     mcpOwnedFor("projectmem"),
 	WiredAnyFor:  map[string]core.VerifyFn{},
 }
 

@@ -142,7 +142,10 @@ func cleanupRtkHookWarningSuppression() {
 
 // rtkHookWired reports whether any agent still routes commands through rtk.
 var rtkHookWired = func() bool {
-	for _, verify := range rtk.VerifyFor {
+	for id, verify := range rtk.VerifyFor {
+		if loose, ok := rtk.WiredAnyFor[id]; ok {
+			verify = loose
+		}
 		if verify == nil {
 			continue
 		}

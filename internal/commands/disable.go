@@ -219,12 +219,7 @@ func disableImpl(opts InitOptions, removeTools bool, verb string) int {
 		_ = util.WithSilencedLogs(func() error {
 			for _, tool := range tools {
 				if unwire, ok := tool.UnwireFor[id]; ok && !opts.DryRun {
-					wasWired := false
-					if verify, exists := tool.VerifyFor[id]; exists && tool.ID != "headroom" {
-						if current := verify(); current != nil {
-							wasWired = *current
-						}
-					}
+					wasWired := tool.ID != "headroom" && preWired(tool, id)
 					ok, err := unwire(core.RunOpts{DryRun: opts.DryRun})
 					if err != nil || (!ok && wasWired) {
 						unwireFailed = true

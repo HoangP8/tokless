@@ -251,6 +251,17 @@ func printInstallFailed(labels []string) {
 	}
 }
 
+// preWired reports whether tool already has wiring for agentID, owned stale wiring included.
+// A failed re-wire rolls back only what this run added, so it must not unwire owned wiring.
+func preWired(tool *core.ToolManifest, agentID string) bool {
+	if verify, ok := tool.VerifyFor[agentID]; ok {
+		if r := verify(); r != nil && *r {
+			return true
+		}
+	}
+	return tool.OwnedFor != nil && tool.OwnedFor(agentID)
+}
+
 func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
 	agents.ProjectLocalDisabled = opts.NoProject
@@ -594,14 +605,7 @@ func RunInit(opts InitOptions) int {
 					continue
 				}
 				okWire := false
-				wasWired := false
-				if !tool.InstructionOnly {
-					if verify, exists := tool.VerifyFor[agentID]; exists {
-						if current := verify(); current != nil {
-							wasWired = *current
-						}
-					}
-				}
+				wasWired := !tool.InstructionOnly && (toolStillWired(tool, agentID) || preWired(tool, agentID))
 				res, wireErr := fn(core.RunOpts{DryRun: opts.DryRun, Upgrade: opts.Upgrade, NoProject: opts.NoProject})
 				if wireErr == nil {
 					okWire = res
