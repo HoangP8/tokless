@@ -284,8 +284,20 @@ func kiloCmdShimServer(command []string, server string) bool {
 	return ext == ".cmd" || ext == ".bat"
 }
 
+// kiloIsToklessCommand matches the installed binary name and the release-asset
+// names (scripts/build-release.sh): a binary run under its asset name records
+// that name as the spawn command, so its entries are tokless-owned too. The
+// list stays exact — a foreign tokless-wrapper is not owned. Mirrors the
+// asset names cursorIsToklessCommand accepts.
 func kiloIsToklessCommand(command string) bool {
-	return kiloCommandBase(command) == "tokless"
+	switch kiloCommandBase(command) {
+	case "tokless",
+		"tokless-linux", "tokless-linux-x64", "tokless-linux-arm64",
+		"tokless-darwin", "tokless-darwin-x64", "tokless-darwin-arm64",
+		"tokless-windows", "tokless-windows-x64":
+		return true
+	}
+	return false
 }
 
 // kiloStatePath is the ownership ledger for Kilo global MCP entries.
