@@ -611,7 +611,12 @@ func TestCursorOwnedRtkHookCommandRecognizesWindowsPathsWithSpaces(t *testing.T)
 		{`tokless.exe rtk-hook cursor`, true},
 		{`"C:/Program Files/tokless/tokless.exe" rtk hook cursor`, true},
 		{`rtk hook cursor`, true},
+		{`C:/Program Files/tokless/tokless.exe rtk-hook cursor`, true},
+		{`C:\Program Files\tokless\tokless.exe rtk-hook cursor`, true},
+		{`tokless rtk hook cursor`, true},
 		{`foreign-tool rtk-hook cursor`, false},
+		{`/usr/bin/env /usr/local/bin/tokless rtk-hook cursor`, false},
+		{`env tokless rtk-hook cursor`, false},
 	}
 	for _, tc := range cases {
 		if got := cursorOwnedRtkHookCommand(tc.cmd); got != tc.want {

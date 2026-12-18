@@ -668,6 +668,41 @@ func HasCopilotRtkHook() bool {
 	return ok && cfg != nil && copilotHookOwned(cfg, "rtk-hook copilot")
 }
 
+// HasCopilotRtkHookCanonical reports whether the CLI rtk hook runs the command install writes now.
+func HasCopilotRtkHookCanonical() bool {
+	return copilotRtkHookCanonical(copilotHooksFile("tokless-rtk.json"))
+}
+
+// HasCopilotIdeRtkHookCanonical reports whether the VS Code rtk hook runs the command install writes now.
+func HasCopilotIdeRtkHookCanonical() bool {
+	if ProjectLocalDisabled {
+		return true
+	}
+	return copilotRtkHookCanonical(copilotIdeHooksFile("tokless-rtk.json"))
+}
+
+func copilotRtkHookCanonical(path string) bool {
+	raw, ok := util.ReadFileSafe(path)
+	cfg := util.TryParseJsonc(raw)
+	want := copilotRtkHookCommand()
+	if !ok || cfg == nil || want == "" || !copilotHookOwned(cfg, "rtk-hook copilot") {
+		return false
+	}
+	hooksRaw, _ := cfg.Get("hooks")
+	hooks, _ := hooksRaw.(*util.OrderedMap)
+	for _, event := range hooks.Keys() {
+		entries, _ := hooks.Get(event)
+		list, _ := entries.([]any)
+		for _, item := range list {
+			entry, _ := item.(*util.OrderedMap)
+			if command, _ := entry.Get("command"); command != want {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ConfigureCopilotMcp upserts a tool entry in ~/.copilot/mcp-config.json.
 func ConfigureCopilotMcp(toolID string) (changed bool, file string) {
 	changed, file, _ = ConfigureCopilotMcpSafe(toolID)
