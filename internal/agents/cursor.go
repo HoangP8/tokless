@@ -623,7 +623,7 @@ func cursorCodegraphHookCommandFor(bridge bool) string {
 	if util.IsWin {
 		path = cursorWindowsCommandArg(path)
 	} else {
-		path = cursorPOSIXCommandArg(path)
+		path = util.ShQuote(path)
 	}
 	return strings.Join(append([]string{path}, args...), " ")
 }
@@ -645,17 +645,13 @@ func cursorProjectRulesHookCommandFor(bridge bool) string {
 	if util.IsWin {
 		path = cursorWindowsCommandArg(path)
 	} else {
-		path = cursorPOSIXCommandArg(path)
+		path = util.ShQuote(path)
 	}
 	return strings.Join(append([]string{path}, args...), " ")
 }
 
 func cursorWindowsCommandArg(arg string) string {
 	return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
-}
-
-func cursorPOSIXCommandArg(arg string) string {
-	return `'` + strings.ReplaceAll(arg, `'`, `'\''`) + `'`
 }
 
 func cursorOwnedCodegraphHookEntry(v any) bool {

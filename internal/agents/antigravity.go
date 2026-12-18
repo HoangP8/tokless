@@ -488,7 +488,6 @@ func HasAntigravityRtkHook() bool {
 	if !ok {
 		return false
 	}
-	want := toklessCommand("rtk-hook", "agy")
 	for _, value := range preArr {
 		entry, ok := value.(*util.OrderedMap)
 		if !ok {
@@ -510,7 +509,8 @@ func HasAntigravityRtkHook() bool {
 			if typ, _ := hook.Get("type"); typ != "command" {
 				continue
 			}
-			if cmd, _ := hook.Get("command"); cmd == want {
+			v, _ := hook.Get("command")
+			if command, _ := v.(string); toklessManagedCommand(command, "rtk-hook", "agy") {
 				return true
 			}
 		}

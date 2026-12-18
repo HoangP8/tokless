@@ -30,7 +30,10 @@ func SplitCommand(cmd string) []string {
 		r := runes[i]
 		if r == '\\' && i+1 < len(runes) {
 			next := runes[i+1]
-			if (inDouble && (next == '"' || next == '\\')) || (!inSingle && !inDouble && (next == '"' || next == '\'' || next == ' ' || next == '\t')) {
+			// Inside double quotes backslash escapes $, `, " and \ in
+			// POSIX shells; quotePersisted emits all four, so the
+			// round-trip must unescape all four.
+			if (inDouble && (next == '"' || next == '\\' || next == '$' || next == '`')) || (!inSingle && !inDouble && (next == '"' || next == '\'' || next == ' ' || next == '\t')) {
 				token.WriteRune(next)
 				i++
 				continue
@@ -59,6 +62,34 @@ func SplitCommand(cmd string) []string {
 	return tokens
 }
 
+// shellMetaChars force quoting in a persisted hook command. Inside double
+// quotes &, |, <, >, ^, () and ; are literal in both cmd.exe and POSIX
+// shells; unquoted they split or redirect the command (e.g. a Windows
+// username containing &). % is literal in POSIX shells but cmd.exe expands
+// %VAR% even inside quotes and offers no escape outside batch files, so a
+// %-path cannot be made safe for cmd.exe; quoting at least fixes POSIX.
+const shellMetaChars = " \t&|<>^%();,='`$!\""
+
+func quotePersisted(s string) string {
+	if !strings.ContainsAny(s, shellMetaChars) {
+		return s
+	}
+	if IsWin {
+		// Hook commands run through a POSIX-style shell on Windows (hence
+		// forward slashes); escape the chars still special inside double
+		// quotes there: $, `, " and \.
+		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
+		return `"` + r.Replace(s) + `"`
+	}
+	return ShQuote(s)
+}
+
+// BatchEscape doubles % for a value written into a .cmd file, where %VAR%
+// expands even inside double quotes.
+func BatchEscape(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
 // PersistedToklessCommand builds a shell command stored in an agent config.
 func PersistedToklessCommand(exe string, args ...string) string {
 	if exe == "" {
@@ -66,25 +97,13 @@ func PersistedToklessCommand(exe string, args ...string) string {
 	}
 	if IsWin {
 		exe = strings.ReplaceAll(exe, "\\", "/")
-		if strings.ContainsAny(exe, " \t") {
-			exe = `"` + strings.ReplaceAll(exe, `"`, `\"`) + `"`
-		}
-	} else if strings.ContainsAny(exe, " \t") {
-		exe = ShQuote(exe)
 	}
-	formattedArgs := make([]string, len(args))
-	for i, arg := range args {
-		if strings.ContainsAny(arg, " \t") {
-			if IsWin {
-				formattedArgs[i] = `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
-			} else {
-				formattedArgs[i] = ShQuote(arg)
-			}
-		} else {
-			formattedArgs[i] = arg
-		}
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, quotePersisted(exe))
+	for _, arg := range args {
+		parts = append(parts, quotePersisted(arg))
 	}
-	return strings.Join(append([]string{exe}, formattedArgs...), " ")
+	return strings.Join(parts, " ")
 }
 
 // IsToklessBinary reports whether command runs tokless: the installed name or a

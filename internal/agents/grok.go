@@ -393,7 +393,7 @@ func HasGrokRtkHook() bool {
 	}
 	hooks := payload.Hooks.PreToolUse[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		hooks[0].Command == toklessCommand("rtk-hook", "grok") && hooks[0].Timeout == 10
+		toklessManagedCommand(hooks[0].Command, "rtk-hook", "grok") && hooks[0].Timeout == 10
 }
 
 type grokSessionStartHook struct {
@@ -431,7 +431,7 @@ func HasGrokCodegraphSessionHook() bool {
 	}
 	hooks := payload.Hooks.SessionStart[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		hooks[0].Command == toklessCommand("grok-hook", "session-start") && hooks[0].Timeout == 120
+		toklessManagedCommand(hooks[0].Command, "grok-hook", "session-start") && hooks[0].Timeout == 120
 }
 
 // RemoveGrokCodegraphSessionHook removes the managed Grok SessionStart hook.

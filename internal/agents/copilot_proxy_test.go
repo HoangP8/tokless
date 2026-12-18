@@ -505,3 +505,57 @@ func fileModeCopilot(t *testing.T, path string) os.FileMode {
 	}
 	return info.Mode()
 }
+
+func TestCopilotShimQuotesPinnedExecutable(t *testing.T) {
+	oldWin := util.IsWin
+	defer func() { util.IsWin = oldWin }()
+	defer util.PinToklessPersisted("")
+
+	util.IsWin = false
+	util.PinToklessPersisted("/opt/a b&(c)'d/tokless")
+	if got := copilotShimText(); !strings.Contains(got, `exec '/opt/a b&(c)'\''d/tokless' __copilot`) {
+		t.Fatalf("POSIX shim not quoted: %s", got)
+	}
+	util.IsWin = true
+	util.PinToklessPersisted(`C:\a%b&(c)^d\tokless.exe`)
+	if got := copilotShimText(); !strings.Contains(got, `"C:\a%%b&(c)^d\tokless.exe" __copilot %*`) {
+		t.Fatalf("batch shim did not escape %%: %s", got)
+	}
+}
+
+// Shims written before the %% escape hold the raw path. The digest sidecar must
+// still mark them owned so a re-install upgrades them instead of refusing.
+func TestCopilotLegacyShimUpgrades(t *testing.T) {
+	copilotTestHome(t)
+	oldWin := util.IsWin
+	defer func() { util.IsWin = oldWin }()
+	defer util.PinToklessPersisted("")
+
+	util.IsWin = false
+	util.PinToklessPersisted("/opt/a b&(c)'d/tokless")
+	legacyPOSIX := "#!/bin/sh\n# tokless:copilot-shim\nexec '/opt/a b&(c)'\\''d/tokless' __copilot \"$@\"\n"
+	if got := copilotShimText(); got != legacyPOSIX {
+		t.Fatalf("POSIX bytes changed:\n got %q\nwant %q", got, legacyPOSIX)
+	}
+
+	util.IsWin = true
+	tokless := filepath.Join(t.TempDir(), "50%off", "tokless.exe")
+	util.PinToklessPersisted(tokless)
+	legacy := "@echo off\r\nrem tokless:copilot-shim\r\nsetlocal\r\n\"" + tokless + "\" __copilot %*\r\nexit /b %ERRORLEVEL%\r\n"
+	if err := os.MkdirAll(filepath.Dir(copilotShimPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copilotShimPath(), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copilotShimDigestPath(), []byte(copilotStashMarker(legacy)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := installCopilotShim()
+	if err != nil || !changed {
+		t.Fatalf("legacy shim not upgraded: changed=%v err=%v", changed, err)
+	}
+	if raw, _ := util.ReadFileSafe(copilotShimPath()); raw != copilotShimText() {
+		t.Fatalf("shim not rewritten: %s", raw)
+	}
+}
