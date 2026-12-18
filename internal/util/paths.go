@@ -205,10 +205,15 @@ func ToklessPersistedAbs() string {
 	known := []string{filepath.Join(Home(), ".local", "bin", "tokless")}
 	if IsWin {
 		known = nil
-		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		local := os.Getenv("LOCALAPPDATA")
+		if homeOverride != "" {
+			local = filepath.Join(homeOverride, "AppData", "Local")
+		}
+		if local != "" {
 			known = append(known, filepath.Join(local, "Programs", "tokless", "tokless.exe"))
 		}
-	} else {
+	} else if homeOverride == "" {
+		// A sandboxed home must not pick up the machine-wide install.
 		known = append(known, "/usr/local/bin/tokless")
 	}
 	for _, path := range known {
