@@ -288,16 +288,7 @@ func toklessArgIndex(args []any) int {
 
 func cursorIsToklessCommand(command any) bool {
 	s, ok := command.(string)
-	if !ok {
-		return false
-	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(s, "\\", "/")))
-	switch base {
-	case "tokless", "tokless.exe", "tokless-linux", "tokless-linux-x64", "tokless-linux-arm64", "tokless-darwin", "tokless-darwin-x64", "tokless-darwin-arm64", "tokless-windows", "tokless-windows-x64.exe":
-		return true
-	default:
-		return strings.HasPrefix(strings.ToLower(base), "tokless")
-	}
+	return ok && util.IsToklessBinary(s)
 }
 
 func stringArgs(args []any) []string {
@@ -632,7 +623,7 @@ func cursorCodegraphHookCommandFor(bridge bool) string {
 	if util.IsWin {
 		path = cursorWindowsCommandArg(path)
 	} else {
-		path = cursorPOSIXCommandArg(path)
+		path = util.ShQuote(path)
 	}
 	return strings.Join(append([]string{path}, args...), " ")
 }
@@ -654,17 +645,13 @@ func cursorProjectRulesHookCommandFor(bridge bool) string {
 	if util.IsWin {
 		path = cursorWindowsCommandArg(path)
 	} else {
-		path = cursorPOSIXCommandArg(path)
+		path = util.ShQuote(path)
 	}
 	return strings.Join(append([]string{path}, args...), " ")
 }
 
 func cursorWindowsCommandArg(arg string) string {
 	return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
-}
-
-func cursorPOSIXCommandArg(arg string) string {
-	return `'` + strings.ReplaceAll(arg, `'`, `'\''`) + `'`
 }
 
 func cursorOwnedCodegraphHookEntry(v any) bool {
@@ -1156,12 +1143,7 @@ func cursorRtkHookEntryMatchesFor(v any, want string) bool {
 }
 
 func cursorToklessLauncher(token string) bool {
-	base := strings.Trim(token, `"'`)
-	if i := strings.LastIndexAny(base, `/\\`); i >= 0 {
-		base = base[i+1:]
-	}
-	base = strings.ToLower(base)
-	return base == "tokless" || base == "tokless.exe"
+	return util.IsToklessBinary(strings.Trim(token, `"'`))
 }
 
 func cursorOwnedRtkHookCommand(command string) bool {

@@ -24,7 +24,7 @@ func McpCommand(agentID, toolID string) []string {
 // for toolID on agent (stale tokless path allowed). Ownership gate shared by
 // adapters that have no ledger.
 func expectedMcpCommand(agent, toolID string, command []string) bool {
-	if len(command) < 2 || !kiloIsToklessCommand(command[0]) || command[1] != "run-mcp" {
+	if len(command) < 2 || !util.IsToklessBinary(command[0]) || command[1] != "run-mcp" {
 		return false
 	}
 	switch toolID {
@@ -325,8 +325,7 @@ func toklessMcpEntry(v any) bool {
 	default:
 		return false
 	}
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(first, `\`, `/`)), ".exe"))
-	return base == "tokless"
+	return util.IsToklessBinary(first)
 }
 
 func loadMcpJson(path string) *util.OrderedMap {

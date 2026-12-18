@@ -41,7 +41,7 @@ func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 		return false, grokConfigFile(), fmt.Errorf("Headroom is HTTP proxy-only; MCP wiring is disabled")
 	}
 	raw, _ := util.ReadFileSafe(grokConfigFile())
-	if _, _, _, present := grokMcpFields(raw, toolID); present && !grokMcpOwned(raw, toolID) {
+	if grokMcpTablePresent(raw, toolID) && !grokMcpOwned(raw, toolID) {
 		return false, grokConfigFile(), fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 	}
 	var spawn util.McpSpawn
@@ -54,7 +54,7 @@ func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 	block.Set("command", spawn.Command)
 	block.Set("args", spawn.Args)
 	block.Set("enabled", true)
-	next := util.UpsertBlock(raw, block, false)
+	next := util.UpsertBlock(raw, block, true)
 	next = grokEnableMcp(next, toolID)
 	if next == raw {
 		return false, grokConfigFile(), nil
@@ -70,7 +70,7 @@ func RemoveGrokMcp(toolID string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	if _, _, _, present := grokMcpFields(raw, toolID); present && !grokMcpOwned(raw, toolID) {
+	if grokMcpTablePresent(raw, toolID) && !grokMcpOwned(raw, toolID) {
 		return false, fmt.Errorf("mcp %s: foreign entry present; refusing to remove", toolID)
 	}
 	next := util.RemoveBlock(raw, "mcp_servers."+toolID)
@@ -83,10 +83,11 @@ func RemoveGrokMcp(toolID string) (bool, error) {
 	return true, nil
 }
 
-// grokMcpOwned ignores enabled/disabled-list state: shape only.
+// grokMcpOwned ignores enabled/disabled-list state: shape only. A present
+// but unparseable table is foreign (fail closed).
 func grokMcpOwned(raw, toolID string) bool {
 	command, args, _, ok := grokMcpFields(raw, toolID)
-	if !ok || !grokToklessCommand(command) {
+	if !ok || !util.IsToklessBinary(command) {
 		return false
 	}
 	switch toolID {
@@ -100,10 +101,20 @@ func grokMcpOwned(raw, toolID string) bool {
 	return false
 }
 
+func grokMcpTablePresent(raw, toolID string) bool {
+	header := "mcp_servers." + toolID
+	for _, line := range strings.Split(raw, "\n") {
+		if table, ok := grokTomlTable(strings.TrimSpace(line)); ok && table == header {
+			return true
+		}
+	}
+	return false
+}
+
 func GrokMcpHas(toolID string) bool {
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	command, args, enabled, ok := grokMcpFields(raw, toolID)
-	return ok && enabled && !grokMcpDisabled(raw, toolID) && grokToklessCommand(command) && toolID == "codegraph" &&
+	return ok && enabled && !grokMcpDisabled(raw, toolID) && util.IsToklessBinary(command) && toolID == "codegraph" &&
 		grokCodegraphArgs(args)
 }
 
@@ -111,14 +122,14 @@ func GrokMcpHas(toolID string) bool {
 func GrokContextModeMcpHas() bool {
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	command, args, enabled, ok := grokMcpFields(raw, "context-mode")
-	return ok && enabled && !grokMcpDisabled(raw, "context-mode") && grokToklessCommand(command) && grokContextModeArgs(args) && util.ContextModeFlagsCurrent("grok", args)
+	return ok && enabled && !grokMcpDisabled(raw, "context-mode") && util.IsToklessBinary(command) && grokContextModeArgs(args) && util.ContextModeFlagsCurrent("grok", args)
 }
 
 // GrokProjectmemMcpHas reports whether projectmem uses Tokless's bounded MCP proxy.
 func GrokProjectmemMcpHas() bool {
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	command, args, enabled, ok := grokMcpFields(raw, "projectmem")
-	return ok && enabled && !grokMcpDisabled(raw, "projectmem") && grokToklessCommand(command) && grokProjectmemArgs(args)
+	return ok && enabled && !grokMcpDisabled(raw, "projectmem") && util.IsToklessBinary(command) && grokProjectmemArgs(args)
 }
 
 func grokProjectmemArgs(args []string) bool {
@@ -137,11 +148,6 @@ func grokMcpDisabled(raw, toolID string) bool {
 		}
 	}
 	return false
-}
-
-func grokToklessCommand(command string) bool {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
-	return base == "tokless" || base == "tokless.exe"
 }
 
 func grokCodegraphArgs(args []string) bool {
@@ -421,7 +427,7 @@ func HasGrokRtkHook() bool {
 	}
 	hooks := payload.Hooks.PreToolUse[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		hooks[0].Command == toklessCommand("rtk-hook", "grok") && hooks[0].Timeout == 10
+		toklessManagedCommand(hooks[0].Command, "rtk-hook", "grok") && hooks[0].Timeout == 10
 }
 
 type grokSessionStartHook struct {
@@ -459,7 +465,7 @@ func HasGrokCodegraphSessionHook() bool {
 	}
 	hooks := payload.Hooks.SessionStart[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		hooks[0].Command == toklessCommand("grok-hook", "session-start") && hooks[0].Timeout == 120
+		toklessManagedCommand(hooks[0].Command, "grok-hook", "session-start") && hooks[0].Timeout == 120
 }
 
 // RemoveGrokCodegraphSessionHook removes the managed Grok SessionStart hook.
