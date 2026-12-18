@@ -249,7 +249,7 @@ func TestDshNoPluginBlock(t *testing.T) {
 // TestDshRtkPluginHidesWindowsConsole guards issue #70 for the dsh rewrite spawn.
 func TestDshRtkPluginHidesWindowsConsole(t *testing.T) {
 	src := dshRtkPluginSource("/usr/local/bin/tokless")
-	if !strings.Contains(src, `spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", args.command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true })`) {
+	if !strings.Contains(src, `spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", args.command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })`) {
 		t.Fatalf("dsh rtk spawn lacks windowsHide:\n%s", src)
 	}
 }

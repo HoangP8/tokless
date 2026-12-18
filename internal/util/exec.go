@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ExecResult mirrors the TS { code, stdout, stderr } shape.
@@ -171,16 +172,29 @@ func RtkInstallDirs() []string {
 	return []string{filepath.Join(Home(), ".local", "bin")}
 }
 
+// binaryHealthyTimeout bounds --version probes so a hung binary cannot hang
+// the caller; generous enough for a first run under AV/Gatekeeper scans.
+var binaryHealthyTimeout = 8 * time.Second
+
+// rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
+var rtkProbeTimeout = 3 * time.Second
+
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
 func BinaryHealthy(p string) bool {
-	r := Run(p, []string{"--version"}, RunOptions{Capture: true})
+	return binaryHealthyWithin(p, binaryHealthyTimeout)
+}
+
+func binaryHealthyWithin(p string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
 }
 
 // ResolveRtkBin finds a working rtk binary, surviving PATH drift.
 func ResolveRtkBin() string {
 	if p := Which("rtk"); p != "" {
-		if BinaryHealthy(p) {
+		if binaryHealthyWithin(p, rtkProbeTimeout) {
 			return p
 		}
 	}
