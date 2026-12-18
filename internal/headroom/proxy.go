@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	proxyReadyTimeout = 15 * time.Second
 	// Headroom 0.45 preloads compressors before binding; cold starts exceed 15s.
 	headroomProxyReadyTimeout = 60 * time.Second
 	proxyStopTimeout          = 5 * time.Second
@@ -181,7 +180,9 @@ func proxyDaemonEnv() []string {
 	out := env[:0]
 	for _, value := range env {
 		key, _, ok := strings.Cut(value, "=")
-		if !ok || !blocked[key] {
+		// Windows env names are case-insensitive; a lowercase override must
+		// not leak past the blocklist into the daemon.
+		if !ok || !blocked[strings.ToUpper(key)] {
 			out = append(out, value)
 		}
 	}
@@ -199,10 +200,6 @@ func proxyDaemonEnv() []string {
 
 func headroomDarwinMallocEnv() []string {
 	return headroomMallocEnvFor(runtime.GOOS)
-}
-
-func headroomChildEnv() []string {
-	return headroomChildEnvFor(runtime.GOOS)
 }
 
 func headroomChildEnvFor(goos string) []string {
@@ -438,6 +435,9 @@ func EnsureProxyUp() error {
 func RunProxyForeground() error {
 	if !util.ProxyRoutingEnabled() {
 		return nil
+	}
+	if err := validateProxyUpstreams(); err != nil {
+		return fmt.Errorf("headroom proxy upstream configuration: %w", err)
 	}
 	bin := ResolveHeadroomBin()
 	if bin == "" {
@@ -874,7 +874,30 @@ func proxyOwnedProcessLive() bool {
 	return err == nil && identity.Start == state.Start && identity.matches(state.Executable, checkArgs)
 }
 
+// validateProxyUpstreams rejects configured upstream URLs the daemon would
+// only fail on opaquely at request time (bad scheme, credentials, query).
+func validateProxyUpstreams() error {
+	anthropic, openai := ProxyUpstreamURLs()
+	gemini, cloudcode := ProxyUpstreamGeminiURLs()
+	for name, raw := range map[string]string{
+		"anthropic": anthropic, "openai": openai, "gemini": gemini, "cloudcode": cloudcode,
+	} {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("invalid %s upstream URL %q: want http(s) URL without credentials, query, or fragment", name, raw)
+		}
+	}
+	return nil
+}
+
 func StartProxy() error {
+	if err := validateProxyUpstreams(); err != nil {
+		return fmt.Errorf("headroom proxy upstream configuration: %w", err)
+	}
 	if _, err := headroomAllowedBaseURLsChecked(); err != nil {
 		return fmt.Errorf("headroom proxy allowlist configuration: %w", err)
 	}

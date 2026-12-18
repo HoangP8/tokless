@@ -39,7 +39,8 @@ type responsesCompatTransport struct {
 }
 
 func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodPost || (req.URL.Path != "/v1/responses" && req.URL.Path != "/responses") {
+	// Final upstream path may carry a provider prefix (/api/v1/responses).
+	if req.Method != http.MethodPost || (req.URL.Path != "/responses" && !strings.HasSuffix(req.URL.Path, "/responses")) {
 		return t.inner.RoundTrip(req)
 	}
 	var nsMap map[string][2]string
@@ -57,6 +58,9 @@ func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response,
 			body, nsMap = rewritten, m
 		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(body)), nil
+		}
 		req.ContentLength = int64(len(body))
 		req.Header.Del("Content-Length")
 	}
@@ -77,7 +81,9 @@ func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response,
 // unsupported tool types are dropped. Reports whether a tools array existed.
 func flattenResponsesTools(raw []byte) ([]byte, map[string][2]string, bool) {
 	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // preserve large integers exactly on re-marshal
+	if err := dec.Decode(&payload); err != nil {
 		return nil, nil, false
 	}
 	tools, ok := payload["tools"].([]any)

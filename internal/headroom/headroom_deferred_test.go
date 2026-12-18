@@ -98,10 +98,6 @@ func TestFlattenResponsesToolsNameCollisions(t *testing.T) {
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestResponsesCompatBodyCap(t *testing.T) {
 	called := false
 	tr := &responsesCompatTransport{inner: roundTripFunc(func(r *http.Request) (*http.Response, error) {
