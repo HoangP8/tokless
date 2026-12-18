@@ -59,8 +59,9 @@ func TestResolveRtkBinProbeTimesOut(t *testing.T) {
 	}
 }
 
-// The rewrite hook fails open after one probe; installers still get a slow rtk.
-func TestResolveRtkBinFastFailsOpenOnHang(t *testing.T) {
+// The rewrite hook skips the probe: a hung PATH rtk comes back at once and the
+// rewrite call's own timeout bounds it. ResolveRtkBin still keeps it for installers.
+func TestResolveRtkBinFastSkipsProbe(t *testing.T) {
 	fake := sleepingRtk(t)
 	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	oldHome := homeOverride
@@ -70,12 +71,8 @@ func TestResolveRtkBinFastFailsOpenOnHang(t *testing.T) {
 	prev := rtkProbeTimeout
 	rtkProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { rtkProbeTimeout = prev })
-	start := time.Now()
-	if got := ResolveRtkBinFast(); got != "" {
-		t.Fatalf("hung rtk resolved to %q, want \"\"", got)
-	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("ResolveRtkBinFast took %v; probe timeout did not bound it", elapsed)
+	if got := ResolveRtkBinFast(); !sameFile(got, fake) {
+		t.Fatalf("ResolveRtkBinFast = %q, want unprobed PATH rtk %q", got, fake)
 	}
 	if ResolveRtkBin() == "" {
 		t.Fatal("ResolveRtkBin dropped a slow rtk; installers would treat it as missing")
@@ -102,47 +99,15 @@ func healthyRtkIn(t *testing.T, dir string) string {
 	return fake
 }
 
-// A hung PATH rtk fails over to a healthy install-dir rtk, not to the hung one.
-func TestResolveRtkBinFastPrefersHealthyInstallDir(t *testing.T) {
-	hung := sleepingRtk(t)
-	t.Setenv("PATH", filepath.Dir(hung)+string(os.PathListSeparator)+os.Getenv("PATH"))
+// With no rtk on PATH, the rewrite hook still finds the install-dir rtk.
+func TestResolveRtkBinFastFallsBackToInstallDir(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	oldHome := homeOverride
 	homeOverride = t.TempDir()
 	t.Cleanup(func() { homeOverride = oldHome })
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	prev := rtkProbeTimeout
-	rtkProbeTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { rtkProbeTimeout = prev })
 	want := healthyRtkIn(t, RtkInstallDirs()[0])
 	if got := ResolveRtkBinFast(); !sameFile(got, want) {
 		t.Fatalf("ResolveRtkBinFast = %q, want install-dir rtk %q", got, want)
-	}
-}
-
-// A PATH symlink to the hung install-dir rtk is the same file: fail open.
-func TestResolveRtkBinFastSymlinkToHungRtk(t *testing.T) {
-	hung := sleepingRtk(t)
-	oldHome := homeOverride
-	homeOverride = t.TempDir()
-	t.Cleanup(func() { homeOverride = oldHome })
-	t.Setenv("LOCALAPPDATA", t.TempDir())
-	prev := rtkProbeTimeout
-	rtkProbeTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { rtkProbeTimeout = prev })
-	installDir := RtkInstallDirs()[0]
-	if err := os.MkdirAll(installDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(installDir, filepath.Base(hung))
-	if err := os.Rename(hung, target); err != nil {
-		t.Fatal(err)
-	}
-	pathDir := t.TempDir()
-	if err := os.Symlink(target, filepath.Join(pathDir, filepath.Base(target))); err != nil {
-		t.Skip("symlinks unsupported: ", err)
-	}
-	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if got := ResolveRtkBinFast(); got != "" {
-		t.Fatalf("symlink to hung rtk resolved to %q, want \"\"", got)
 	}
 }

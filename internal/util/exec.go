@@ -205,7 +205,7 @@ var binaryHealthyTimeout = 8 * time.Second
 // BinaryHealthyTimeout is the --version probe bound for callers outside util.
 func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
 
-// rtkProbeTimeout is tighter: ResolveRtkBinFast runs on every shell command.
+// rtkProbeTimeout bounds the --version probe in ResolveRtkBin.
 var rtkProbeTimeout = 3 * time.Second
 
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
@@ -222,15 +222,14 @@ func binaryHealthyWithin(p string, timeout time.Duration) bool {
 
 // ResolveRtkBin finds a working rtk binary, surviving PATH drift. A binary that
 // fails its probe is still returned: a slow first run under AV is not a missing rtk.
-func ResolveRtkBin() string { return resolveRtkBin(false) }
+func ResolveRtkBin() string { return resolveRtkBin(true) }
 
-// ResolveRtkBinFast is ResolveRtkBin for the per-command rewrite hook: when the
-// PATH rtk fails its probe and no install-dir rtk replaces it, return "" at once.
-func ResolveRtkBinFast() string { return resolveRtkBin(true) }
+// ResolveRtkBinFast is ResolveRtkBin without the --version probe, for the
+// per-command rewrite hook: the rewrite call itself stays bounded.
+func ResolveRtkBinFast() string { return resolveRtkBin(false) }
 
-func resolveRtkBin(fast bool) string {
-	p := Which("rtk")
-	if p != "" && binaryHealthyWithin(p, rtkProbeTimeout) {
+func resolveRtkBin(probe bool) string {
+	if p := Which("rtk"); p != "" && (!probe || binaryHealthyWithin(p, rtkProbeTimeout)) {
 		return p
 	}
 	sep := ":"
@@ -248,11 +247,7 @@ func resolveRtkBin(fast bool) string {
 	if prefix != "" {
 		os.Setenv("PATH", prefix+cur)
 	}
-	q := Which("rtk")
-	if fast && sameFile(p, q) {
-		return ""
-	}
-	return q
+	return Which("rtk")
 }
 
 // nodeBinCandidates returns well-known node bin dirs across version managers.
