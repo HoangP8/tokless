@@ -164,18 +164,23 @@ func RunUpdate(opts InitOptions) int {
 		return 0
 	}
 
-	if ctxWiringStale {
-		if ctx := core.GetTool("context-mode"); ctx != nil {
-			for id, e := range resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{}) {
-				util.L.Debug(id + " wiring refresh failed: " + firstLine(e.Error()))
+	// Mutations are deferred until after the selection prompt below, so
+	// cancelling / selecting nothing applies no wiring or plugin changes.
+	refreshWiring := func() {
+		if ctxWiringStale {
+			if ctx := core.GetTool("context-mode"); ctx != nil {
+				for id, e := range resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{}) {
+					util.L.Debug(id + " wiring refresh failed: " + firstLine(e.Error()))
+				}
 			}
 		}
-	}
-	if !scoped {
-		toolsPkg.RefreshManagedPlugins()
+		if !scoped {
+			toolsPkg.RefreshManagedPlugins()
+		}
 	}
 
 	if len(changed) == 0 {
+		refreshWiring()
 		toolsPkg.ConfigureInstructionConflicts(true)
 		resyncInstructionWiring(opts.Tools...)
 		toolsPkg.ConfigureInstructionConflicts(false)
@@ -216,6 +221,7 @@ func RunUpdate(opts InitOptions) int {
 			return 0
 		}
 	}
+	refreshWiring()
 
 	nodeOK := true
 	if !opts.DryRun {
@@ -358,6 +364,8 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts) map[string]er
 			if !ok || !agent.Detect().Installed {
 				continue
 			}
+			// No verifier means we cannot tell whether it is already wired;
+			// resync must never newly wire (or resurrect) such agents.
 			if verify, vok := tool.WiredAnyFor[agent.ID]; vok {
 				if r := verify(); r == nil || !*r {
 					continue
@@ -366,9 +374,14 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts) map[string]er
 				if r := verify(); r == nil || !*r {
 					continue
 				}
+			} else {
+				continue
 			}
 			_ = util.WithSilencedLogs(func() error {
-				_, e := wire(ro)
+				ok, e := wire(ro)
+				if e == nil && !ok {
+					e = fmt.Errorf("wire %s for %s reported not-ok", tool.ID, agent.ID)
+				}
 				if e != nil && errs[tool.ID] == nil {
 					errs[tool.ID] = e
 				}

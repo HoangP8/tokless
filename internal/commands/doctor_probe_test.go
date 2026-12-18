@@ -113,7 +113,6 @@ func TestIsToklessManagedHook(t *testing.T) {
 		{"tokless", "rtk-hook", "claude"},
 		{"C:/bin/tokless.exe", "rtk-hook", "codex"},
 		{"tokless", "codex-perm", "codex"},
-		{"tokless", "index", "--auto", "droid"},
 		{"tokless", "agy-hook", "codegraph-index"},
 		{"tokless", "copilot-hook", "codegraph-index"},
 	}
@@ -125,6 +124,7 @@ func TestIsToklessManagedHook(t *testing.T) {
 	no := [][]string{
 		{"custom-wrapper", "rtk-hook", "claude"},
 		{"tokless", "doctor"},
+		{"tokless", "index", "--auto", "droid"},
 		{"rtk", "hook", "claude"},
 		{"tokless"},
 	}
