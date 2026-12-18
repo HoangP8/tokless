@@ -57,3 +57,25 @@ func TestResolveRtkBinProbeTimesOut(t *testing.T) {
 		t.Fatalf("ResolveRtkBin took %v; probe timeout did not bound it", elapsed)
 	}
 }
+
+// The rewrite hook fails open after one probe; installers still get a slow rtk.
+func TestResolveRtkBinFastFailsOpenOnHang(t *testing.T) {
+	fake := sleepingRtk(t)
+	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	oldHome := homeOverride
+	homeOverride = t.TempDir()
+	t.Cleanup(func() { homeOverride = oldHome })
+	prev := rtkProbeTimeout
+	rtkProbeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { rtkProbeTimeout = prev })
+	start := time.Now()
+	if got := ResolveRtkBinFast(); got != "" {
+		t.Fatalf("hung rtk resolved to %q, want \"\"", got)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("ResolveRtkBinFast took %v; probe timeout did not bound it", elapsed)
+	}
+	if ResolveRtkBin() == "" {
+		t.Fatal("ResolveRtkBin dropped a slow rtk; installers would treat it as missing")
+	}
+}

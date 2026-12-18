@@ -124,7 +124,7 @@ func rtkRewrite(cmdLine string) (string, bool) {
 	if cmdLine == "" || rtkUnsafeFind(cmdLine) || hasShellPipe(cmdLine) {
 		return "", false
 	}
-	rtkPath := util.ResolveRtkBin()
+	rtkPath := util.ResolveRtkBinFast()
 	if rtkPath == "" {
 		return "", false
 	}

@@ -220,12 +220,18 @@ func binaryHealthyWithin(p string, timeout time.Duration) bool {
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
 }
 
-// ResolveRtkBin finds a working rtk binary, surviving PATH drift.
-func ResolveRtkBin() string {
-	if p := Which("rtk"); p != "" {
-		if binaryHealthyWithin(p, rtkProbeTimeout) {
-			return p
-		}
+// ResolveRtkBin finds a working rtk binary, surviving PATH drift. A binary that
+// fails its probe is still returned: a slow first run under AV is not a missing rtk.
+func ResolveRtkBin() string { return resolveRtkBin(false) }
+
+// ResolveRtkBinFast is ResolveRtkBin for the per-command rewrite hook: when the
+// PATH rtk fails its probe and no install-dir rtk replaces it, return "" at once.
+func ResolveRtkBinFast() string { return resolveRtkBin(true) }
+
+func resolveRtkBin(fast bool) string {
+	p := Which("rtk")
+	if p != "" && binaryHealthyWithin(p, rtkProbeTimeout) {
+		return p
 	}
 	sep := ":"
 	if IsWin {
@@ -242,7 +248,11 @@ func ResolveRtkBin() string {
 	if prefix != "" {
 		os.Setenv("PATH", prefix+cur)
 	}
-	return Which("rtk")
+	q := Which("rtk")
+	if fast && q == p {
+		return ""
+	}
+	return q
 }
 
 // nodeBinCandidates returns well-known node bin dirs across version managers.
