@@ -87,16 +87,39 @@ func TestPiCodegraphExtensionRequiresExactContent(t *testing.T) {
 
 func TestCodegraphVerifyExtrasRequiresOwnerBlock(t *testing.T) {
 	setupHome(t)
-	if codegraphVerifyExtras("claude") {
-		t.Fatal("claude extras healthy without owner block")
+	// omp's extras are the owner block itself: unhealthy without it,
+	// healthy once tokless has written it.
+	if codegraphVerifyExtras("omp") {
+		t.Fatal("omp extras healthy without owner block")
 	}
-	if !WriteOwner("claude", "codegraph") && !HasOwner("claude", "codegraph") {
+	if !WriteOwner("omp", "codegraph") && !HasOwner("omp", "codegraph") {
 		t.Fatal("write owner failed")
 	}
+	if !codegraphVerifyExtras("omp") {
+		t.Fatal("omp extras unhealthy with owner block")
+	}
+	// Agents with no extras surface beyond the MCP entry (claude, cmd)
+	// do not require an owner block: the strict MCP-entry gate in
+	// codegraphVerify is their verification, so an MCP-only configure
+	// verifies. This mirrors projectmemVerify.
 	if !codegraphVerifyExtras("claude") {
-		t.Fatal("claude extras unhealthy with owner block")
+		t.Fatal("claude extras should not require owner block")
 	}
 	if !codegraphVerifyExtras("cmd") {
 		t.Fatal("cmd has no instruction path; extras should not require owner")
+	}
+}
+
+func TestHasOwnerSectionDetectsStaleCanonicalBody(t *testing.T) {
+	stale := util.SectionsByOwner["caveman"] + "\nstale\n"
+	if hasOwnerInRaw(stale, "caveman") {
+		t.Fatal("stale canonical body reported healthy")
+	}
+	if !hasOwnerSectionInRaw(stale, "caveman") {
+		t.Fatal("stale canonical section not detected as present; resync would skip it")
+	}
+	user := "## Style\n\nmy own style notes\n"
+	if hasOwnerInRaw(user, "caveman") || hasOwnerSectionInRaw(user, "caveman") {
+		t.Fatal("user generic-heading section reported as caveman")
 	}
 }

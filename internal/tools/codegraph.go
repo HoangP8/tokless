@@ -119,12 +119,12 @@ func codegraphVerifyExtras(agent string) bool {
 	case "cursor":
 		return agents.HasCursorCodegraphIndexHook() && agents.HasCursorMcpPermissions("codegraph")
 	}
-	// Wire writes the owner block for every agent with an instruction
-	// path; verify must not default to healthy without it. Agents with
-	// no instruction path (cmd) have nothing beyond the MCP entry.
-	if instructionPath(agent) != "" {
-		return HasOwner(agent, "codegraph")
-	}
+	// Agents without a case above have no extra surface beyond the MCP
+	// entry: the strict mcpHas gate in codegraphVerify already requires
+	// the entry tokless wrote, so there is nothing further to check.
+	// The owner block is an additional surface only for the agents whose
+	// case requires it (antigravity/copilot/droid/pi above, and
+	// omp/grok/kilo/cline, mirroring projectmemVerify).
 	return true
 }
 

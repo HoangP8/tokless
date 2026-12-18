@@ -32,6 +32,11 @@ func kiloHasOwner(owner string) bool {
 	return path != "" && hasOwnerAtPath(path, owner)
 }
 
+func kiloHasOwnerSection(owner string) bool {
+	path := kiloInstructionsPath()
+	return path != "" && hasOwnerSectionAtPath(path, owner)
+}
+
 func principlesWireFor(agent string) core.AgentFn {
 	return func(opts core.RunOpts) (bool, error) {
 		if opts.DryRun {
@@ -143,5 +148,27 @@ var principles = &core.ToolManifest{
 		"cmd":   func() *bool { v := principlesVerifyFor("cmd")(); return &v },
 		"dsh":   func() *bool { v := principlesVerifyFor("dsh")(); return &v },
 		"zcode": func() *bool { v := principlesVerifyFor("zcode")(); return &v },
+	},
+	// WiredAnyFor is the loose presence gate (resync/unwire): a claimed
+	// principles section counts even when its body is stale, so resync
+	// re-wires and refreshes it instead of skipping it as unwired.
+	WiredAnyFor: map[string]core.VerifyFn{
+		"claude":      func() *bool { return core.BoolPtr(HasOwnerSection("claude", "principles")) },
+		"opencode":    func() *bool { return core.BoolPtr(HasOwnerSection("opencode", "principles")) },
+		"opencode2":   func() *bool { return core.BoolPtr(HasOwnerSection("opencode2", "principles")) },
+		"codex":       func() *bool { return core.BoolPtr(HasOwnerSection("codex", "principles")) },
+		"antigravity": func() *bool { return core.BoolPtr(HasOwnerSection("antigravity", "principles")) },
+		"copilot":     func() *bool { return core.BoolPtr(HasOwnerSection("copilot", "principles")) },
+		"kilo":        func() *bool { return core.BoolPtr(kiloHasOwnerSection("principles")) },
+		"cline":       func() *bool { return core.BoolPtr(HasOwnerSection("cline", "principles")) },
+		"droid":       func() *bool { return core.BoolPtr(HasOwnerSection("droid", "principles")) },
+		"grok":        func() *bool { return core.BoolPtr(HasOwnerSection("grok", "principles")) },
+		"pi":          func() *bool { return core.BoolPtr(HasOwnerSection("pi", "principles")) },
+		"omp":         func() *bool { return core.BoolPtr(HasOwnerSection("omp", "principles")) },
+		"amp":         func() *bool { return core.BoolPtr(HasOwnerSection("amp", "principles")) },
+		"kimi":        func() *bool { return core.BoolPtr(HasOwnerSection("kimi", "principles")) },
+		"cmd":         func() *bool { return core.BoolPtr(HasOwnerSection("cmd", "principles")) },
+		"dsh":         func() *bool { return core.BoolPtr(HasOwnerSection("dsh", "principles")) },
+		"zcode":       func() *bool { return core.BoolPtr(HasOwnerSection("zcode", "principles")) },
 	},
 }
