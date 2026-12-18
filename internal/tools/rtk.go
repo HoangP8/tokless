@@ -384,6 +384,12 @@ func kiloRtkVerify() bool {
 		strings.Contains(raw, "rtk-rewrite -- ${command}")
 }
 
+// kiloRtkOwned reports whether the Kilo rtk plugin carries the tokless marker.
+func kiloRtkOwned() bool {
+	raw, ok := util.ReadFileSafe(kiloRtkPath())
+	return ok && strings.Contains(raw, kiloRtkMarker)
+}
+
 const clineRtkMarker = "tokless-cline-rtk-v1"
 
 func clineRtkHookPath() string {
@@ -447,7 +453,7 @@ func clineRtkWire(opts core.RunOpts) (bool, error) {
 			return false, nil
 		}
 	}
-	if !clineRtkVerify() {
+	if !clineRtkVerify(true) {
 		_ = os.Remove(hookPath)
 		return false, nil
 	}
@@ -484,10 +490,16 @@ func restoreClineRtkBackup(path string) {
 	}
 }
 
-func clineRtkVerify() bool {
+func clineRtkVerify(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(clineRtkHookPath())
-	return ok && strings.Contains(raw, clineRtkMarker) &&
-		(strings.Contains(raw, "rtk-hook cline") || strings.Contains(raw, `["rtk-hook", "cline"]`))
+	if !ok || !strings.Contains(raw, clineRtkMarker) {
+		return false
+	}
+	if canonical {
+		exe := util.ToklessPersistedAbs()
+		return exe != "" && raw == clineRtkHookScript(exe)
+	}
+	return strings.Contains(raw, "rtk-hook cline") || strings.Contains(raw, `["rtk-hook", "cline"]`)
 }
 
 // rtkWirePi: rtk init -g --agent pi.
@@ -637,14 +649,14 @@ func rtkWireClaude() core.AgentFn {
 		pre, _ := hooks.Get("PreToolUse")
 		arr, _ := pre.([]any)
 		command := claudeRtkHookCommand(exe)
+		match := claudeRtkHookManaged
+		if opts.Repair {
+			match = claudeOwnedRtkHook
+		}
 		managed := false
 		for _, value := range arr {
 			group, ok := value.(*util.OrderedMap)
 			if !ok {
-				continue
-			}
-			matcher, _ := group.Get("matcher")
-			if matcher != "Bash" {
 				continue
 			}
 			hooksValue, _ := group.Get("hooks")
@@ -654,7 +666,7 @@ func rtkWireClaude() core.AgentFn {
 				if !ok {
 					continue
 				}
-				if current, _ := hook.Get("command"); claudeRtkHookManaged(fmt.Sprint(current)) {
+				if current, _ := hook.Get("command"); match(fmt.Sprint(current)) {
 					hook.Set("command", command)
 					managed = true
 				}
@@ -674,7 +686,7 @@ func rtkWireClaude() core.AgentFn {
 			return false, err
 		}
 		agents.AllowClaudeBashPattern("Bash(rtk *)")
-		return claudeSettingsHasRtkHook(cp.Settings), nil
+		return claudeSettingsHasRtkHook(cp.Settings, true), nil
 	}
 }
 
@@ -699,8 +711,10 @@ func rtkWireOpenCodeV2() core.AgentFn {
 	}
 }
 
-func rtkVerifyOpenCodeV2() *bool {
-	return core.BoolPtr(rtkOpenCodeV2PluginValid())
+func rtkOpenCodeV2PluginCanonical() bool {
+	exe := util.ToklessPersistedAbs()
+	raw, ok := util.ReadFileSafe(openCodeRtkV2PluginPath())
+	return ok && exe != "" && raw == fmt.Sprintf(openCodeRtkV2Plugin, strconv.Quote(exe))
 }
 
 func rtkUnwireOpenCodeV2(opts core.RunOpts) (bool, error) {
@@ -749,6 +763,13 @@ func rtkOpenCodeV2PluginValid() bool {
 	return ok && strings.Contains(raw, `ctx.tool.hook("execute.before"`) && strings.Contains(raw, "rtk-rewrite") && strings.Contains(raw, "TOKLESS_BIN")
 }
 
+// rtkOpenCodeV1PluginCanonical reports whether the v1 rtk plugin matches the render install writes now.
+func rtkOpenCodeV1PluginCanonical() bool {
+	exe := util.ToklessPersistedAbs()
+	raw, ok := util.ReadFileSafe(openCodeRtkPluginPath())
+	return ok && exe != "" && raw == fmt.Sprintf(openCodeRtkPlugin, strconv.Quote(exe))
+}
+
 // rtkOpenCodePluginValid reports whether the v1 lane's rtk plugin is in place.
 func rtkOpenCodePluginValid() bool {
 	if !openCodeRuntimeKnown() {
@@ -781,6 +802,19 @@ export default function (pi: any) {
   })
 }
 `
+
+// piRtkWired reports whether the Pi rtk extension is tokless-owned; canonical also needs the current render.
+func piRtkWired(canonical bool) bool {
+	raw, ok := util.ReadFileSafe(filepath.Join(agents.PiAgentDirResolved(), "extensions", "rtk.ts"))
+	if !ok || !strings.Contains(raw, "TOKLESS_BIN") || !strings.Contains(raw, "rtk-rewrite") {
+		return false
+	}
+	if !canonical {
+		return true
+	}
+	exe := util.ToklessPersistedAbs()
+	return exe != "" && raw == fmt.Sprintf(piRtkExtension, strconv.Quote(exe))
+}
 
 func writePiRtkExtension(path string) bool {
 	exe := util.ToklessPersistedAbs()
@@ -821,7 +855,28 @@ func normalizePiRtkExtension() bool {
 	return util.WriteFile(path, next) == nil
 }
 
-func claudeSettingsHasRtkHook(settingsPath string) bool {
+// claudeSettingsHasRtkHook reports a tokless-owned rtk hook in settings. canonical
+// also requires the command install writes today; a legacy form is owned but stale.
+func claudeSettingsHasRtkHook(settingsPath string, canonical bool) bool {
+	want := claudeRtkHookCommand(util.ToklessPersistedAbs())
+	return claudeSettingsAnyRtkHook(settingsPath, func(command string) bool {
+		if canonical {
+			return want != "" && command == want
+		}
+		return claudeRtkHookManaged(command)
+	})
+}
+
+// claudeOwnedRtkHook reports a hook tokless wrote; upstream rtk hook claude does not count.
+func claudeOwnedRtkHook(command string) bool {
+	return util.IsToklessCommand(command, "rtk-hook", "claude")
+}
+
+func claudeSettingsHasOwnedRtkHook(settingsPath string) bool {
+	return claudeSettingsAnyRtkHook(settingsPath, claudeOwnedRtkHook)
+}
+
+func claudeSettingsAnyRtkHook(settingsPath string, match func(string) bool) bool {
 	raw, ok := util.ReadFileSafe(settingsPath)
 	if !ok {
 		return false
@@ -840,7 +895,7 @@ func claudeSettingsHasRtkHook(settingsPath string) bool {
 	}
 	for _, e := range s.Hooks.PreToolUse {
 		for _, h := range e.Hooks {
-			if strings.Contains(h.Command, "rtk hook") || strings.Contains(h.Command, "rtk-hook claude") {
+			if match(h.Command) {
 				return true
 			}
 		}
@@ -1008,7 +1063,7 @@ func zcodeWireRtk() (bool, error) {
 	if err := util.WriteFile(p, util.StringifyJSON(cfg)); err != nil {
 		return false, err
 	}
-	return zcodeRtkVerify(), nil
+	return zcodeRtkVerify(true), nil
 }
 
 // zcodeUnwireRtk removes the managed PreToolUse hook and empty containers.
@@ -1099,7 +1154,8 @@ func zcodeUnwireRtk() (bool, error) {
 }
 
 // zcodeRtkVerify reports whether ZCode config carries the managed hook.
-func zcodeRtkVerify() bool {
+func zcodeRtkVerify(canonical bool) bool {
+	exe := util.ToklessPersistedAbs()
 	raw, ok := util.ReadFileSafe(util.ZcodePathsResolved().Config)
 	if !ok {
 		return false
@@ -1129,7 +1185,7 @@ func zcodeRtkVerify() bool {
 			continue
 		}
 		for _, h := range g.Hooks {
-			if len(h.Args) == 2 && h.Args[0] == "rtk-hook" && h.Args[1] == "zcode" {
+			if len(h.Args) == 2 && h.Args[0] == "rtk-hook" && h.Args[1] == "zcode" && util.IsToklessBinary(h.Command) && (!canonical || (exe != "" && h.Command == exe)) {
 				return true
 			}
 		}
@@ -1306,10 +1362,7 @@ func claudeRtkHookManaged(command string) bool {
 	if len(fields) == 3 && fields[0] == "rtk" && fields[1] == "hook" && fields[2] == "claude" {
 		return true
 	}
-	if len(fields) != 3 || fields[1] != "rtk-hook" || fields[2] != "claude" {
-		return false
-	}
-	return util.IsToklessBinary(fields[0])
+	return claudeOwnedRtkHook(command)
 }
 
 func rtkWireDroid() core.AgentFn {
@@ -1391,6 +1444,44 @@ func rtkWireCopilot() core.AgentFn {
 		}
 		return agents.HasCopilotRtkHook() && agents.HasCopilotIdeRtkHook(), nil
 	}
+}
+
+// rtkWiredAny is loose presence: claude also counts upstream rtk hook claude, for unwire.
+var rtkWiredAny = map[string]core.VerifyFn{
+	"claude": func() *bool {
+		return core.BoolPtr(claudeSettingsHasRtkHook(util.ClaudeCodePaths().Settings, false))
+	},
+	"droid":       func() *bool { return core.BoolPtr(agents.HasDroidRtkHook()) },
+	"grok":        func() *bool { return core.BoolPtr(agents.HasGrokRtkHook()) },
+	"codex":       func() *bool { return core.BoolPtr(agents.HasCodexRtkHook()) },
+	"antigravity": func() *bool { return core.BoolPtr(agents.HasAntigravityRtkHook()) },
+	"copilot": func() *bool {
+		return core.BoolPtr(agents.HasCopilotRtkHook() && agents.HasCopilotIdeRtkHook())
+	},
+	"cursor":    func() *bool { return core.BoolPtr(agents.HasCursorRtkHookOwned()) },
+	"zcode":     func() *bool { return core.BoolPtr(zcodeRtkVerify(false)) },
+	"cline":     func() *bool { return core.BoolPtr(clineRtkVerify(false)) },
+	"kilo":      func() *bool { return core.BoolPtr(kiloRtkOwned()) },
+	"pi":        func() *bool { return core.BoolPtr(piRtkWired(false)) },
+	"opencode":  func() *bool { return core.BoolPtr(rtkOpenCodePluginValid()) },
+	"opencode2": func() *bool { return core.BoolPtr(rtkOpenCodeV2PluginValid()) },
+}
+
+// rtkOwned gates stale repair with file checks only. Upstream rtk hook claude does not count,
+// and OpenCode v1 skips its runtime probe, which would spawn opencode on every update.
+func rtkOwned(agentID string) bool {
+	switch agentID {
+	case "claude":
+		return claudeSettingsHasOwnedRtkHook(util.ClaudeCodePaths().Settings)
+	case "opencode":
+		return rtkOpenCodeV1PluginValid()
+	}
+	verify, ok := rtkWiredAny[agentID]
+	if !ok {
+		return false
+	}
+	r := verify()
+	return r != nil && *r
 }
 
 var rtk = &core.ToolManifest{
@@ -1541,44 +1632,46 @@ var rtk = &core.ToolManifest{
 			return true, nil
 		},
 	},
+	WiredAnyFor: rtkWiredAny,
+	OwnedFor:    rtkOwned,
 	VerifyFor: map[string]core.VerifyFn{
 		"amp": func() *bool { return core.BoolPtr(ampRtkVerify()) },
 		"zcode": func() *bool {
-			return core.BoolPtr(zcodeRtkVerify())
+			return core.BoolPtr(zcodeRtkVerify(true))
 		},
 		"dsh": func() *bool {
 			return core.BoolPtr(agents.DshRtkWired())
 		},
 		"claude": func() *bool {
-			return core.BoolPtr(claudeSettingsHasRtkHook(util.ClaudeCodePaths().Settings))
+			return core.BoolPtr(claudeSettingsHasRtkHook(util.ClaudeCodePaths().Settings, true))
 		},
 		"opencode": func() *bool {
-			return core.BoolPtr(rtkOpenCodePluginValid())
+			return core.BoolPtr(openCodeRuntimeKnown() && rtkOpenCodeV1PluginCanonical())
 		},
-		"opencode2": rtkVerifyOpenCodeV2,
+		"opencode2": func() *bool { return core.BoolPtr(rtkOpenCodeV2PluginCanonical()) },
 		"codex": func() *bool {
-			return core.BoolPtr(agents.HasCodexRtkHook())
+			return core.BoolPtr(agents.HasCodexRtkHookCanonical())
 		},
 		"cursor": func() *bool {
 			return core.BoolPtr(agents.HasCursorRtkHook() && agents.HasCursorRtkPermissions())
 		},
 		"antigravity": func() *bool {
-			return core.BoolPtr(agents.HasAntigravityRtkHook())
+			return core.BoolPtr(agents.HasAntigravityRtkHookCanonical())
 		},
 		"copilot": func() *bool {
-			return core.BoolPtr(agents.HasCopilotRtkHook() && agents.HasCopilotIdeRtkHook())
+			return core.BoolPtr(agents.HasCopilotRtkHookCanonical() && agents.HasCopilotIdeRtkHookCanonical())
 		},
 		"droid": func() *bool {
-			return core.BoolPtr(agents.HasDroidRtkHook())
+			return core.BoolPtr(agents.HasDroidRtkHookCanonical())
 		},
 		"pi": func() *bool {
-			return core.BoolPtr(agents.HasPiRtkExtension())
+			return core.BoolPtr(piRtkWired(true))
 		},
 		"omp":   func() *bool { return core.BoolPtr(ompRtkExtensionValid()) },
 		"kilo":  func() *bool { return core.BoolPtr(kiloRtkVerify()) },
-		"cline": func() *bool { return core.BoolPtr(clineRtkVerify()) },
+		"cline": func() *bool { return core.BoolPtr(clineRtkVerify(true)) },
 		"grok": func() *bool {
-			return core.BoolPtr(agents.HasGrokRtkHook())
+			return core.BoolPtr(agents.HasGrokRtkHookCanonical())
 		},
 	},
 }

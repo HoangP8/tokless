@@ -2,6 +2,7 @@ package tools
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -132,6 +133,9 @@ func TestClaudeRtkHookManaged(t *testing.T) {
 		{`C:\Downloads\tokless-windows-x64.exe rtk-hook claude`, true},
 		{"custom-wrapper rtk-hook claude", false},
 		{"tokless-wrapper rtk-hook claude", false},
+		{"/opt/acme/bin/tokless-wrapper rtk-hook claude", false},
+		{"/usr/bin/env tokless rtk-hook claude", false},
+		{"/tmp/x/my dir(2)/tokless rtk-hook claude", true},
 		{"echo rtk-hook claude", false},
 		{"tokless rtk-hook claude --extra", false},
 		{"tokless rtk-hook claude && echo done", false},
@@ -141,6 +145,31 @@ func TestClaudeRtkHookManaged(t *testing.T) {
 	for _, tt := range tests {
 		if got := claudeRtkHookManaged(tt.command); got != tt.want {
 			t.Errorf("managed(%q) = %v, want %v", tt.command, got, tt.want)
+		}
+	}
+}
+
+func TestClaudeSettingsHasRtkHookCanonical(t *testing.T) {
+	util.PinToklessPersisted("/opt/tokless/bin/tokless")
+	t.Cleanup(func() { util.PinToklessPersisted("") })
+	path := filepath.Join(t.TempDir(), "settings.json")
+	canonical := claudeRtkHookCommand(util.ToklessPersistedAbs())
+	for _, tt := range []struct {
+		command       string
+		owned, strict bool
+	}{
+		{"/tmp/x/my dir(2)/tokless rtk-hook claude", true, false},
+		{canonical, true, true},
+	} {
+		body := claudeHookJSON(strings.ReplaceAll(tt.command, `\`, `\\`))
+		if err := util.WriteFile(path, body); err != nil {
+			t.Fatal(err)
+		}
+		if got := claudeSettingsHasRtkHook(path, false); got != tt.owned {
+			t.Errorf("owned(%q) = %v, want %v", tt.command, got, tt.owned)
+		}
+		if got := claudeSettingsHasRtkHook(path, true); got != tt.strict {
+			t.Errorf("canonical(%q) = %v, want %v", tt.command, got, tt.strict)
 		}
 	}
 }

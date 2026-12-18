@@ -958,6 +958,7 @@ var contextMode = &core.ToolManifest{
 			return core.BoolPtr(mcpHas("zcode", "context-mode", false) && HasOwner("zcode", "context-mode"))
 		},
 	},
+	OwnedFor: mcpOwnedFor("context-mode"),
 	WiredAnyFor: map[string]core.VerifyFn{
 		"claude":    func() *bool { return core.BoolPtr(ctxWiredAnyClaude()) },
 		"opencode":  func() *bool { return core.BoolPtr(ctxWiredAnyOpenCode()) },

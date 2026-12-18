@@ -515,7 +515,7 @@ func cursorMcpHas(toolID string, anyShape bool) bool {
 		}
 		v, ok := servers.Get(toolID)
 		want := cursorMcpEntryFor(toolID, target.bridge)
-		if !ok || !(cursorEntryMatches(v, want) || anyShape && cursorPreHostFlagEntryMatches(v, want)) {
+		if !ok || !(cursorEntryMatches(v, want) || anyShape && (cursorStaleToklessEntryMatches(v, want) || cursorPreHostFlagEntryMatches(v, want))) {
 			return false
 		}
 	}
@@ -1150,13 +1150,10 @@ func cursorOwnedRtkHookCommand(command string) bool {
 	if command == "rtk hook cursor" {
 		return true
 	}
+	if util.IsToklessCommand(command, "rtk-hook", "cursor") || util.IsToklessCommand(command, "rtk", "hook", "cursor") {
+		return true
+	}
 	parts := util.SplitCommand(command)
-	if len(parts) == 3 && cursorToklessLauncher(parts[0]) && parts[1] == "rtk-hook" && parts[2] == "cursor" {
-		return true
-	}
-	if len(parts) == 4 && cursorToklessLauncher(parts[0]) && parts[1] == "rtk" && parts[2] == "hook" && parts[3] == "cursor" {
-		return true
-	}
 	if len(parts) < 5 || strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\\`, `/`))) != "wsl.exe" {
 		return false
 	}
@@ -1592,14 +1589,25 @@ func cursorMcpMapReadKey(cfg *util.OrderedMap, key string) (*util.OrderedMap, bo
 
 func HasCursorRtkHook() bool {
 	for _, path := range cursorHooksFiles() {
-		if !hasCursorRtkHook(path, cursorRtkHookCommandFor(cursorTargetBridge(path))) {
+		want := cursorRtkHookCommandFor(cursorTargetBridge(path))
+		if !hasCursorRtkHook(path, func(entry any) bool { return cursorRtkHookEntryMatchesFor(entry, want) }) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasCursorRtkHook(path, want string) bool {
+// HasCursorRtkHookOwned reports whether any Cursor hooks file holds a tokless-owned rtk hook.
+func HasCursorRtkHookOwned() bool {
+	for _, path := range cursorHooksFiles() {
+		if hasCursorRtkHook(path, cursorOwnedRtkHookEntryMatches) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCursorRtkHook(path string, match func(entry any) bool) bool {
 	raw, ok := util.ReadFileSafe(path)
 	if !ok {
 		return false
@@ -1622,7 +1630,7 @@ func hasCursorRtkHook(path, want string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if cursorRtkHookEntryMatchesFor(entry, want) {
+		if match(entry) {
 			return true
 		}
 	}

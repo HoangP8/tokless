@@ -511,7 +511,7 @@ func droidHasHook(event string, cmdSubstring string) bool {
 	return false
 }
 
-func droidHasManagedHook(event, matcher string, managedArgs ...string) bool {
+func droidHasManagedHook(event, matcher string, canonical bool, managedArgs ...string) bool {
 	cfg := droidHooksLoad()
 	if cfg == nil {
 		return false
@@ -546,7 +546,7 @@ func droidHasManagedHook(event, matcher string, managedArgs ...string) bool {
 				continue
 			}
 			v, _ := hm.Get("command")
-			if command, _ := v.(string); toklessManagedCommand(command, managedArgs...) {
+			if command, _ := v.(string); toklessHookMatches(command, canonical, managedArgs...) {
 				return true
 			}
 		}
@@ -592,7 +592,12 @@ func RemoveDroidRtkHook() {
 
 // HasDroidRtkHook reports whether the RTK PreToolUse hook is installed.
 func HasDroidRtkHook() bool {
-	return droidHasManagedHook("PreToolUse", "Execute", "rtk-hook", "droid")
+	return droidHasManagedHook("PreToolUse", "Execute", false, "rtk-hook", "droid")
+}
+
+// HasDroidRtkHookCanonical reports whether the RTK hook runs the command install writes now.
+func HasDroidRtkHookCanonical() bool {
+	return droidHasManagedHook("PreToolUse", "Execute", true, "rtk-hook", "droid")
 }
 
 // --- CodeGraph index hook ---

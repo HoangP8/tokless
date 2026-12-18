@@ -382,7 +382,12 @@ func RemoveGrokRtkHook() {
 }
 
 // HasGrokRtkHook reports whether the managed rtk hook file is present.
-func HasGrokRtkHook() bool {
+func HasGrokRtkHook() bool { return grokRtkHookHas(false) }
+
+// HasGrokRtkHookCanonical reports whether the managed rtk hook runs the command install writes now.
+func HasGrokRtkHookCanonical() bool { return grokRtkHookHas(true) }
+
+func grokRtkHookHas(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(grokRtkHookPath())
 	if !ok {
 		return false
@@ -393,7 +398,7 @@ func HasGrokRtkHook() bool {
 	}
 	hooks := payload.Hooks.PreToolUse[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		toklessManagedCommand(hooks[0].Command, "rtk-hook", "grok") && hooks[0].Timeout == 10
+		toklessHookMatches(hooks[0].Command, canonical, "rtk-hook", "grok") && hooks[0].Timeout == 10
 }
 
 type grokSessionStartHook struct {

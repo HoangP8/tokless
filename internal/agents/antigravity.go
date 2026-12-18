@@ -320,16 +320,17 @@ func toklessCommandOK(args ...string) (string, bool) {
 }
 
 func toklessManagedCommand(command string, args ...string) bool {
-	fields := util.SplitCommand(strings.TrimSpace(command))
-	if len(fields) != len(args)+1 {
-		return false
+	return util.IsToklessCommand(command, args...)
+}
+
+// toklessHookMatches reports whether command is a tokless hook for args. canonical also
+// requires the exact command install writes now, so an owned entry with a stale path fails.
+func toklessHookMatches(command string, canonical bool, args ...string) bool {
+	if !canonical {
+		return toklessManagedCommand(command, args...)
 	}
-	for i, arg := range args {
-		if fields[i+1] != arg {
-			return false
-		}
-	}
-	return util.IsToklessBinary(strings.Trim(fields[0], `"'`))
+	want, _ := toklessCommandOK(args...)
+	return want != "" && command == want
 }
 
 // InstallAntigravityRtkHook installs the PreToolUse hook for agy.
@@ -463,7 +464,12 @@ func antigravityRtkGroupManaged(value any) bool {
 	return false
 }
 
-func HasAntigravityRtkHook() bool {
+func HasAntigravityRtkHook() bool { return antigravityRtkHookHas(false) }
+
+// HasAntigravityRtkHookCanonical reports whether the rtk hook runs the command install writes now.
+func HasAntigravityRtkHookCanonical() bool { return antigravityRtkHookHas(true) }
+
+func antigravityRtkHookHas(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(antigravityHooksFile())
 	if !ok {
 		return false
@@ -510,7 +516,7 @@ func HasAntigravityRtkHook() bool {
 				continue
 			}
 			v, _ := hook.Get("command")
-			if command, _ := v.(string); toklessManagedCommand(command, "rtk-hook", "agy") {
+			if command, _ := v.(string); toklessHookMatches(command, canonical, "rtk-hook", "agy") {
 				return true
 			}
 		}
