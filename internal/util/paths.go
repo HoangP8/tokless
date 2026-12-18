@@ -81,6 +81,12 @@ func quotePersisted(s string) string {
 	return ShQuote(s)
 }
 
+// BatchEscape doubles % for a value written into a .cmd file, where %VAR%
+// expands even inside double quotes.
+func BatchEscape(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
 // PersistedToklessCommand builds a shell command stored in an agent config.
 func PersistedToklessCommand(exe string, args ...string) string {
 	if exe == "" {

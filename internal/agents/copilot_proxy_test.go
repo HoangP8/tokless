@@ -494,3 +494,20 @@ func fileModeCopilot(t *testing.T, path string) os.FileMode {
 	}
 	return info.Mode()
 }
+
+func TestCopilotShimQuotesPinnedExecutable(t *testing.T) {
+	oldWin := util.IsWin
+	defer func() { util.IsWin = oldWin }()
+	defer util.PinToklessPersisted("")
+
+	util.IsWin = false
+	util.PinToklessPersisted("/opt/a b&(c)'d/tokless")
+	if got := copilotShimText(); !strings.Contains(got, `exec '/opt/a b&(c)'\''d/tokless' __copilot`) {
+		t.Fatalf("POSIX shim not quoted: %s", got)
+	}
+	util.IsWin = true
+	util.PinToklessPersisted(`C:\a%b&(c)^d\tokless.exe`)
+	if got := copilotShimText(); !strings.Contains(got, `"C:\a%%b&(c)^d\tokless.exe" __copilot %*`) {
+		t.Fatalf("batch shim did not escape %%: %s", got)
+	}
+}
