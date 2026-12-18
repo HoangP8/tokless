@@ -142,7 +142,7 @@ export default function (pi: ExtensionAPI) {
         resolve(value)
       }
       try {
-        const child = spawn(TOKLESS, ["rtk-hook", "omp"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+        const child = spawn(TOKLESS, ["rtk-hook", "omp"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
         let output = ""
         child.stdout.setEncoding("utf8")
         child.stdout.on("data", (chunk) => { output += chunk })
@@ -772,7 +772,7 @@ export default function (pi: any) {
     if (event?.toolName !== "bash" || typeof event?.input?.command !== "string") return
     const command = event.input.command
     try {
-      const result = await pi.exec(TOKLESS_BIN, ["rtk-rewrite", "--", command])
+      const result = await pi.exec(TOKLESS_BIN, ["rtk-rewrite", "--", command], { timeout: 10000 })
       if (result.code !== 0 || typeof result.stdout !== "string") return
       const rewritten = result.stdout.trim()
       if (!rewritten || rewritten === command) return
