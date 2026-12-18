@@ -62,3 +62,10 @@ func TestDownloadFileRejectsOversize(t *testing.T) {
 		t.Fatalf("oversize download err = %v, want size limit error", err)
 	}
 }
+
+func TestSelfUpdateDirectRejectsBadTag(t *testing.T) {
+	err := selfUpdateDirect(context.Background(), "../evil")
+	if err == nil || !strings.Contains(err.Error(), "invalid release tag") {
+		t.Fatalf("selfUpdateDirect err = %v, want invalid release tag", err)
+	}
+}

@@ -160,6 +160,9 @@ func selfUpdateExec(latest string) (bool, bool) {
 
 // selfUpdateDirect downloads, verifies, and swaps the release in place.
 func selfUpdateDirect(ctx context.Context, latest string) error {
+	if !validReleaseTag(latest) {
+		return fmt.Errorf("invalid release tag %q", latest)
+	}
 	asset, ok := toklessReleaseAsset()
 	if !ok {
 		return fmt.Errorf("unsupported platform")
