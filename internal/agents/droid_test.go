@@ -227,6 +227,25 @@ func TestHasDroidRtkHookRequiresExactManagedEntry(t *testing.T) {
 	}
 }
 
+// Hooks written before quotePersisted hold the raw path; they are still ours.
+func TestHasDroidRtkHookLegacyUnquotedPathOwned(t *testing.T) {
+	setTestHome(t)
+	util.PinToklessPersisted("/opt/work(2)/tokless")
+	defer util.PinToklessPersisted("")
+	InstallDroidRtkHook()
+	raw, _ := util.ReadFileSafe(droidHooksFile())
+	legacy := strings.ReplaceAll(raw, "'/opt/work(2)/tokless'", "/opt/work(2)/tokless")
+	if legacy == raw {
+		t.Fatalf("install did not quote the path:\n%s", raw)
+	}
+	if err := util.WriteFile(droidHooksFile(), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if !HasDroidRtkHook() {
+		t.Fatalf("legacy rtk hook not treated as owned:\n%s", legacy)
+	}
+}
+
 func TestInstallDroidRtkHook_Idempotent(t *testing.T) {
 	setTestHome(t)
 	InstallDroidRtkHook()
