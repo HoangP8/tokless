@@ -126,8 +126,8 @@ func renderAntigravityShim() string {
 	if util.IsWin {
 		return "@echo off\r\n" +
 			"rem " + antigravityShimMarker + "\r\n" +
-			"set \"REAL=" + antigravityRealBinFile() + "\"\r\n" +
-			"set \"TOKLESS=" + util.ToklessAbsStrict() + "\"\r\n" +
+			"set \"REAL=" + util.BatchEscape(antigravityRealBinFile()) + "\"\r\n" +
+			"set \"TOKLESS=" + util.BatchEscape(util.ToklessAbsStrict()) + "\"\r\n" +
 			"set \"URL=" + u + "\"\r\n" +
 			"\"%TOKLESS%\" __proxy-ensure >nul 2>&1\r\n" +
 			"if errorlevel 1 (\r\n" +

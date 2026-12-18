@@ -90,6 +90,11 @@ func runCmd(c *exec.Cmd, ctx context.Context) error {
 	}
 }
 
+// executableExts are the PATHEXT entries exec.Command can actually run.
+// PATHEXT often also lists .PS1/.VBS/.JS etc.; returning those gives a path
+// that cannot be spawned directly.
+var executableExts = map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
+
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
 func Which(bin string) string {
 	pathEnv := os.Getenv("PATH")
@@ -101,12 +106,26 @@ func Which(bin string) string {
 		if pe == "" {
 			pe = ".EXE;.CMD;.BAT"
 		}
-		exts = strings.Split(pe, ";")
-		exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		if executableExts[strings.ToLower(filepath.Ext(bin))] {
+			exts = []string{""} // already has an extension; do not append another
+		} else {
+			for _, e := range strings.Split(pe, ";") {
+				// Lowercase: PATHEXT is usually uppercase (.EXE) but the
+				// file on disk may not be, and case-sensitive filesystems
+				// (and tests simulating Windows on Linux) would miss it.
+				if e = strings.ToLower(strings.TrimSpace(e)); executableExts[e] {
+					exts = append(exts, e)
+				}
+			}
+			exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		}
 	} else {
 		exts = []string{""}
 	}
 	for _, dir := range strings.Split(pathEnv, sep) {
+		if IsWin {
+			dir = strings.Trim(strings.TrimSpace(dir), `"`) // quoted PATH entries are legal on Windows
+		}
 		if dir == "" {
 			continue
 		}
@@ -125,7 +144,7 @@ func FindBinary(bin string, extraDirs []string) string {
 		return p
 	}
 	names := []string{bin}
-	if IsWin {
+	if IsWin && !executableExts[strings.ToLower(filepath.Ext(bin))] {
 		names = []string{bin + ".exe", bin + ".cmd", bin + ".bat", bin}
 	}
 	for _, dir := range extraDirs {
