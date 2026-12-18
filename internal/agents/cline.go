@@ -197,7 +197,7 @@ func ClineMcpMatches(toolID string, want []string) bool {
 }
 
 func clineExpectedCommand(toolID string, command []string) bool {
-	if len(command) < 2 || !kiloIsToklessCommand(command[0]) || command[1] != "run-mcp" {
+	if len(command) < 2 || !util.IsToklessBinary(command[0]) || command[1] != "run-mcp" {
 		return false
 	}
 	switch toolID {

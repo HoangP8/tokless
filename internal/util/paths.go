@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
 )
 
 var IsWin = runtime.GOOS == "windows"
+
+var toklessBinaryName = regexp.MustCompile(`^tokless(?:[-_](?:linux|darwin|windows)(?:[-_](?:x64|amd64|arm64))?)?(?:\.exe|\.cmd|\.bat)?$`)
 
 // ShQuote quotes a string safely for POSIX shells.
 func ShQuote(s string) string {
@@ -82,6 +85,13 @@ func PersistedToklessCommand(exe string, args ...string) string {
 		}
 	}
 	return strings.Join(append([]string{exe}, formattedArgs...), " ")
+}
+
+// IsToklessBinary reports whether command runs tokless: the installed name or a
+// release-asset name (tokless-linux-x64, tokless_linux_amd64.exe, ...).
+func IsToklessBinary(command string) bool {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
+	return toklessBinaryName.MatchString(base)
 }
 
 var homeOverride string
