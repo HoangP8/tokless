@@ -65,6 +65,13 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	return res
 }
 
+// PrepareCommandForTreeKill puts c in its own process group (unix) so
+// KillProcessTree can reap grandchildren, e.g. behind cmd /c shims.
+func PrepareCommandForTreeKill(c *exec.Cmd) { prepareCommandForTreeKill(c) }
+
+// KillProcessTree force-kills c and its descendants.
+func KillProcessTree(c *exec.Cmd) { killProcessTree(c) }
+
 func runCmd(c *exec.Cmd, ctx context.Context) error {
 	if ctx == nil {
 		return c.Run()
@@ -175,6 +182,9 @@ func RtkInstallDirs() []string {
 // binaryHealthyTimeout bounds --version probes so a hung binary cannot hang
 // the caller; generous enough for a first run under AV/Gatekeeper scans.
 var binaryHealthyTimeout = 8 * time.Second
+
+// BinaryHealthyTimeout is the --version probe bound for callers outside util.
+func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
 
 // rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
 var rtkProbeTimeout = 3 * time.Second
