@@ -183,6 +183,9 @@ func RtkInstallDirs() []string {
 // the caller; generous enough for a first run under AV/Gatekeeper scans.
 var binaryHealthyTimeout = 8 * time.Second
 
+// BinaryHealthyTimeout is the --version probe bound for callers outside util.
+func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
+
 // rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
 var rtkProbeTimeout = 3 * time.Second
 

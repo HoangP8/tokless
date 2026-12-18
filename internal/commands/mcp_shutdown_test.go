@@ -56,6 +56,41 @@ func TestUnboundedMcpProxyKillsHungServerAfterEOF(t *testing.T) {
 	}
 }
 
+// The bounded proxy (tool allowlist) must apply the same grace-then-kill:
+// a server ignoring stdin EOF keeps stdout open, so its stdout scan never ends.
+func TestBoundedMcpProxyKillsHungServerAfterEOF(t *testing.T) {
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 200 * time.Millisecond
+	t.Cleanup(func() { mcpShutdownGrace = prev })
+	path, argv := "sh", []string{"sh", "-c", "sleep 30"}
+	if runtime.GOOS == "windows" {
+		path, argv = "cmd", []string{"cmd", "/c", "ping -n 30 127.0.0.1 >nul"}
+	}
+	var output bytes.Buffer
+	start := time.Now()
+	_ = runMcpProxyIO("", path, argv, nil, strings.NewReader(""), &output, io.Discard, "context-mode")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("bounded shutdown took %v; grace kill did not bound it", elapsed)
+	}
+}
+
+// A descendant that leaves the process group keeps stdout open past the kill;
+// the bounded proxy must still end the scan instead of waiting for it.
+func TestBoundedMcpProxyEscapedDescendantNoHang(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 200 * time.Millisecond
+	t.Cleanup(func() { mcpShutdownGrace = prev })
+	var output bytes.Buffer
+	start := time.Now()
+	_ = runMcpProxyIO("", "sh", []string{"sh", "-c", "setsid sleep 10 & sleep 30"}, nil, strings.NewReader(""), &output, io.Discard, "context-mode")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("bounded shutdown took %v with a descendant holding stdout", elapsed)
+	}
+}
+
 // slowWriter delays every Write, modelling an MCP client that stalls
 // reading while the server exits with output still in the pipe.
 type slowWriter struct {

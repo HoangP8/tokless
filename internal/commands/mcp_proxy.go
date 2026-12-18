@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
@@ -43,10 +44,7 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
-		// Bounded path scans stdout to EOF before waiting, so WaitDelay
-		// only bounds pipe drain after exit there. The unbounded path
-		// must not set it: Wait would close stdout while the copy to a
-		// slow consumer is still draining, silently truncating output.
+		// Caps Wait's stderr copy goroutine; exists only for non-*os.File stderr.
 		cmd.WaitDelay = time.Second
 		return runBoundedMcpProxy(cmd, input, output, allowed, mcpInitializeInstructions(tool, env), afterStart)
 	}
@@ -102,10 +100,6 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 		select {
 		case <-copied:
 		case <-time.After(mcpShutdownGrace):
-			// Kill failed to free stdout; only now let Wait close the
-			// pipe, accepting truncation in this pathological case
-			// rather than hanging teardown forever.
-			cmd.WaitDelay = time.Second
 		}
 	}
 	return waitExitGrace(cmd)
@@ -145,6 +139,10 @@ func mcpInitializeInstructions(tool string, env []string) func() string {
 	}
 }
 
+// activeMcpChild is the bounded proxy's server while it runs, so a signal
+// handler can kill its process tree before exiting.
+var activeMcpChild atomic.Pointer[exec.Cmd]
+
 // runBoundedMcpProxy forwards MCP traffic unchanged except an explicit tool allowlist.
 func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowed []string, instructions func() string, afterStart func()) int {
 	stdin, err := cmd.StdinPipe()
@@ -158,17 +156,44 @@ func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowe
 	if err := cmd.Start(); err != nil {
 		return 1
 	}
+	activeMcpChild.Store(cmd)
+	defer activeMcpChild.Store(nil)
 	if afterStart != nil {
 		afterStart()
 	}
 	listIDs := &mcpRequestIDs{}
 	lockedOutput := &mcpLockedWriter{writer: output}
 	inputDone := make(chan error, 1)
+	clientGone := make(chan struct{})
 	go func() {
 		defer stdin.Close()
 		inputDone <- scanMcpInput(input, stdin, lockedOutput, listIDs, allowed)
+		close(clientGone)
 	}()
+	// Client EOF gets the same grace-then-kill as the unbounded path: a server
+	// ignoring stdin EOF keeps stdout open, which would block the scan below.
+	outputDone := make(chan struct{})
+	go func(grace time.Duration) {
+		select {
+		case <-clientGone:
+		case <-outputDone:
+			return
+		}
+		select {
+		case <-outputDone:
+			return
+		case <-time.After(grace):
+		}
+		util.KillProcessTree(cmd)
+		select {
+		case <-outputDone:
+		case <-time.After(grace):
+			// Kill left a descendant holding stdout: drop the pipe so the scan ends.
+			_ = stdout.Close()
+		}
+	}(mcpShutdownGrace)
 	outputErr := scanMcpOutput(stdout, lockedOutput, listIDs, allowed, instructions)
+	close(outputDone)
 	_ = stdin.Close() // Upstream EOF must not wait for a client that keeps stdin open.
 	code := waitExitGrace(cmd)
 	if outputErr != nil || code != 0 {

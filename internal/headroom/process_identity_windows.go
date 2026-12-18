@@ -37,7 +37,7 @@ func identifyProcess(pid int) (processIdentityInfo, error) {
 		if _, lookErr := exec.LookPath(shell); lookErr != nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-Command", script)
 		cmd.WaitDelay = time.Second
 		out, err = cmd.Output()

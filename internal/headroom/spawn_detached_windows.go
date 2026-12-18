@@ -8,19 +8,18 @@ import (
 	"syscall"
 )
 
-const (
-	createNewProcessGroup = 0x00000200
-	detachedProcess       = 0x00000008
-)
+// createNoWindow is not in package syscall, so it stays local to this file.
+const createNoWindow = 0x08000000
 
 // spawnDetached starts cmd detached from this console, mirroring unix
-// Setsid: closing the launching terminal or Ctrl+C there must not deliver
-// CTRL_CLOSE_EVENT to the daemon. DETACHED_PROCESS gives it no console.
+// Setsid: CREATE_NO_WINDOW gives a console child its own hidden console, so no
+// popup appears and closing the launching terminal does not deliver
+// CTRL_CLOSE_EVENT to the daemon.
 func spawnDetached(cmd *exec.Cmd) error {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.CreationFlags |= createNewProcessGroup | detachedProcess
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP | createNoWindow
 	return cmd.Start()
 }
 
