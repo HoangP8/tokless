@@ -221,7 +221,7 @@ func allStringsNonempty(values []any) bool {
 }
 
 func kiloExpectedCommand(toolID string, command []string) bool {
-	if len(command) < 2 || !kiloIsToklessCommand(command[0]) || command[1] != "run-mcp" {
+	if len(command) < 2 || !util.IsToklessBinary(command[0]) || command[1] != "run-mcp" {
 		return false
 	}
 	switch toolID {
@@ -282,10 +282,6 @@ func kiloCmdShimServer(command []string, server string) bool {
 	}
 	ext := strings.ToLower(filepath.Ext(strings.ReplaceAll(command[2], "\\", "/")))
 	return ext == ".cmd" || ext == ".bat"
-}
-
-func kiloIsToklessCommand(command string) bool {
-	return kiloCommandBase(command) == "tokless"
 }
 
 // kiloStatePath is the ownership ledger for Kilo global MCP entries.

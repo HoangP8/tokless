@@ -246,8 +246,7 @@ func toklessMcpEntry(v any) bool {
 	default:
 		return false
 	}
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(first, `\`, `/`)), ".exe"))
-	return base == "tokless"
+	return util.IsToklessBinary(first)
 }
 
 func loadMcpJson(path string) *util.OrderedMap {
