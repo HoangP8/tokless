@@ -941,8 +941,7 @@ func zcodeRtkHookManaged(hook *util.OrderedMap) bool {
 	if !ok || !okCommand || a != "rtk-hook" || b != "zcode" {
 		return false
 	}
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(command, "\\", "/")), ".exe"))
-	return base == "tokless"
+	return util.IsToklessBinary(command)
 }
 
 // zcodeWireRtk installs the managed PreToolUse hook in ZCode config.
@@ -1306,8 +1305,7 @@ func claudeRtkHookManaged(command string) bool {
 	if len(fields) != 3 || fields[1] != "rtk-hook" || fields[2] != "claude" {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(fields[0], "\\", "/")))
-	return base == "tokless" || base == "tokless.exe"
+	return util.IsToklessBinary(fields[0])
 }
 
 func rtkWireDroid() core.AgentFn {

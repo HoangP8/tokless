@@ -96,7 +96,7 @@ func TestClaudeMcpRepairsReleaseAssetBinaryName(t *testing.T) {
 	for _, name := range []string{
 		"tokless-linux-x64", "tokless-linux-arm64",
 		"tokless-darwin-x64", "tokless-darwin-arm64",
-		"tokless-windows-x64.exe",
+		"tokless-windows-x64.exe", "tokless_linux_amd64",
 	} {
 		path := claudeMcpRepairHome(t)
 		want := util.McpSpawnForAgent("claude", "context-mode")

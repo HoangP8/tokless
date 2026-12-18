@@ -96,7 +96,7 @@ func ClaudeMcpRefusal(toolID string) string {
 		}
 	}
 	what := "is not a tokless-managed entry"
-	if kiloIsToklessCommand(cmd) {
+	if util.IsToklessBinary(cmd) {
 		what = "uses the tokless command with an unrecognised shape"
 	}
 	return "existing mcpServers." + toolID + " " + what + " (command=" + cmd + "); run `claude mcp remove " + toolID + "` (user scope) then `tokless`"
