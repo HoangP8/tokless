@@ -183,7 +183,7 @@ func ompMcpManaged(toolID string, existing any) bool {
 	command, _ := em.Get("command")
 	args, _ := em.Get("args")
 	cmd, _ := command.(string)
-	if typ != "stdio" || !isToklessCommand(cmd) {
+	if typ != "stdio" || !util.IsToklessBinary(cmd) {
 		return false
 	}
 	values, valid := ompStrings(args)
@@ -232,11 +232,6 @@ func isOmpCmd(command string) bool { return isOmpBinary(command, "cmd") }
 func isOmpBinary(command, name string) bool {
 	base := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/"))), ".exe")
 	return base == name || base == name+".cmd" || base == name+".bat"
-}
-
-func isToklessCommand(command string) bool {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
-	return base == "tokless" || base == "tokless.exe"
 }
 
 func ompStrings(v any) ([]string, bool) {
