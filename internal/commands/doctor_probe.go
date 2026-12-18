@@ -490,9 +490,8 @@ func extractClineHookCommand(raw string) string {
 		if strings.HasPrefix(line, "exec ") {
 			if i := strings.Index(line, " rtk-hook cline"); i >= 0 {
 				exe := strings.TrimSpace(line[len("exec "):i])
-				exe = strings.Trim(exe, "'\"")
-				if exe != "" {
-					return exe + " rtk-hook cline"
+				if parts := util.SplitCommand(exe); len(parts) == 1 {
+					return util.PersistedToklessCommand(parts[0]) + " rtk-hook cline"
 				}
 			}
 		}
