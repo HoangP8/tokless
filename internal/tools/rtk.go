@@ -142,7 +142,7 @@ export default function (pi: ExtensionAPI) {
         resolve(value)
       }
       try {
-        const child = spawn(TOKLESS, ["rtk-hook", "omp"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+        const child = spawn(TOKLESS, ["rtk-hook", "omp"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
         let output = ""
         child.stdout.setEncoding("utf8")
         child.stdout.on("data", (chunk) => { output += chunk })
@@ -298,6 +298,10 @@ func kiloForeignBackupPath(path string) string {
 	}
 }
 
+// kiloRtkPluginSource: the $ template interpolations (${rtk}, ${command})
+// are escaped by Bun's shell runtime, so paths/commands containing spaces
+// or metacharacters are passed as single arguments. Do not add explicit
+// quotes around the interpolations; Bun would treat them as literal text.
 func kiloRtkPluginSource(executable string) string {
 	source := strings.Replace(kiloRtkPlugin, "RTK_PATH_PLACEHOLDER", strconv.Quote(executable), 1)
 	return strings.Replace(source, "KILO_COMMAND_TEMPLATE", "`"+"${rtk} rtk-rewrite -- ${command}"+"`", 1)
@@ -515,7 +519,7 @@ export const ToklessRtkPlugin = async () => ({
     const command = output?.args?.command
     if (typeof command !== "string") return
     const rewritten = await new Promise<string>((resolve) => {
-      const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
       let stdout = ""
       child.stdout.setEncoding("utf8")
       child.stdout.on("data", (chunk) => { stdout += chunk })
@@ -595,7 +599,7 @@ export default { id: "tokless-rtk", async setup(ctx: any) {
     try {
       const { spawn } = await import("node:child_process")
       const rewritten = await new Promise<string>((resolve) => {
-        const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+        const child = spawn(TOKLESS_BIN, ["rtk-rewrite", "--", command], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
         let stdout = ""
         child.stdout.setEncoding("utf8")
         child.stdout.on("data", (chunk) => { stdout += chunk })
@@ -768,7 +772,7 @@ export default function (pi: any) {
     if (event?.toolName !== "bash" || typeof event?.input?.command !== "string") return
     const command = event.input.command
     try {
-      const result = await pi.exec(TOKLESS_BIN, ["rtk-rewrite", "--", command])
+      const result = await pi.exec(TOKLESS_BIN, ["rtk-rewrite", "--", command], { timeout: 10000 })
       if (result.code !== 0 || typeof result.stdout !== "string") return
       const rewritten = result.stdout.trim()
       if (!rewritten || rewritten === command) return
@@ -941,8 +945,7 @@ func zcodeRtkHookManaged(hook *util.OrderedMap) bool {
 	if !ok || !okCommand || a != "rtk-hook" || b != "zcode" {
 		return false
 	}
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(command, "\\", "/")), ".exe"))
-	return base == "tokless"
+	return util.IsToklessBinary(command)
 }
 
 // zcodeWireRtk installs the managed PreToolUse hook in ZCode config.
@@ -1152,7 +1155,7 @@ export default function (amp: any) {
     if (typeof command !== "string" || command.length === 0) return
     try {
       const { spawnSync } = await import("node:child_process")
-      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
       if (r.status !== 0 || typeof r.stdout !== "string") return
       const rewritten = r.stdout.trim()
       if (!rewritten || rewritten === command) return
@@ -1314,8 +1317,7 @@ func claudeRtkHookManaged(command string) bool {
 	if len(fields) != 3 || fields[1] != "rtk-hook" || fields[2] != "claude" {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(fields[0], "\\", "/")))
-	return base == "tokless" || base == "tokless.exe"
+	return util.IsToklessBinary(fields[0])
 }
 
 func rtkWireDroid() core.AgentFn {
