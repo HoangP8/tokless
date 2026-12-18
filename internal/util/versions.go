@@ -289,7 +289,7 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 		all := map[string]VersionInfo{
 			"rtk":          {Installed: strp("0.43.0"), Latest: strp("0.43.0"), Channel: "github", Present: false},
 			"codegraph":    {Installed: nil, Latest: strp("1.1.6"), Channel: "npm", Present: false},
-			"context-mode": {Installed: nil, Latest: strp("1.0.169"), Channel: "npm", Present: false},
+			"context-mode": {Installed: strp("1.0.169"), Latest: strp("1.0.169"), Channel: "npm", Present: false},
 		"headroom":     {Installed: strp("0.35.0"), Latest: strp("0.35.0"), Channel: "uv", Present: HeadroomInstalled()},
 		"tokless":      {Installed: strp("0.1.0"), Latest: strp("0.1.0"), Channel: "npm", Present: false},
 		"projectmem":   {Installed: strp("0.3.4"), Latest: strp("0.3.4"), Channel: "uv", Present: false},

@@ -37,7 +37,9 @@ func kiloExecutableFixture(t *testing.T, dir, name, kind string) string {
 		if kind == "codegraph" {
 			body = "if [ \"$1\" = \"--version\" ]; then echo codegraph 1.0; fi\n"
 		} else if kind == "rtk-rewrite" {
-			body = "if [ \"$1\" = rewrite ] && [ \"$2\" = \"git status\" ]; then printf 'rtk git status'; exit 3; fi\nexit 3\n"
+			// rtk's own `rewrite` and tokless's `rtk-rewrite --` forms.
+			body = "if [ \"$1\" = rewrite ] && [ \"$2\" = \"git status\" ]; then printf 'rtk git status'; exit 3; fi\n" +
+				"if [ \"$1\" = rtk-rewrite ] && [ \"$2\" = -- ] && [ \"$3\" = \"git status\" ]; then echo 'rtk git status'; exit 0; fi\nexit 3\n"
 		}
 		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 			t.Fatal(err)
@@ -65,6 +67,10 @@ func main() {
 	if ` + strconv.Quote(kind) + ` == "rtk-rewrite" {
 		if len(args) == 2 && args[0] == "rewrite" && args[1] == "git status" {
 			fmt.Print("rtk git status")
+		}
+		if len(args) == 3 && args[0] == "rtk-rewrite" && args[1] == "--" && args[2] == "git status" {
+			fmt.Println("rtk git status")
+			os.Exit(0)
 		}
 		os.Exit(3)
 	}
@@ -371,7 +377,7 @@ func TestKiloRTKPluginRuntime(t *testing.T) {
 	}
 	runner := filepath.Join(t.TempDir(), "runner.ts")
 	script := `const p = (await import(process.argv[2])).default
-const s = await p.server({ $: Bun.$ })
+const s = await p({ $: Bun.$ })
 const hook = s["tool.execute.before"]
 async function run(input, output) { await hook(input, output); return output }
 for (const [name, input, output] of [
