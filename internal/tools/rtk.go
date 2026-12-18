@@ -298,6 +298,10 @@ func kiloForeignBackupPath(path string) string {
 	}
 }
 
+// kiloRtkPluginSource: the $ template interpolations (${rtk}, ${command})
+// are escaped by Bun's shell runtime, so paths/commands containing spaces
+// or metacharacters are passed as single arguments. Do not add explicit
+// quotes around the interpolations; Bun would treat them as literal text.
 func kiloRtkPluginSource(executable string) string {
 	source := strings.Replace(kiloRtkPlugin, "RTK_PATH_PLACEHOLDER", strconv.Quote(executable), 1)
 	return strings.Replace(source, "KILO_COMMAND_TEMPLATE", "`"+"${rtk} rtk-rewrite -- ${command}"+"`", 1)

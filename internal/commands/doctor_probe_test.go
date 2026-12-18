@@ -601,6 +601,14 @@ func TestManagedHookCommandsCline(t *testing.T) {
 	}
 }
 
+func TestExtractClineHookCommandQuotedPath(t *testing.T) {
+	// ShQuote writes ' as '\''; the extracted command must split back to the path.
+	cmd := extractClineHookCommand("exec '/tmp/o'\\''brien/tokless' rtk-hook cline\n")
+	if got := util.SplitCommand(cmd); !reflect.DeepEqual(got, []string{"/tmp/o'brien/tokless", "rtk-hook", "cline"}) {
+		t.Fatalf("cmd %q split to %q", cmd, got)
+	}
+}
+
 func TestProbeAgentRuntimeClaudeBashHostile(t *testing.T) {
 	orig := util.IsWin
 	defer func() { util.IsWin = orig }()
