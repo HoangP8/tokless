@@ -89,7 +89,8 @@ case ":${PATH}:" in
 esac
 
 # Run now, reconnecting the keyboard via /dev/tty so the picker works under a pipe.
-if [ -r /dev/tty ]; then
+# `-r` is true even with no controlling tty; only opening /dev/tty proves it is usable.
+if (: </dev/tty) 2>/dev/null; then
   printf '\n'
   TOKLESS_INSTALLER_RUN=1 "${DEST}/tokless" </dev/tty
 else
