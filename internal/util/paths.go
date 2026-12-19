@@ -325,7 +325,7 @@ func opencodeConfigDirV2() string {
 func EnsureDir(p string) error { return os.MkdirAll(p, 0o755) }
 
 func ReadFileSafe(p string) (string, bool) {
-	b, err := os.ReadFile(p)
+	b, err := ReadFileRetry(p)
 	if err != nil {
 		return "", false
 	}
@@ -387,7 +387,7 @@ func writeFileAtomic(p, content string, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return replaceFile(tmpPath, p)
+	return ReplaceFile(tmpPath, p)
 }
 
 // WriteFileMode writes content, using mode for new files.

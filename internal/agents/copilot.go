@@ -219,7 +219,7 @@ func EnsureCopilotRtkCommandApproval() {
 
 func EnsureCopilotRtkCommandApprovalSafe() error {
 	path := copilotPermissionsFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -679,7 +679,7 @@ func ConfigureCopilotMcpSafe(toolID string) (changed bool, file string, err erro
 	if err := util.EnsureDir(p.Dir); err != nil {
 		return false, p.McpConfig, err
 	}
-	raw, readErr := os.ReadFile(p.McpConfig)
+	raw, readErr := util.ReadFileRetry(p.McpConfig)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return false, p.McpConfig, readErr
 	}
@@ -716,7 +716,7 @@ func RemoveCopilotMcp(toolID string) bool {
 
 func RemoveCopilotMcpSafe(toolID string) (bool, error) {
 	p := util.CopilotPathsResolved()
-	contents, err := os.ReadFile(p.McpConfig)
+	contents, err := util.ReadFileRetry(p.McpConfig)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -787,7 +787,7 @@ func configureCopilotIdeMcpLocked(toolID string) (changed bool, file string, err
 	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
 		return false, path, err
 	}
-	raw, readErr := os.ReadFile(path)
+	raw, readErr := util.ReadFileRetry(path)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return false, path, readErr
 	}
@@ -924,7 +924,7 @@ func RemoveCopilotIdeMcpSafe(toolID string) (bool, error) {
 
 func removeCopilotIdeMcpLocked(toolID string) (bool, error) {
 	path := copilotIdeMcpFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -1075,7 +1075,7 @@ func SyncCopilotIdeInstructionsSafe() error {
 
 func syncCopilotIdeInstructionsLocked() error {
 	cliPath := util.CopilotPathsResolved().Instructions
-	contents, err := os.ReadFile(cliPath)
+	contents, err := util.ReadFileRetry(cliPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

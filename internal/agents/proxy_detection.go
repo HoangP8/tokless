@@ -79,7 +79,7 @@ func proxyDetection(id, detail string, state ProxyConfigState) ProxyDetection {
 }
 
 func readProxyConfig(path string) (string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := util.ReadFileRetry(path)
 	return string(raw), err
 }
 
