@@ -155,7 +155,7 @@ func fileParts(raw string) (head []string, blocks []managedSection, tail []strin
 			for _, text := range util.ManagedSectionTexts(owner) {
 				exact := sectionLines(text, lines[i])
 				if len(exact) > 0 && len(blockLines) > len(exact) &&
-					strings.Join(blockLines[:len(exact)], "\n") == strings.Join(exact, "\n") &&
+					trimLineEnds(strings.Join(blockLines[:len(exact)], "\n")) == trimLineEnds(strings.Join(exact, "\n")) &&
 					strings.TrimSpace(strings.Join(blockLines[len(exact):], "\n")) != "" {
 					tail = append(tail, blockLines[len(exact):]...)
 					blockLines = blockLines[:len(exact)]
@@ -217,7 +217,7 @@ func claimedHeadings(lines []string) map[int]string {
 // headingOwner returns the owner for a marker line and whether it is the
 // current canonical marker (vs a legacy alias).
 func headingOwner(line string) (string, bool) {
-	line = strings.TrimRight(line, "\r")
+	line = strings.TrimRight(line, " \t\r")
 	for _, o := range util.ToklessOwners {
 		if line == util.SectionsByOwner[o] {
 			return o, true
@@ -252,7 +252,7 @@ func sectionMatchesAt(lines []string, start int, owner string) bool {
 		return false
 	}
 	for j, want := range exact {
-		if strings.TrimRight(lines[start+j], "\r") != want {
+		if strings.TrimRight(lines[start+j], " \t\r") != strings.TrimRight(want, " \t\r") {
 			return false
 		}
 	}
@@ -337,11 +337,11 @@ func writeOwnerInPath(path, cur, owner string) bool {
 	if containsOwner(owners, owner) {
 		sortOwnersByRegistry(owners)
 		want := strings.TrimRight(util.ToklessAgentBody(owners), "\n")
-		current := joinManagedBlocks(blocks)
-		if current == want {
+		next := joinFile(head, want, tail)
+		if trimLineEnds(next) == trimLineEnds(cur) {
 			return false
 		}
-		return write(joinFile(head, want, tail)) == nil
+		return write(next) == nil
 	}
 	owners = append(owners, owner)
 	sortOwnersByRegistry(owners)
@@ -497,29 +497,38 @@ func removeOwnerAtPath(path, owner string) {
 func hasOwnerInRaw(raw, owner string) bool {
 	cleaned := stripLegacy(raw)
 	_, blocks, _ := fileParts(cleaned)
-	want := util.ManagedSectionText(owner)
-	if want == "" {
+	var owned []managedSection
+	for _, b := range blocks {
+		if b.owner == owner {
+			owned = append(owned, b)
+		}
+	}
+	// tokless writes one block per owner; a second block is tampering.
+	if len(owned) != 1 {
 		return false
 	}
-	for _, b := range blocks {
-		if b.owner != owner {
-			continue
-		}
-		got := strings.TrimRight(strings.Join(b.lines, "\n"), " \t\n")
-		// Legacy headings verify only when the body is exactly the managed
-		// text; a user section that merely shares a generic heading
-		// (e.g. "## Style") must not report healthy.
-		if got == want || strings.HasPrefix(got, want+"\n") {
+	got := trimLineEnds(strings.Join(owned[0].lines, "\n"))
+	// Any text tokless shipped in a release is healthy: an older install is
+	// refreshed by update, not reported broken. Legacy headings verify only
+	// when the body is exactly a managed text; a user section that merely
+	// shares a generic heading (e.g. "## Style") must not report healthy.
+	for _, text := range util.ManagedSectionTexts(owner) {
+		// Swap in the block's own heading so canonical and legacy headings both match.
+		if got == trimLineEnds(strings.Join(sectionLines(text, owned[0].lines[0]), "\n")) {
 			return true
-		}
-		if len(b.lines) > 0 {
-			legacy := b.lines[0] + strings.TrimPrefix(want, util.SectionsByOwner[owner])
-			if got == legacy || strings.HasPrefix(got, legacy+"\n") {
-				return true
-			}
 		}
 	}
 	return false
+}
+
+// trimLineEnds drops trailing spaces, tabs and CRs from each line, so an
+// editor that strips whitespace does not change what tokless matches.
+func trimLineEnds(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " \t\r")
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }
 
 // HasOwnerSection reports whether a managed section for owner is present,
@@ -528,7 +537,8 @@ func hasOwnerInRaw(raw, owner string) bool {
 // managed-text match, so a present block is a section tokless wrote -
 // possibly with a stale body from an older release, which is exactly what
 // resync refreshes. HasOwner is the stricter health check: it additionally
-// requires the current managed content. Presence gates resync and unwire
+// requires an intact released managed text (tampered, truncated or duplicated
+// blocks fail). Presence gates resync and unwire
 // (the WiredAnyFor manifests); it never reports health on its own.
 func HasOwnerSection(agent, owner string) bool {
 	path := instructionPath(agent)
@@ -560,7 +570,7 @@ func hasOwnerSectionInRaw(raw, owner string) bool {
 func ownersFromBlocks(blocks []managedSection) []string {
 	var out []string
 	for _, b := range blocks {
-		if b.owner == "principles" {
+		if b.owner == "principles" || containsOwner(out, b.owner) {
 			continue
 		}
 		out = append(out, b.owner)

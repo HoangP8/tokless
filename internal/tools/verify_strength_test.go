@@ -32,7 +32,7 @@ func TestHasOwnerRequiresManagedContent(t *testing.T) {
 	}
 }
 
-func TestPiRtkExtensionValidRequiresExactContent(t *testing.T) {
+func TestPiRtkWiredTrueRequiresExactContent(t *testing.T) {
 	// Hermetic on a clean machine (no tokless installed): sandboxed home
 	// (TOKLESS_TEST=1 via setupHome), empty PATH, and a pinned persisted
 	// executable, so ToklessPersistedAbs never depends on the host install.
@@ -69,6 +69,8 @@ func TestPiRtkExtensionValidRequiresExactContent(t *testing.T) {
 func TestPiCodegraphExtensionRequiresExactContent(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	util.PinToklessPersisted(filepath.Join(dir, "tokless"))
+	t.Cleanup(func() { util.PinToklessPersisted("") })
 	p := piCodegraphIndexPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
@@ -121,5 +123,80 @@ func TestHasOwnerSectionDetectsStaleCanonicalBody(t *testing.T) {
 	user := "## Style\n\nmy own style notes\n"
 	if hasOwnerInRaw(user, "caveman") || hasOwnerSectionInRaw(user, "caveman") {
 		t.Fatal("user generic-heading section reported as caveman")
+	}
+}
+
+func TestHasOwnerRejectsDuplicateBlock(t *testing.T) {
+	block := util.ManagedSectionText("caveman")
+	if !hasOwnerInRaw(block+"\n", "caveman") {
+		t.Fatal("single caveman block not recognised")
+	}
+	if hasOwnerInRaw(block+"\n\n"+block+"\n", "caveman") {
+		t.Fatal("duplicated caveman block reported healthy")
+	}
+}
+
+func TestHasOwnerAcceptsReleasedText(t *testing.T) {
+	for _, text := range util.ManagedSectionTexts("codegraph") {
+		if !hasOwnerInRaw(text+"\n", "codegraph") {
+			t.Fatalf("released codegraph text not recognised:\n%s", text)
+		}
+	}
+}
+
+func TestWriteOwnerSecondWriteIsNoop(t *testing.T) {
+	setupHome(t)
+	path := instructionPath("claude")
+	WriteOwner("claude", "caveman")
+	WriteOwner("claude", "ponytail")
+	before, _ := util.ReadFileSafe(path)
+	if WriteOwner("claude", "caveman") || WriteOwner("claude", "ponytail") {
+		t.Fatal("second write of a healthy file reported a change")
+	}
+	util.WriteFile(path, strings.ReplaceAll(before, "\n", "\r\n"))
+	if WriteOwner("claude", "caveman") || WriteOwner("claude", "ponytail") {
+		t.Fatal("second write of a healthy CRLF file reported a change")
+	}
+	if after, _ := util.ReadFileSafe(path); after != strings.ReplaceAll(before, "\n", "\r\n") {
+		t.Fatal("second write changed a healthy file")
+	}
+}
+
+func TestHasOwnerToleratesTrailingWhitespace(t *testing.T) {
+	drifted := strings.ReplaceAll(util.ManagedSectionText("ponytail"), "\n", "  \n")
+	if !hasOwnerInRaw(drifted+"\n", "ponytail") {
+		t.Fatal("block with trailing spaces reported tampered")
+	}
+}
+
+func TestWriteOwnerKeepsUserTailAfterDriftedBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	cur := strings.ReplaceAll(util.ManagedSectionText("ponytail"), "\n", "  \n") + "\n\nkeep this note\n"
+	writeOwnerInPath(path, cur, "ponytail")
+	got, _ := util.ReadFileSafe(path)
+	if n := strings.Count(got, util.SectionsByOwner["ponytail"]); n != 1 {
+		t.Fatalf("drifted ponytail block written %d times, want 1", n)
+	}
+	if !strings.Contains(got, "keep this note") {
+		t.Fatal("user text after a whitespace-drifted block was dropped")
+	}
+}
+
+func TestOwnersFromBlocksSkipsRepeatedOwner(t *testing.T) {
+	cavemanText := util.ManagedSectionText("caveman")
+	ponytailText := util.ManagedSectionText("ponytail")
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"single", cavemanText + "\n", "caveman"},
+		{"duplicated", cavemanText + "\n\n" + cavemanText + "\n", "caveman"},
+		{"two owners", cavemanText + "\n\n" + ponytailText + "\n", "caveman,ponytail"},
+	} {
+		_, blocks, _ := fileParts(stripLegacy(tc.raw))
+		if got := strings.Join(ownersFromBlocks(blocks), ","); got != tc.want {
+			t.Errorf("%s: owners %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

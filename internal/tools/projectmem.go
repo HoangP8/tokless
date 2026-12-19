@@ -1036,7 +1036,7 @@ func projectmemRuleFileWired(agent string) bool {
 	if agent == "cursor" {
 		return agents.CursorMcpHas("projectmem")
 	}
-	return HasOwner(agent, "projectmem")
+	return HasOwnerSection(agent, "projectmem")
 }
 
 // projectmemGitExclude adds rel to .git/info/exclude when missing.
