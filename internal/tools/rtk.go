@@ -1401,6 +1401,7 @@ var rtk = &core.ToolManifest{
 	InstallHint: "Prebuilt binary from GitHub releases (no Rust required).",
 	Channel:     core.ChannelGitHub,
 	Install:     rtkEnsureInstalled,
+	Usable:      func() bool { return util.ResolveRtkBin() != "" },
 	WireFor: map[string]core.AgentFn{
 		"claude":    rtkWireClaude(),
 		"opencode":  rtkWireOpenCode(),

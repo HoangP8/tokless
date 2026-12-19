@@ -73,6 +73,7 @@ type ToolManifest struct {
 	WiredAnyFor     map[string]VerifyFn
 	IndexProject    func(dir string, opts RunOpts) (bool, error)
 	IndexReady      func() bool
+	Usable          func() bool
 }
 
 // registries are global and populated at startup by agents/tools packages.

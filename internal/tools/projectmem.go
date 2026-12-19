@@ -1285,6 +1285,7 @@ var projectmem = &core.ToolManifest{
 	Install:      projectmemEnsureInstalled,
 	IndexProject: projectmemIndexProject,
 	IndexReady:   func() bool { return isTest() || util.Which("pjm") != "" },
+	Usable:       func() bool { return util.Which("pjm") != "" && util.Which("pjm-mcp") != "" },
 	WireFor:      map[string]core.AgentFn{},
 	UnwireFor:    map[string]core.AgentFn{},
 	VerifyFor:    map[string]core.VerifyFn{},
