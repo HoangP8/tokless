@@ -1647,7 +1647,7 @@ var rtk = &core.ToolManifest{
 	WiredAnyFor: rtkWiredAny,
 	OwnedFor:    rtkOwned,
 	VerifyFor: map[string]core.VerifyFn{
-		"amp": func() *bool { return core.BoolPtr(ampRtkVerify() && agents.AmpRtkPermissionsWired()) },
+		"amp": func() *bool { return core.BoolPtr(ampRtkVerify()) },
 		"zcode": func() *bool {
 			return core.BoolPtr(zcodeRtkVerify(true))
 		},

@@ -37,6 +37,19 @@ func kiloHasOwnerSection(owner string) bool {
 	return path != "" && hasOwnerSectionAtPath(path, owner)
 }
 
+// ownerSectionGate is the loose presence gate (resync/unwire) for owner on agent.
+// A claimed section counts even when its body is stale, so resync re-wires and
+// refreshes it instead of skipping it as unwired.
+func ownerSectionGate(agent, owner string) core.VerifyFn {
+	return func() *bool {
+		v := HasOwnerSection(agent, owner)
+		if agent == "kilo" {
+			v = kiloHasOwnerSection(owner)
+		}
+		return &v
+	}
+}
+
 func principlesWireFor(agent string) core.AgentFn {
 	return func(opts core.RunOpts) (bool, error) {
 		if opts.DryRun {
@@ -149,26 +162,11 @@ var principles = &core.ToolManifest{
 		"dsh":   func() *bool { v := principlesVerifyFor("dsh")(); return &v },
 		"zcode": func() *bool { v := principlesVerifyFor("zcode")(); return &v },
 	},
-	// WiredAnyFor is the loose presence gate (resync/unwire): a claimed
-	// principles section counts even when its body is stale, so resync
-	// re-wires and refreshes it instead of skipping it as unwired.
-	WiredAnyFor: map[string]core.VerifyFn{
-		"claude":      func() *bool { return core.BoolPtr(HasOwnerSection("claude", "principles")) },
-		"opencode":    func() *bool { return core.BoolPtr(HasOwnerSection("opencode", "principles")) },
-		"opencode2":   func() *bool { return core.BoolPtr(HasOwnerSection("opencode2", "principles")) },
-		"codex":       func() *bool { return core.BoolPtr(HasOwnerSection("codex", "principles")) },
-		"antigravity": func() *bool { return core.BoolPtr(HasOwnerSection("antigravity", "principles")) },
-		"copilot":     func() *bool { return core.BoolPtr(HasOwnerSection("copilot", "principles")) },
-		"kilo":        func() *bool { return core.BoolPtr(kiloHasOwnerSection("principles")) },
-		"cline":       func() *bool { return core.BoolPtr(HasOwnerSection("cline", "principles")) },
-		"droid":       func() *bool { return core.BoolPtr(HasOwnerSection("droid", "principles")) },
-		"grok":        func() *bool { return core.BoolPtr(HasOwnerSection("grok", "principles")) },
-		"pi":          func() *bool { return core.BoolPtr(HasOwnerSection("pi", "principles")) },
-		"omp":         func() *bool { return core.BoolPtr(HasOwnerSection("omp", "principles")) },
-		"amp":         func() *bool { return core.BoolPtr(HasOwnerSection("amp", "principles")) },
-		"kimi":        func() *bool { return core.BoolPtr(HasOwnerSection("kimi", "principles")) },
-		"cmd":         func() *bool { return core.BoolPtr(HasOwnerSection("cmd", "principles")) },
-		"dsh":         func() *bool { return core.BoolPtr(HasOwnerSection("dsh", "principles")) },
-		"zcode":       func() *bool { return core.BoolPtr(HasOwnerSection("zcode", "principles")) },
-	},
+	WiredAnyFor: map[string]core.VerifyFn{},
+}
+
+func init() {
+	for agent := range principles.VerifyFor {
+		principles.WiredAnyFor[agent] = ownerSectionGate(agent, "principles")
+	}
 }

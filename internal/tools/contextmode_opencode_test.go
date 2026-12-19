@@ -370,6 +370,44 @@ func TestCtxUnwireOpenCode(t *testing.T) {
 	}
 }
 
+// A duplicated or edited context-mode block is still tokless's: the resync
+// gate must see it, and unwire must remove both the plugin and the block.
+func TestCtxUnwireOpenCodeDriftedBlock(t *testing.T) {
+	block := util.ManagedSectionText("context-mode")
+	for _, tc := range []struct {
+		name  string
+		drift string
+	}{
+		{"duplicated", block + "\n\n" + block + "\n"},
+		{"edited", strings.Replace(block, "\n", "\nuser edit\n", 1) + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := ocSetup(t, false, `{"plugin":["context-mode@2.0.2","keep@1"]}`)
+			WriteOwner("opencode", "context-mode")
+			inst := instructionPath("opencode")
+			if err := util.WriteFile(inst, tc.drift); err != nil {
+				t.Fatal(err)
+			}
+			if HasOwner("opencode", "context-mode") {
+				t.Fatal("drifted block reported healthy")
+			}
+			if !HasOwnerSection("opencode", "context-mode") || !ctxWiredAnyOpenCodeShape(false) {
+				t.Fatal("drifted block not seen as present; resync would skip it")
+			}
+			ok, err := ctxUnwireOpenCodeShape(core.RunOpts{}, false)
+			if err != nil || !ok {
+				t.Fatalf("unwire ok=%v err=%v", ok, err)
+			}
+			if got := ocStrings(ocCfg(t, path), "plugin"); !reflect.DeepEqual(got, []string{"keep@1"}) {
+				t.Fatalf("plugin = %v, want only keep@1", got)
+			}
+			if raw, _ := util.ReadFileSafe(inst); strings.Contains(raw, util.SectionsByOwner["context-mode"]) {
+				t.Fatal("context-mode block left after unwire")
+			}
+		})
+	}
+}
+
 func TestCtxOpenCodeWiredStates(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

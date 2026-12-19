@@ -317,12 +317,7 @@ func codegraphVerifyExtras(agent string) bool {
 	case "cursor":
 		return agents.HasCursorCodegraphIndexHook() && agents.HasCursorMcpPermissions("codegraph")
 	}
-	// Agents without a case above have no extra surface beyond the MCP
-	// entry: the strict mcpHas gate in codegraphVerify already requires
-	// the entry tokless wrote, so there is nothing further to check.
-	// The owner block is an additional surface only for the agents whose
-	// case requires it (antigravity/copilot/droid/pi above, and
-	// omp/grok/kilo/cline, mirroring projectmemVerify).
+	// Other agents: the MCP entry gate in codegraphVerify is the whole check.
 	return true
 }
 
@@ -504,8 +499,12 @@ func piCodegraphIndexPath() string {
 }
 
 func writePiCodegraphIndexExtension() {
+	exe := util.ToklessPersistedAbs()
+	if exe == "" {
+		return
+	}
 	_ = os.MkdirAll(filepath.Dir(piCodegraphIndexPath()), 0o755)
-	_ = util.WriteFile(piCodegraphIndexPath(), piCodegraphIndexSource(util.ToklessAbs()))
+	_ = util.WriteFile(piCodegraphIndexPath(), piCodegraphIndexSource(exe))
 }
 
 func piCodegraphIndexSource(tokless string) string {
@@ -514,8 +513,9 @@ func piCodegraphIndexSource(tokless string) string {
 }
 
 func piCodegraphIndexExtensionPresent() bool {
+	exe := util.ToklessPersistedAbs()
 	raw, ok := util.ReadFileSafe(piCodegraphIndexPath())
-	return ok && raw == piCodegraphIndexSource(util.ToklessAbs())
+	return exe != "" && ok && raw == piCodegraphIndexSource(exe)
 }
 
 func codegraphWire(agent string) core.AgentFn {

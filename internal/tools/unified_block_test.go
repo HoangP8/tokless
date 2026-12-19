@@ -128,7 +128,8 @@ func TestUnifiedBody_PerToolUnwirePreservesOtherOwners(t *testing.T) {
 		for _, tool := range []string{"caveman", "ponytail"} {
 			t.Run(agent+"/"+tool, func(t *testing.T) {
 				for _, owner := range []string{"codegraph", "context-mode"} {
-					if !WriteOwner(agent, owner) {
+					WriteOwner(agent, owner)
+					if !HasOwner(agent, owner) {
 						t.Fatalf("write %s owner", owner)
 					}
 				}
