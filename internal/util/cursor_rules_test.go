@@ -112,7 +112,7 @@ func TestInstallCursorProjectRulesRequiresWorkspace(t *testing.T) {
 	}
 }
 
-func TestInstallCursorProjectRulesRefusesDanglingSymlink(t *testing.T) {
+func TestInstallCursorProjectRulesSkipsDanglingSymlink(t *testing.T) {
 	workspace := t.TempDir()
 	rulesDir := filepath.Join(workspace, ".cursor", "rules")
 	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
@@ -123,18 +123,21 @@ func TestInstallCursorProjectRulesRefusesDanglingSymlink(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if ok, err := InstallCursorProjectRules(workspace, false, nil); err == nil || ok {
-		t.Fatalf("dangling symlink accepted: ok=%v err=%v", ok, err)
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err != nil || !ok {
+		t.Fatalf("dangling symlink aborted install: ok=%v err=%v", ok, err)
 	}
 	if _, err := os.Stat(outside); !os.IsNotExist(err) {
 		t.Fatal("target outside workspace was created")
 	}
+	if _, err := os.Stat(filepath.Join(rulesDir, CursorProjectRuleSpecs()[1].Filename)); err != nil {
+		t.Fatalf("rule after dangling symlink not installed: %v", err)
+	}
 }
 
-func TestCreateCursorRuleFileAtomicNoReplace(t *testing.T) {
+func TestCreateCursorRuleFileNoReplace(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rule.mdc")
-	if err := createCursorRuleFile(dir, path, "content"); err != nil {
+	if err := createCursorRuleFile(path, "content"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "content" {
@@ -148,7 +151,7 @@ func TestCreateCursorRuleFileAtomicNoReplace(t *testing.T) {
 		t.Fatalf("temp leftover: %v", entries)
 	}
 	// Second create must refuse, not overwrite.
-	if err := createCursorRuleFile(dir, path, "other"); !os.IsExist(err) {
+	if err := createCursorRuleFile(path, "other"); !os.IsExist(err) {
 		t.Fatalf("second create err = %v, want IsExist", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "content" {
@@ -160,7 +163,7 @@ func TestCreateCursorRuleFileAtomicNoReplace(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if err := createCursorRuleFile(dir, link, "content"); !os.IsExist(err) {
+	if err := createCursorRuleFile(link, "content"); !os.IsExist(err) {
 		t.Fatalf("planted symlink err = %v, want IsExist", err)
 	}
 	if _, err := os.Stat(outside); !os.IsNotExist(err) {
