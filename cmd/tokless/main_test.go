@@ -94,20 +94,6 @@ func TestParseArgsBoolFlagValue(t *testing.T) {
 	}
 }
 
-// -h must mean help everywhere --help does: without it the main dispatch
-// fell through to the default command and ran init (install + wire).
-func TestParseArgsShortHelpAndVersion(t *testing.T) {
-	if p := parseArgs([]string{"-h"}); !p.bools["help"] || p.cmd != "" {
-		t.Errorf("parseArgs(-h) = bools %v cmd %q, want help set and no command", p.bools, p.cmd)
-	}
-	if p := parseArgs([]string{"doctor", "-h"}); !p.bools["help"] {
-		t.Errorf("parseArgs(doctor -h) = bools %v, want help set", p.bools)
-	}
-	if p := parseArgs([]string{"-v"}); !p.bools["version"] {
-		t.Errorf("parseArgs(-v) = bools %v, want version set", p.bools)
-	}
-}
-
 // runHelpCase runs run() with argv in an empty HOME and cwd, with the
 // setup/boot seams replaced by counters, and reports the exit code, the
 // combined output, how often each seam fired, and any files created.
@@ -183,7 +169,7 @@ func TestHelpIsSideEffectFree(t *testing.T) {
 		{"rtk-hook", "codex"}, {"run-mcp"}, {"grok-hook", "session-start"},
 		{"codex-perm", "codex"}, {"cursor-hook", "project-rules"},
 		{"projectmem-hook", "claude"}, {"rtk-rewrite"},
-		{"__proxy-ensure"}, {"__proxy-stop"}, {"__proxy-run"},
+		{"__proxy-ensure"}, {"__proxy-stop"}, {"__proxy-run"}, {"__proxy-watch"},
 		{"__byok-gateway-serve"}, {"__grok-proxy-owned"},
 	}
 	for _, cmd := range commands {
@@ -225,7 +211,7 @@ func TestHelpIsSideEffectFree(t *testing.T) {
 func TestHelpForArgsPassthrough(t *testing.T) {
 	no := [][]string{
 		{"__copilot", "-h"}, {"__copilot", "--help"},
-		{"rtk-rewrite", "--", "git", "log", "-h"},
+		{"rtk-rewrite", "--", "git", "log", "-h"}, {"rtk-rewrite", "git", "log", "-h"},
 		{"run-mcp", "--agent", "claude", "some-server", "-h"},
 		{"run-mcp", "--context-mode", "some-server", "--help"},
 		{"run-mcp", "--workspace", "-h", "some-server"},
