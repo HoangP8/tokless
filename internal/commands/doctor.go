@@ -105,6 +105,8 @@ func toolConfigLocation(agentID, toolID string) (path, key string) {
 }
 
 func RunDoctor(offline, fix bool) int {
+	util.VersionCacheReadOnly = true
+	defer func() { util.VersionCacheReadOnly = false }()
 	cmdHeader("doctor", "health check")
 
 	toolManifests := core.ListTools()
@@ -298,8 +300,10 @@ func RunDoctor(offline, fix bool) int {
 // can be intentional, and there is no per-agent opt-out to silence them.
 func doctorExitCode(reports []agentReport) int {
 	for _, r := range reports {
-		if len(r.runtime) > 0 {
-			return 1
+		for _, issue := range r.runtime {
+			if !issue.timeout {
+				return 1
+			}
 		}
 	}
 	return 0

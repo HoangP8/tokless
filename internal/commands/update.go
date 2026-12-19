@@ -44,6 +44,8 @@ func updateScope(opts InitOptions) ([]*core.ToolManifest, error) {
 }
 
 func RunUpdate(opts InitOptions) int {
+	util.VersionCacheReadOnly = opts.DryRun
+	defer func() { util.VersionCacheReadOnly = false }()
 	scope, err := updateScope(opts)
 	if err != nil {
 		util.L.Err(err.Error())
@@ -428,10 +430,7 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts, staleOnly boo
 				done, e = wire(ro)
 				return nil
 			})
-			if e == nil && !done {
-				e = fmt.Errorf("wire %s for %s reported not-ok", tool.ID, agent.ID)
-			}
-			if e == nil && staleOnly && staleWiring(tool, agent.ID) {
+			if e == nil && staleOnly && (!done || staleWiring(tool, agent.ID)) {
 				e = fmt.Errorf("repair did not take effect")
 			}
 			if e != nil {

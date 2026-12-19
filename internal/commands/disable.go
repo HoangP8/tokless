@@ -260,7 +260,11 @@ func disableImpl(opts InitOptions, removeTools bool, verb string) int {
 	}
 	util.L.Raw("")
 	if opts.DryRun {
-		verb = "[dry-run] Would " + map[bool]string{true: "uninstall", false: "disable"}[opts.Uninstall]
+		if opts.Uninstall {
+			verb = "[dry-run] Would uninstall"
+		} else {
+			verb = "[dry-run] Would disable"
+		}
 	}
 	util.L.Raw("  " + util.C.Green(util.Sym.Check) + " " + verb + " " + util.C.Bold(joinComma(toolLabels)) +
 		util.C.Gray(" from ") + util.C.Bold(joinComma(labels)) + ".")

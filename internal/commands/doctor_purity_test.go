@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -29,8 +30,8 @@ func TestAgentTreeRowWarnsWhenUnwired(t *testing.T) {
 	}
 }
 
-// Resync must skip agents without a verifier and surface wire !ok as error.
-func TestResyncWiringSkipsUnverifiableAndReportsNotOk(t *testing.T) {
+// Resync must skip agents without a verifier.
+func TestResyncWiringSkipsUnverifiable(t *testing.T) {
 	ctxAgentEnv(t, true)
 	seedAgentInstalled(t, "opencode")
 	if !core.GetAgent("opencode").Detect().Installed {
@@ -46,12 +47,27 @@ func TestResyncWiringSkipsUnverifiableAndReportsNotOk(t *testing.T) {
 	if _, errs := resyncWiringOpts([]*core.ToolManifest{tool}, core.RunOpts{}, false); called || len(errs) != 0 {
 		t.Fatalf("no-verifier agent must be skipped: called=%v errs=%v", called, errs)
 	}
-	tool.VerifyFor = map[string]core.VerifyFn{
-		"opencode": func() *bool { return core.BoolPtr(true) },
+}
+
+// A user-owned context-mode entry makes WiredAnyFor true but the wire refuses;
+// a full resync must not treat that refusal as an error.
+func TestResyncWiringIgnoresUserOwnedClaudeEntry(t *testing.T) {
+	t.Setenv("TOKLESS_TEST", "1")
+	ctxAgentEnv(t, false)
+	seedAgentInstalled(t, "claude")
+	if !core.GetAgent("claude").Detect().Installed {
+		t.Skip("claude not detected in this environment")
 	}
-	_, errs := resyncWiringOpts([]*core.ToolManifest{tool}, core.RunOpts{}, false)
-	if !called || errs["fake-tool"] == nil {
-		t.Fatalf("wire !ok must surface as error: called=%v errs=%v", called, errs)
+	cfg := `{"mcpServers":{"context-mode":{"command":"/opt/user/bin/context-mode"}}}`
+	if err := os.WriteFile(util.ClaudeCodePaths().GlobalJSON, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := core.GetTool("context-mode")
+	if ctx == nil {
+		t.Fatal("context-mode tool not registered")
+	}
+	if _, errs := resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{Upgrade: true}, false); len(errs) != 0 {
+		t.Fatalf("user-owned claude entry must not error: %v", errs)
 	}
 }
 
@@ -66,7 +82,8 @@ func TestDoctorExitCodeOnlyRuntimeIssuesFail(t *testing.T) {
 		{"none", nil, 0},
 		{"wired", []agentReport{{installed: true, wired: true}}, 0},
 		{"intentionally unwired", []agentReport{{installed: true, missing: []string{"RTK", "CodeGraph"}}}, 0},
-		{"runtime broken", []agentReport{{installed: true, runtime: []runtimeIssue{{kind: "hook", detail: "hook timed out"}}}}, 1},
+		{"runtime broken", []agentReport{{installed: true, runtime: []runtimeIssue{{kind: "hook", detail: "hook binary not found"}}}}, 1},
+		{"hook timeout", []agentReport{{installed: true, runtime: []runtimeIssue{{kind: "hook", detail: "hook timed out", timeout: true}}}}, 0},
 		{"unwired plus broken", []agentReport{{installed: true, missing: []string{"RTK"}}, {installed: true, runtime: []runtimeIssue{{kind: "mcp"}}}}, 1},
 	}
 	for _, tc := range cases {

@@ -36,6 +36,10 @@ var ensureSessionBoot = headroompkg.EnsureProxyUp
 // (run-mcp, rtk-hook variants, codex-perm, codegraph-index hooks, cursor
 // project-rules) that may carry agent traffic through the headroom proxy.
 func isSessionBootArg(args []string) bool {
+	// Doctor probes run hooks with empty stdin; a probe must never boot the proxy.
+	if os.Getenv("TOKLESS_DOCTOR_PROBE") == "1" {
+		return false
+	}
 	switch {
 	case len(args) >= 2 && args[0] == "run-mcp",
 		len(args) >= 2 && args[0] == "rtk-hook",

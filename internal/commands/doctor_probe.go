@@ -18,8 +18,9 @@ import (
 )
 
 type runtimeIssue struct {
-	kind   string
-	detail string
+	kind    string
+	detail  string
+	timeout bool
 }
 
 // probeAgentRuntime checks that wired hook/MCP commands can actually resolve
@@ -27,7 +28,7 @@ func probeAgentRuntime(agentID string) []runtimeIssue {
 	var out []runtimeIssue
 	for _, cmd := range managedHookCommands(agentID) {
 		if detail := probeHookCommand(cmd); detail != "" {
-			out = append(out, runtimeIssue{kind: "hook", detail: detail})
+			out = append(out, runtimeIssue{kind: "hook", detail: detail, timeout: strings.HasPrefix(detail, "hook timed out:")})
 		}
 	}
 	for _, file := range managedRuntimeFiles(agentID) {
@@ -120,14 +121,25 @@ func isToklessManagedHook(fields []string) bool {
 }
 
 // liveHook runs the hook with empty stdin. tokless rtk-hook exits 0 on empty input.
+// The hook may be an older tokless without the probe gate, so it runs with every
+// home and cache env var pointed at a scratch dir and cannot write the user's state.
 func liveHook(fields []string) string {
 	exe, err := lookExe(fields[0])
 	if err != "" {
 		return "hook not runnable: " + shortPath(fields[0])
 	}
+	scratch, mkErr := os.MkdirTemp("", "tokless-probe-")
+	if mkErr != nil {
+		return "hook probe skipped: " + mkErr.Error()
+	}
+	defer os.RemoveAll(scratch)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, fields[1:]...)
+	cmd.Env = append(os.Environ(), "TOKLESS_DOCTOR_PROBE=1")
+	for _, k := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		cmd.Env = append(cmd.Env, k+"="+scratch)
+	}
 	cmd.Stdin = bytes.NewReader(nil)
 	var stderr util.CappedBuffer
 	cmd.Stdout = io.Discard
