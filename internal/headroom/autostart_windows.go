@@ -33,9 +33,9 @@ func schtasksRun(combined bool, args ...string) ([]byte, error) {
 	util.HideWindow(cmd) // GUI/agent contexts: no console flash per probe
 	cmd.WaitDelay = time.Second
 	if combined {
-		return cmd.CombinedOutput()
+		return util.CappedCombinedOutput(cmd)
 	}
-	return cmd.Output()
+	return util.CappedOutput(cmd)
 }
 
 const proxyAutostartMechanism = `Task Scheduler task "` + proxyAutostartTask + `"`

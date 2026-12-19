@@ -303,7 +303,7 @@ func runDoctorCommandTimeout(d time.Duration, binary string, args ...string) (st
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	util.HideWindow(cmd)
-	out, err := cmd.Output()
+	out, err := util.CappedOutput(cmd)
 	return strings.TrimSpace(string(out)), err
 }
 

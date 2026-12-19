@@ -3,6 +3,7 @@ package util
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,56 @@ type RunOptions struct {
 	Ctx     context.Context
 }
 
+// maxCaptureBytes bounds each captured stream. A chatty or hung child
+// (npm install spew, a server printing in a loop) must not OOM the parent;
+// output past the cap is drained and discarded so the child never blocks
+// on a full pipe, and a truncation marker is appended.
+const maxCaptureBytes = 10 << 20 // 10 MiB
+
+// CappedBuffer holds at most maxCaptureBytes of a child's output.
+type CappedBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *CappedBuffer) Write(p []byte) (int, error) {
+	if room := maxCaptureBytes - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			b.buf.Write(p[:room])
+			b.truncated = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil // always consume: draining prevents pipe deadlock
+}
+
+func (b *CappedBuffer) String() string {
+	if b.truncated {
+		return b.buf.String() + fmt.Sprintf("\n[tokless: output truncated at %d MiB]", maxCaptureBytes>>20)
+	}
+	return b.buf.String()
+}
+
+// CappedOutput is exec.Cmd.Output with stdout capped at maxCaptureBytes.
+// Stderr discarded; ExitError.Stderr not set.
+func CappedOutput(c *exec.Cmd) ([]byte, error) {
+	var out CappedBuffer
+	c.Stdout = &out
+	err := c.Run()
+	return []byte(out.String()), err
+}
+
+// CappedCombinedOutput is exec.Cmd.CombinedOutput with output capped at maxCaptureBytes.
+func CappedCombinedOutput(c *exec.Cmd) ([]byte, error) {
+	var out CappedBuffer
+	c.Stdout, c.Stderr = &out, &out
+	err := c.Run()
+	return []byte(out.String()), err
+}
+
 // Run executes a command; Capture pipes stdio, Quiet discards it, else inherit.
 func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	c := exec.Command(cmd, args...)
@@ -43,7 +94,7 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	if opts.Env != nil {
 		c.Env = append(os.Environ(), opts.Env...)
 	}
-	var outBuf, errBuf bytes.Buffer
+	var outBuf, errBuf CappedBuffer
 	if opts.Capture {
 		c.Stdout = &outBuf
 		c.Stderr = &errBuf

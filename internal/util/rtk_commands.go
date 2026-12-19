@@ -60,7 +60,7 @@ func RtkCommands() ([]string, error) {
 	for _, args := range [][]string{{"--help"}, {"help"}} {
 		cmd := RtkCommandsRunner(bin, args...)
 		HideWindow(cmd)
-		out, err := cmd.CombinedOutput()
+		out, err := CappedCombinedOutput(cmd)
 		if commands := RtkCommandsFromHelp(string(out)); len(commands) != 0 {
 			return commands, nil
 		}
