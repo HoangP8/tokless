@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -585,5 +587,34 @@ func TestEnsureCopilotRtkCommandApproval(t *testing.T) {
 	raw2, _ := util.ReadFileSafe(perm)
 	if strings.Count(raw2, `"rtk"`) != strings.Count(raw, `"rtk"`) {
 		t.Fatalf("idempotent fail: before=%s after=%s", raw, raw2)
+	}
+}
+
+func TestCopilotTransactionRollbackRestoresMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes only")
+	}
+	copilotTestHome(t)
+	path := util.CopilotPathsResolved().McpConfig
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := withCopilotTransaction(func() error {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return err
+		}
+		return errors.New("later step failed")
+	})
+	if err == nil {
+		t.Fatal("transaction should fail")
+	}
+	if info, statErr := os.Stat(path); statErr != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode = %v %v, want 644 restored", info, statErr)
 	}
 }

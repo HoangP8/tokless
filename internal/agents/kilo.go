@@ -359,28 +359,7 @@ func writeKiloFileGuarded(path, content, expectedRaw string, expectedExists bool
 	if exists != expectedExists || (exists && current != expectedRaw) {
 		return fmt.Errorf("Kilo file %s changed during update; retry", path)
 	}
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tokless-kilo-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return util.ReplaceFile(tmpPath, path)
+	return util.WriteFile(path, content)
 }
 
 func kiloMcpMap(cfg *util.OrderedMap) (*util.OrderedMap, error) {

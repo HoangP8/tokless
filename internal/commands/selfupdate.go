@@ -182,17 +182,16 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 		return err
 	}
 	download := tmp.Name()
+	removeOldBinaries(exe, download)
 	defer os.Remove(download)
 	if err := downloadToFile(ctx, base+"/"+asset, tmp); err != nil {
 		return err
 	}
 	want, err := releaseChecksum(ctx, base+"/SHA256SUMS", asset)
 	if err != nil {
-		_ = os.Remove(download)
 		return err
 	}
 	if err := verifySHA256(download, want); err != nil {
-		_ = os.Remove(download)
 		return err
 	}
 	if runtime.GOOS != "windows" {
@@ -203,15 +202,10 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 			mode = info.Mode().Perm() | 0o100
 		}
 		if err := os.Chmod(download, mode); err != nil {
-			_ = os.Remove(download)
 			return err
 		}
 	}
-	if err := swapBinary(exe, download); err != nil {
-		_ = os.Remove(download)
-		return err
-	}
-	return nil
+	return swapBinary(exe, download)
 }
 
 // downloadToFile streams url into the already-created temp file and fsyncs
@@ -327,7 +321,6 @@ func swapBinary(exe, download string) error {
 		return nil
 	}
 	old := exe + ".old"
-	removeOldBinaries(exe)
 	if _, err := os.Stat(old); err == nil {
 		old = fmt.Sprintf("%s.old.%d", exe, os.Getpid())
 		_ = os.Remove(old)
@@ -391,17 +384,19 @@ func hasOldPrefix(name, prefix string) bool {
 	return name[:len(prefix)] == prefix
 }
 
-// removeOldBinaries clears leftovers from earlier updates.
-func removeOldBinaries(exe string) {
+// removeOldBinaries clears download temp files from a crashed update and,
+// on Windows, the .old backup. keep is the live download. Unix never writes
+// a .old, so a user's own tokless.old is left alone there.
+func removeOldBinaries(exe, keep string) {
 	dir, base := filepath.Split(exe)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	prefix := base + ".old"
 	for _, e := range entries {
-		if !e.IsDir() && hasOldPrefix(e.Name(), prefix) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+		name := e.Name()
+		if !e.IsDir() && name != filepath.Base(keep) && (hasOldPrefix(name, base+".download-") || (runtime.GOOS == "windows" && hasOldPrefix(name, base+".old"))) {
+			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
 }
