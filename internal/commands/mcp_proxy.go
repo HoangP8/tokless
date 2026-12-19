@@ -109,6 +109,11 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 		select {
 		case <-copied:
 		case <-time.After(mcpShutdownGrace):
+			// Kill failed to free the pipes (a descendant escaped the
+			// tree kill holding them); only now let Wait close them,
+			// accepting truncation in this pathological case rather
+			// than hanging teardown forever.
+			cmd.WaitDelay = time.Second
 		}
 	}
 	return waitExitGrace(cmd)

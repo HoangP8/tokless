@@ -91,6 +91,24 @@ func TestBoundedMcpProxyEscapedDescendantNoHang(t *testing.T) {
 	}
 }
 
+// A descendant that leaves the process group keeps the pipes open past the
+// tree kill; the unbounded proxy must still finish teardown instead of
+// waiting for it in Wait.
+func TestUnboundedMcpProxyEscapedDescendantNoHang(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 200 * time.Millisecond
+	t.Cleanup(func() { mcpShutdownGrace = prev })
+	var output bytes.Buffer
+	start := time.Now()
+	_ = runMcpProxyIO("", "sh", []string{"sh", "-c", "setsid sleep 10 & sleep 30"}, nil, strings.NewReader(""), &output, io.Discard, "")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("unbounded shutdown took %v with a descendant holding the pipes", elapsed)
+	}
+}
+
 // slowWriter delays every Write, modelling an MCP client that stalls
 // reading while the server exits with output still in the pipe.
 type slowWriter struct {
