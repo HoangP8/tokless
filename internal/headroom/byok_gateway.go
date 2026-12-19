@@ -149,6 +149,12 @@ func LoadBYOKRoutes() error {
 	currentRoot := util.HeadroomPathsResolved().Root
 	routes, err := util.ReadBYOKRoutes()
 	if err != nil {
+		// Publish the error before clearing routes: a reader that sees no route must see why.
+		reloadErrStr := fmt.Sprintf("invalid BYOK route registry: %v", err)
+		if os.IsNotExist(err) {
+			reloadErrStr = "BYOK route registry not found"
+		}
+		byokReloadErr.Store(&reloadErrStr)
 		var gen uint64 = 1
 		if old := activeBYOKRoutes.Load(); old != nil {
 			gen = old.generation + 1
@@ -160,11 +166,6 @@ func LoadBYOKRoutes() error {
 			byName:     nil,
 			proxies:    make(map[string]*httputil.ReverseProxy),
 		})
-		reloadErrStr := fmt.Sprintf("invalid BYOK route registry: %v", err)
-		if os.IsNotExist(err) {
-			reloadErrStr = "BYOK route registry not found"
-		}
-		byokReloadErr.Store(&reloadErrStr)
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -178,6 +179,8 @@ func LoadBYOKRoutes() error {
 		route.Protocol = strings.TrimSpace(route.Protocol)
 		route.Upstream = strings.TrimRight(strings.TrimSpace(route.Upstream), "/")
 		if err := validateBYOKRoute(route); err != nil {
+			reloadErrStr := fmt.Sprintf("route %q: %v", route.ID, err)
+			byokReloadErr.Store(&reloadErrStr)
 			var gen uint64 = 1
 			if old := activeBYOKRoutes.Load(); old != nil {
 				gen = old.generation + 1
@@ -189,11 +192,11 @@ func LoadBYOKRoutes() error {
 				byName:     nil,
 				proxies:    make(map[string]*httputil.ReverseProxy),
 			})
-			reloadErrStr := fmt.Sprintf("route %q: %v", route.ID, err)
-			byokReloadErr.Store(&reloadErrStr)
 			return fmt.Errorf("route %q: %w", route.ID, err)
 		}
 		if items[route.ID].ID != "" {
+			reloadErrStr := fmt.Sprintf("route %q: duplicate ID", route.ID)
+			byokReloadErr.Store(&reloadErrStr)
 			var gen uint64 = 1
 			if old := activeBYOKRoutes.Load(); old != nil {
 				gen = old.generation + 1
@@ -205,8 +208,6 @@ func LoadBYOKRoutes() error {
 				byName:     nil,
 				proxies:    make(map[string]*httputil.ReverseProxy),
 			})
-			reloadErrStr := fmt.Sprintf("route %q: duplicate ID", route.ID)
-			byokReloadErr.Store(&reloadErrStr)
 			return fmt.Errorf("route %q: duplicate ID", route.ID)
 		}
 		items[route.ID] = route
@@ -703,7 +704,7 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 	var hasHash bool
 
 	// Initialize hash baseline immediately before entering loop
-	if initialData, err := os.ReadFile(routesPath); err == nil {
+	if initialData, err := util.ReadFileRetry(routesPath); err == nil {
 		lastHash = sha256.Sum256(initialData)
 		hasHash = true
 	} else {
@@ -720,7 +721,7 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 		case <-stop:
 			return
 		case <-ticker.C:
-			data, err := os.ReadFile(routesPath)
+			data, err := util.ReadFileRetry(routesPath)
 			if err != nil {
 				hasHash = false
 				lastHash = [32]byte{}

@@ -44,7 +44,7 @@ var cloudCodeUpstreamFixes = []struct {
 
 // replaceOnceInFile rewrites old to new when old appears exactly once; anything else is a no-op.
 func replaceOnceInFile(path, old, new string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := util.ReadFileRetry(path)
 	if err != nil {
 		return false, err
 	}
@@ -68,7 +68,7 @@ func replaceOnceInFile(path, old, new string) (bool, error) {
 }
 
 func patchCloudCodeGemini(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := util.ReadFileRetry(path)
 	if err != nil {
 		return false, err
 	}
