@@ -96,15 +96,22 @@ func piPurge(sources []string) int {
 	return n
 }
 
-func piPackagesLoad() *util.OrderedMap {
-	raw, ok := util.ReadFileSafe(piSettingsFile())
-	if !ok {
-		return util.NewOrderedMap()
+// piPackagesLoad reads the Pi settings. ok is false when the file exists but does not parse; writers must then leave it alone.
+func piPackagesLoad() (*util.OrderedMap, bool) {
+	raw, exists := util.ReadFileSafe(piSettingsFile())
+	if !exists {
+		return util.NewOrderedMap(), true
 	}
 	if cfg := util.TryParseJsonc(raw); cfg != nil {
-		return cfg
+		return cfg, true
 	}
-	return util.NewOrderedMap()
+	return util.NewOrderedMap(), false
+}
+
+// piWriteSettings writes cfg over the Pi settings text, keeping its comments.
+func piWriteSettings(cfg *util.OrderedMap) bool {
+	raw, _ := util.ReadFileSafe(piSettingsFile())
+	return util.WriteJSONC(piSettingsFile(), raw, cfg) == nil
 }
 
 func piPackageEntrySource(entry any) string {
@@ -179,7 +186,8 @@ func PiSourceHas(source string) bool {
 	if want == "" {
 		return false
 	}
-	v, ok := piPackagesLoad().Get("packages")
+	pkgs, _ := piPackagesLoad()
+	v, ok := pkgs.Get("packages")
 	if !ok {
 		return false
 	}
@@ -200,7 +208,8 @@ func PiPackageSettingsSource(source string) string {
 	if want == "" {
 		return ""
 	}
-	v, ok := piPackagesLoad().Get("packages")
+	pkgs, _ := piPackagesLoad()
+	v, ok := pkgs.Get("packages")
 	if !ok {
 		return ""
 	}
@@ -234,7 +243,10 @@ func piPackagesAdd(source string) bool {
 	if source == "" {
 		return false
 	}
-	cfg := piPackagesLoad()
+	cfg, loaded := piPackagesLoad()
+	if !loaded {
+		return false
+	}
 	arr := getOrCreateArr(cfg, "packages")
 	for _, entry := range arr {
 		if piSourceIdentity(piPackageEntrySource(entry)) == source {
@@ -242,7 +254,7 @@ func piPackagesAdd(source string) bool {
 		}
 	}
 	cfg.Set("packages", append(arr, source))
-	return util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg)) == nil
+	return piWriteSettings(cfg)
 }
 
 func piPackagesRemove(source string) bool {
@@ -250,7 +262,10 @@ func piPackagesRemove(source string) bool {
 		source = "npm:" + source
 	}
 	want := piSourceIdentity(source)
-	cfg := piPackagesLoad()
+	cfg, loaded := piPackagesLoad()
+	if !loaded {
+		return false
+	}
 	v, ok := cfg.Get("packages")
 	if !ok {
 		return false
@@ -276,7 +291,7 @@ func piPackagesRemove(source string) bool {
 	} else {
 		cfg.Set("packages", kept)
 	}
-	return util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg)) == nil
+	return piWriteSettings(cfg)
 }
 
 func piIsPinned(src string) bool {
@@ -460,9 +475,6 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 	f := piMcpFile()
 	_ = util.EnsureDir(filepath.Dir(f))
 	raw, _ := util.ReadFileSafe(f)
-	if util.HasJSONCComments(raw) {
-		return false, f
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -498,14 +510,14 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 	} else {
 		servers.Set(toolID, entry)
 	}
-	next := util.StringifyJSON(cfg)
-	if next != raw {
-		if err := util.WriteFile(f, next); err != nil {
-			return false, f
-		}
-		return true, f
+	next, err := util.EditJSONC(raw, cfg)
+	if err != nil || next == raw {
+		return false, f
 	}
-	return false, f
+	if err := util.WriteFile(f, next); err != nil {
+		return false, f
+	}
+	return true, f
 }
 
 func RemovePiMcp(toolID string) bool {
@@ -538,7 +550,7 @@ func RemovePiMcp(toolID string) bool {
 		return false
 	}
 	sm.Delete(toolID)
-	return util.WriteFile(piMcpFile(), util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(piMcpFile(), raw, cfg) == nil
 }
 
 // PiMcpBounded reports whether the MCP entry for toolID spawns through tokless.
