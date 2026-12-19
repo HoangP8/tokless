@@ -245,6 +245,12 @@ func toolStillWired(tool *core.ToolManifest, agentID string) bool {
 	return r != nil && *r
 }
 
+func printInstallFailed(labels []string) {
+	if len(labels) > 0 {
+		util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Install failed: " + joinComma(labels) + ". Re-run tokless to retry.")
+	}
+}
+
 func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
 	agents.ProjectLocalDisabled = opts.NoProject
@@ -323,17 +329,24 @@ func RunInit(opts InitOptions) int {
 			installed = ok
 			return e
 		})
+		reason := ""
 		switch {
 		case err != nil:
-			toolBar.Fail(firstLine(err.Error()))
-			installLogs[tool.Label] = logs
-			installFailures = append(installFailures, tool.Label)
+			reason = firstLine(err.Error())
 		case !installed:
-			toolBar.Fail("install failed")
-			installLogs[tool.Label] = logs
-			installFailures = append(installFailures, tool.Label)
-		default:
+			reason = "install failed"
+		}
+		if reason == "" {
 			toolBar.Complete(toolVersionNote(tool))
+			continue
+		}
+		installLogs[tool.Label] = logs
+		// A failed upgrade of a tool that still works is a skip, not a failure.
+		if tool.Usable != nil && tool.Usable() {
+			toolBar.Skip("upgrade failed (" + reason + "); kept installed")
+		} else {
+			toolBar.Fail(reason)
+			installFailures = append(installFailures, tool.Label)
 		}
 	}
 	toolBar.Done("")
@@ -370,6 +383,7 @@ func RunInit(opts InitOptions) int {
 		if len(requested) == 0 && len(tools) > 0 {
 			util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Non-interactive shell and no compatible agents detected — nothing to wire.")
 			util.TreeLeaf(util.C.Gray("Run tokless in a terminal to pick agents, or: ") + util.C.Cyan("tokless --agents claude,opencode,codex"))
+			printInstallFailed(installFailures)
 			util.L.Raw("")
 			if len(installFailures) > 0 {
 				return 1
@@ -412,6 +426,7 @@ func RunInit(opts InitOptions) int {
 				util.L.Raw("")
 				util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " No compatible agents detected — nothing to wire.")
 				util.TreeLeaf(util.C.Gray("Install an agent, then re-run tokless; or select one explicitly: ") + util.C.Cyan("tokless --agents claude,opencode,codex"))
+				printInstallFailed(installFailures)
 				util.L.Raw("")
 				if len(installFailures) > 0 {
 					return 1
@@ -492,7 +507,7 @@ func RunInit(opts InitOptions) int {
 			}
 			var adding []string
 			if opts.Add {
-				// The saved selection is merged only after success; rules must already see the added tools.
+				// Rules must see the tools added now; the selection merges later, for wired tools only.
 				adding = []string{}
 				for _, t := range tools {
 					adding = append(adding, t.ID)
@@ -528,11 +543,13 @@ func RunInit(opts InitOptions) int {
 			printFailureDetail(map[string]string{agent.Label: wireLogs[id]})
 		}
 		if len(requested) == 0 && len(tools) > 0 {
-			util.TreeLeaf(util.C.Gray("Nothing selected. Tools are installed; re-run to wire an agent."))
+			msg := "Tools are installed; re-run to wire an agent."
+			if len(installFailures) > 0 {
+				msg = "Re-run to wire an agent."
+			}
+			util.TreeLeaf(util.C.Gray("Nothing selected. " + msg))
 		}
-		if len(installFailures) > 0 {
-			util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Install failed: " + joinComma(installFailures) + ". Re-run tokless to retry.")
-		}
+		printInstallFailed(installFailures)
 		util.L.Raw("")
 		if len(failures) > 0 || len(installFailures) > 0 {
 			return 1
@@ -680,6 +697,7 @@ func RunInit(opts InitOptions) int {
 		} else {
 			util.L.Err("init aborted, changes rolled back: " + msg)
 		}
+		printInstallFailed(installFailures)
 		return 1
 	}
 	// A failed Cursor tool is unwired, so its new rule would point at an unwired tool until the next run retries it.
@@ -707,21 +725,29 @@ func RunInit(opts InitOptions) int {
 			joinComma(failed) + " not wired. Run " + util.C.Cyan("tokless doctor") + " for details.")
 		printFailureDetail(map[string]string{core.GetAgent(id).Label: wireLogs[id]})
 	}
-	if len(installFailures) > 0 {
-		util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Install failed: " + joinComma(installFailures) + ". Re-run tokless to retry.")
-	}
+	printInstallFailed(installFailures)
 	printRepoFooter(true)
 	util.L.Raw("")
 	// Persist the selection whenever wiring was applied, even if some tools
 	// failed: excluded tools are already unwired and selected ones partially
 	// wired, so keeping the old selection would make the next run undo this
 	// run's choices. Failed tools stay selected and are retried next run.
-	// --add is the exception: a failed add must not record tools that never
-	// wired, but an install failure with successful wiring still merges.
+	// --add merges tools that wired for any agent, or were not attempted.
 	if opts.Add {
-		if len(failures) == 0 {
-			mergeSelectionIfNeeded(tools, opts.DryRun)
+		var wired []*core.ToolManifest
+		for _, t := range tools {
+			attempted, wiredAny := false, false
+			for _, id := range wireIDs {
+				if _, ok := t.WireFor[id]; ok {
+					attempted = true
+					wiredAny = wiredAny || !contains(failures[id], t.Label)
+				}
+			}
+			if wiredAny || !attempted {
+				wired = append(wired, t)
+			}
 		}
+		mergeSelectionIfNeeded(wired, opts.DryRun)
 	} else {
 		saveSelectionIfNeeded(selectionMode, tools, opts.DryRun)
 	}
