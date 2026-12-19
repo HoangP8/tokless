@@ -74,7 +74,7 @@ func readAntigravityShimState() (antigravityShimState, bool) {
 }
 
 func antigravityFileDigest(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := util.ReadFileRetry(path)
 	if err != nil {
 		return "", err
 	}
