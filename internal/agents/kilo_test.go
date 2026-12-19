@@ -9,6 +9,38 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
+func TestGuardedConfigWritesKeepSymlink(t *testing.T) {
+	writers := map[string]func(string, string, string, bool) error{
+		"kilo":  writeKiloFileGuarded,
+		"cline": clineWriteFileGuarded,
+	}
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "dotfiles", "config.json")
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "config.json")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			if err := write(link, "new", "old", true); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("symlink replaced by regular file: %v %v", info, err)
+			}
+			if got, err := os.ReadFile(target); err != nil || string(got) != "new" {
+				t.Fatalf("target = %q, err = %v; want new", got, err)
+			}
+		})
+	}
+}
+
 func withKiloProject(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
