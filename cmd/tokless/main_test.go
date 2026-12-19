@@ -52,6 +52,13 @@ func TestIsSessionBootArg(t *testing.T) {
 	}
 }
 
+func TestDoctorProbeSkipsSessionBoot(t *testing.T) {
+	t.Setenv("TOKLESS_DOCTOR_PROBE", "1")
+	if isSessionBootArg([]string{"rtk-hook", "claude"}) {
+		t.Error("doctor hook probe must not boot the proxy")
+	}
+}
+
 func TestParseArgsCapturesPositionals(t *testing.T) {
 	cases := []struct {
 		argv []string

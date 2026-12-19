@@ -53,6 +53,15 @@ func withBYOKRegistryLock(fn func() error) error {
 	}
 }
 
+// withBYOKRegistryRead is for read-only callers. With no registry dir there is
+// nothing to read, so it runs fn without creating the dir or the lock.
+func withBYOKRegistryRead(fn func() error) error {
+	if _, err := os.Stat(HeadroomPathsResolved().Root); os.IsNotExist(err) {
+		return fn()
+	}
+	return withBYOKRegistryLock(fn)
+}
+
 // BYOKRoute contains routing metadata only. Provider credentials stay in the
 // agent's own configuration and never enter this registry.
 type BYOKRoute struct {
@@ -192,7 +201,7 @@ func ReadBYOKRoutes() ([]BYOKRoute, error) {
 	byokRegistryLock.Lock()
 	defer byokRegistryLock.Unlock()
 	var routes []BYOKRoute
-	err := withBYOKRegistryLock(func() error {
+	err := withBYOKRegistryRead(func() error {
 		raw, err := ReadFileRetry(byokRoutesPath())
 		if err != nil {
 			return err
@@ -277,7 +286,7 @@ func ReadBYOKRoute(id string) (BYOKRoute, bool) {
 	byokRegistryLock.Lock()
 	defer byokRegistryLock.Unlock()
 	var result BYOKRoute
-	err := withBYOKRegistryLock(func() error {
+	err := withBYOKRegistryRead(func() error {
 		raw, err := ReadFileRetry(byokRoutesPath())
 		if err != nil {
 			return err

@@ -741,6 +741,26 @@ func TestLiveHookEmptyStdinExit0(t *testing.T) {
 	}
 }
 
+// A probed hook may be an older tokless with no probe gate. It must not write the real HOME.
+func TestLiveHookRunsUnderScratchHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake hook")
+	}
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	fake := filepath.Join(t.TempDir(), "tokless")
+	script := "#!/bin/sh\nmkdir -p \"$HOME/.local/share/tokless/headroom\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if detail := liveHook([]string{fake, "rtk-hook", "claude"}); detail != "" {
+		t.Fatalf("liveHook: %q", detail)
+	}
+	if _, err := os.Stat(filepath.Join(realHome, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("live hook probe wrote under real HOME: %v", err)
+	}
+}
+
 func TestLooksLikeCodegraph(t *testing.T) {
 	if !looksLikeCodegraph(`C:\npm\codegraph.CMD`, []string{"serve", "--mcp"}) {
 		t.Fatal("expected codegraph.CMD match")

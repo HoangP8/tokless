@@ -266,6 +266,8 @@ func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
 	agents.ProjectLocalDisabled = opts.NoProject
 	defer func() { agents.ProjectLocalDisabled = false }()
+	util.VersionCacheReadOnly = opts.DryRun
+	defer func() { util.VersionCacheReadOnly = false }()
 	if os.Getenv("TOKLESS_INSTALLER_RUN") == "1" {
 		opts.Upgrade = true
 	} else if !opts.NoSelfUpdate {
