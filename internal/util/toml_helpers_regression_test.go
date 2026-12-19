@@ -198,7 +198,6 @@ func TestUpsertRemoveRefuseUnsafeShapes(t *testing.T) {
 		"dotted":        "mcp_servers.codegraph.command = \"old\"\n",
 		"array-table":   "[[mcp_servers.codegraph]]\ncommand = \"old\"\n",
 		"duplicate":     "[mcp_servers.codegraph]\ncommand = \"a\"\n[mcp_servers.codegraph]\ncommand = \"b\"\n",
-		"multiline-arr": "[mcp_servers.codegraph]\nargs = [\n  \"serve\",\n]\n",
 	}
 	for name, src := range cases {
 		if out := UpsertBlock(src, mcpBlock(), false); out != src {
@@ -207,6 +206,12 @@ func TestUpsertRemoveRefuseUnsafeShapes(t *testing.T) {
 		if out := RemoveBlock(src, "mcp_servers.codegraph"); out != src {
 			t.Errorf("%s: remove should refuse:\n%q", name, out)
 		}
+	}
+	// A multi-line array in the direct body refuses upsert only; remove
+	// drops the whole body, array included (see TestRemoveDirectMultilineBody).
+	arr := "[mcp_servers.codegraph]\nargs = [\n  \"serve\",\n]\n"
+	if out := UpsertBlock(arr, mcpBlock(), false); out != arr {
+		t.Errorf("multiline-arr: upsert should refuse:\n%q", out)
 	}
 }
 
@@ -282,5 +287,131 @@ func TestRemoveChildWithMultilineArray(t *testing.T) {
 	}
 	if !strings.Contains(out, "[other]") {
 		t.Errorf("upsert dropped sibling:\n%s", out)
+	}
+}
+
+// (9) A multi-line string blocks edits only when it holds a line that would
+// read as a table header or as the key itself; a nested array element ahead
+// of a root key must not end the root early.
+func TestMultilineStringAndNestedArrayEdits(t *testing.T) {
+	plain := "developer_instructions = \"\"\"\nhello\n\"\"\"\napproval_policy = \"never\"\n\n[other]\nx = 1\n"
+	if out := UpsertBlock(plain, mcpBlock(), false); !strings.Contains(out, "[mcp_servers.codegraph]") || !strings.Contains(out, "[other]") {
+		t.Errorf("multi-line string blocked upsert:\n%s", out)
+	}
+	if got := GetTomlTopKey(plain, "approval_policy"); got != "never" {
+		t.Errorf("root key after multi-line string = %q, want never", got)
+	}
+	nested := "args = [\n  [\"x\"]\n]\napproval_policy = \"never\"\n"
+	if got := GetTomlTopKey(nested, "approval_policy"); got != "never" {
+		t.Errorf("root key after nested array element = %q, want never", got)
+	}
+	if out := SetTomlTopKey(nested, "approval_policy", "on-request"); strings.Count(out, "approval_policy") != 1 || !strings.Contains(out, `approval_policy = "on-request"`) {
+		t.Errorf("nested array set duplicated the root key:\n%s", out)
+	}
+	hidden := "note = \"\"\"\napproval_policy = \"x\"\n\"\"\"\napproval_policy = \"never\"\n"
+	want := "note = \"\"\"\napproval_policy = \"x\"\n\"\"\"\napproval_policy = \"on-request\"\n"
+	if out := SetTomlTopKey(hidden, "approval_policy", "on-request"); out != want {
+		t.Errorf("string content edited or root key missed:\n%s", out)
+	}
+	deep := "note = \"\"\"\nsee [docs\n\"\"\"\n\n[mcp_servers.codegraph]\ncommand = \"old\"\n"
+	if out := UpsertBlock(deep, mcpBlock(), false); strings.Count(out, "[mcp_servers.codegraph]") != 1 || !strings.Contains(out, `command = "codegraph"`) {
+		t.Errorf("unbalanced bracket in string hid the table:\n%s", out)
+	}
+	valued := "approval_policy = \"\"\"\nnever\n\"\"\"\n"
+	if out := SetTomlTopKey(valued, "approval_policy", "on-request"); out != valued {
+		t.Errorf("multi-line valued root key edited:\n%s", out)
+	}
+	inBody := "[mcp_servers.codegraph]\ncommand = \"old\"\nnote = \"\"\"\nx\n\"\"\"\n"
+	if out := UpsertBlock(inBody, mcpBlock(), false); out != inBody {
+		t.Errorf("multi-line string in target body upserted:\n%s", out)
+	}
+}
+
+// (10) A bracket inside a multi-line string must not stop the child scan:
+// the env child (and its secret) goes with the parent, not left behind.
+func TestRemoveChildAfterUnbalancedBracketString(t *testing.T) {
+	src := "developer_instructions = \"\"\"\nsee [docs\n\"\"\"\n\n[mcp_servers.codegraph]\ncommand = \"x\"\n\n[mcp_servers.codegraph.env]\nTOKEN = \"secret\"\n"
+	out := RemoveBlock(src, "mcp_servers.codegraph")
+	if strings.Contains(out, "secret") || strings.Contains(out, "codegraph") || !strings.Contains(out, "see [docs") {
+		t.Fatalf("env child left behind or string damaged:\n%s", out)
+	}
+	if RemoveBlock(out, "mcp_servers.codegraph") != out {
+		t.Fatal("second remove not a no-op")
+	}
+}
+
+// (11) A backslash-escaped quote inside a """ string does not close it early,
+// so root keys after the string stay visible to the root-key helpers.
+func TestTopKeyAfterEscapedQuoteMultilineString(t *testing.T) {
+	src := "note = \"\"\"a \\\"\"\" b\"\"\"\napproval_policy = \"never\"\n"
+	want := "note = \"\"\"a \\\"\"\" b\"\"\"\napproval_policy = \"on-request\"\n"
+	out := SetTomlTopKey(src, "approval_policy", "on-request")
+	if out != want {
+		t.Fatalf("escaped quote closed string early:\n%s", out)
+	}
+	if SetTomlTopKey(out, "approval_policy", "on-request") != out {
+		t.Fatal("second set not a no-op")
+	}
+}
+
+// (12) Remove drops a direct body holding a multi-line array, element lines
+// like ["serve"], included; the sibling table survives.
+func TestRemoveDirectMultilineBody(t *testing.T) {
+	src := "[mcp_servers.codegraph]\ncommand = \"x\"\nargs = [\n  [\"serve\"],\n  \"--mcp\",\n]\n\n[other]\nx = 1\n"
+	out := RemoveBlock(src, "mcp_servers.codegraph")
+	if out != "[other]\nx = 1\n" {
+		t.Fatalf("body with multi-line array not removed cleanly:\n%q", out)
+	}
+	if RemoveBlock(out, "mcp_servers.codegraph") != out {
+		t.Fatal("second remove not a no-op")
+	}
+}
+
+// (13) A nested array element line ahead of a body key is not a header:
+// the key is set inside [hooks], not appended after the array.
+func TestSetBlockKeyAfterNestedArrayElement(t *testing.T) {
+	src := "[hooks]\nx = [\n  [\"a\"]\n]\nsuppress_hook_warning = false\n"
+	want := "[hooks]\nx = [\n  [\"a\"]\n]\nsuppress_hook_warning = true\n"
+	out, _, ok := SetTomlBlockKey(src, "hooks", "suppress_hook_warning", "true")
+	if !ok || out != want {
+		t.Fatalf("ok=%v, key not set in [hooks] body:\n%q", ok, out)
+	}
+	if out2, _, _ := SetTomlBlockKey(out, "hooks", "suppress_hook_warning", "true"); out2 != out {
+		t.Fatalf("second set not a no-op:\n%q", out2)
+	}
+}
+
+// (14) A key line that defines the header's parent table (inline table or
+// dotted keys) refuses the edit: [header] would duplicate or conflict with it.
+func TestParentTableShapesRefuse(t *testing.T) {
+	for name, src := range map[string]string{
+		"parent-inline":      "[mcp_servers]\ncodegraph = { command = \"x\" }\n",
+		"parent-dotted":      "[mcp_servers]\ncodegraph.command = \"x\"\n",
+		"root-inline":        "mcp_servers = { codegraph = { command = \"x\" } }\n",
+		"root-spaced-dotted": "mcp_servers . codegraph . command = \"x\"\n",
+	} {
+		if out := UpsertBlock(src, mcpBlock(), false); out != src {
+			t.Errorf("%s: upsert should refuse:\n%q", name, out)
+		}
+		if out := RemoveBlock(src, "mcp_servers.codegraph"); out != src {
+			t.Errorf("%s: remove should refuse:\n%q", name, out)
+		}
+	}
+}
+
+// (15) A """ string closed by four or five quotes ends at its last quote.
+// Otherwise the stray quote opens a string that swallows the array's "]",
+// the bracket depth stays at 1, and the env child (with its secret) is missed.
+func TestMultilineCloseWithExtraQuotes(t *testing.T) {
+	src := "args = [\"\"\"a\"\"\"\", \"b\"]\n\n[mcp_servers.codegraph]\ncommand = \"x\"\n\n[mcp_servers.codegraph.env]\nTOKEN = \"secret\"\n"
+	out := RemoveBlock(src, "mcp_servers.codegraph")
+	if strings.Contains(out, "secret") || strings.Contains(out, "codegraph") || !strings.Contains(out, `args = ["""a"""", "b"]`) {
+		t.Fatalf("env child left behind or root string damaged:\n%s", out)
+	}
+	b := mcpBlock()
+	b.Set("env", map[string]string{"NEW": "y"})
+	out = UpsertBlock(src, b, false)
+	if strings.Count(out, "[mcp_servers.codegraph.env]") != 1 || strings.Contains(out, "secret") {
+		t.Fatalf("env table duplicated or old env kept:\n%s", out)
 	}
 }

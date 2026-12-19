@@ -290,6 +290,7 @@ func tomlBracketDelta(line string) int {
 // returns where the table body ends: the start of the first header line
 // at bracket depth zero for which stop reports true, or len(src).
 func tomlBodyEnd(src string, offset int, stop func(segs []string, array bool) bool) int {
+	src, _ = tomlMaskStrings(src)
 	depth := 0
 	pos := offset
 	for pos < len(src) {
@@ -323,6 +324,7 @@ func tomlBodyEnd(src string, offset int, stop func(segs []string, array bool) bo
 // whitespace or a comment, but must be in canonical segment form:
 // variant spellings of the table itself are refused by the unsafe guard.
 func findBlockRange(src, header string, includeChildren bool) *blockRange {
+	src, _ = tomlMaskStrings(src)
 	headerSegs, ok := parseTomlKeyPath(header)
 	if !ok {
 		return nil
@@ -382,8 +384,8 @@ func tomlHeaderVariantExists(src, header string) bool {
 
 // tomlBlockEditUnsafe reports whether UpsertBlock/RemoveBlock must refuse:
 // the shared guard (multi-line strings, ambiguous/inline/dotted shapes),
-// quoted-segment header variants, or a multi-line array/inline value in the
-// direct body that line-level preservation would orphan.
+// quoted-segment header variants, or a multi-line string/array/inline value
+// in the direct body that line-level preservation would orphan.
 func tomlBlockEditUnsafe(src, header string) bool {
 	if tomlUnsafeReason(src, header) != "" {
 		return true
@@ -392,6 +394,9 @@ func tomlBlockEditUnsafe(src, header string) bool {
 		return true
 	}
 	if r := findBlockRange(src, header, false); r != nil {
+		if masked, _ := tomlMaskStrings(src); masked[r.start:r.end] != src[r.start:r.end] {
+			return true
+		}
 		for _, line := range strings.Split(src[r.start:r.end], "\n")[1:] {
 			m := reScalarField.FindStringSubmatch(line)
 			if m == nil {
@@ -548,7 +553,7 @@ func UpsertBlock(src string, block *TomlBlock, merge bool) string {
 		// [header."env"], ["header".env]...); leaving one behind
 		// would duplicate the rendered [header.env] table.
 		for {
-			r := findEnvBlockRange(norm, block.Header)
+			r := findChildBlockRange(norm, block.Header, "env")
 			if r == nil {
 				break
 			}
@@ -612,7 +617,7 @@ func UpsertBlock(src string, block *TomlBlock, merge bool) string {
 // block are untouched. Unsafe shapes refuse (src unchanged).
 func RemoveBlock(src, header string) string {
 	norm, st := tomlNormalize(src)
-	if tomlBlockEditUnsafe(norm, header) {
+	if tomlUnsafeReason(norm, header) != "" || tomlHeaderVariantExists(norm, header) {
 		return src
 	}
 	removed := false
@@ -634,62 +639,34 @@ func RemoveBlock(src, header string) string {
 	return tomlRestore(norm, st)
 }
 
-// findChildBlockRange locates the first [header.*] or [[header.*]] table
-// in any segment spelling (quoted segments, dotted spacing) and returns
-// its direct body, up to the next header line. Descendant tables match
-// the same prefix, so repeated calls remove the whole subtree. Body
-// scanning is bracket-depth aware, so a multi-line array element line
-// such as ["serve"], does not truncate the range.
-func findChildBlockRange(src, header string) *blockRange {
+// findChildBlockRange locates the first table under header whose path
+// starts with tail (any child when tail is empty), in any segment spelling
+// (quoted segments, dotted spacing), and returns its direct body. Descendant
+// tables match the same prefix, so repeated calls remove the whole subtree.
+func findChildBlockRange(src, header string, tail ...string) *blockRange {
 	headerSegs, ok := parseTomlKeyPath(header)
 	if !ok {
 		return nil
 	}
+	prefix := append(append([]string(nil), headerSegs...), tail...)
 	return findTomlTableRange(src, func(segs []string) bool {
-		return len(segs) > len(headerSegs) && tomlSegsHasPrefix(segs, headerSegs)
-	})
-}
-
-// findEnvBlockRange locates the [header.env] table or any descendant of
-// it, in any segment spelling.
-func findEnvBlockRange(src, header string) *blockRange {
-	headerSegs, ok := parseTomlKeyPath(header)
-	if !ok {
-		return nil
-	}
-	envSegs := append(append([]string(nil), headerSegs...), "env")
-	return findTomlTableRange(src, func(segs []string) bool {
-		return tomlSegsHasPrefix(segs, envSegs)
+		return len(segs) > len(headerSegs) && tomlSegsHasPrefix(segs, prefix)
 	})
 }
 
 // findTomlTableRange returns the direct-body range of the first table
-// header whose segments satisfy match.
+// header whose segments satisfy match. Scanning goes through tomlBodyEnd,
+// so strings and bracket-balanced array lines never end the range early.
 func findTomlTableRange(src string, match func(segs []string) bool) *blockRange {
-	depth := 0
-	pos := 0
-	for pos < len(src) {
-		lineEnd := strings.IndexByte(src[pos:], '\n')
-		next := len(src)
-		line := src[pos:]
-		if lineEnd >= 0 {
-			line = src[pos : pos+lineEnd]
-			next = pos + lineEnd + 1
-		}
-		if depth == 0 {
-			t := stripTomlComment(strings.TrimSpace(line))
-			if segs, _, ok := parseTomlHeaderLine(t); ok && match(segs) {
-				end := tomlBodyEnd(src, next, func([]string, bool) bool { return true })
-				return &blockRange{start: pos, end: end}
-			}
-		}
-		depth += tomlBracketDelta(line)
-		if depth < 0 {
-			depth = 0
-		}
-		pos = next
+	start := tomlBodyEnd(src, 0, func(segs []string, _ bool) bool { return match(segs) })
+	if start == len(src) {
+		return nil
 	}
-	return nil
+	next := len(src)
+	if nl := strings.IndexByte(src[start:], '\n'); nl >= 0 {
+		next = start + nl + 1
+	}
+	return &blockRange{start: start, end: tomlBodyEnd(src, next, func([]string, bool) bool { return true })}
 }
 
 // BlockText returns the raw text of a [header] table including its child
@@ -716,7 +693,8 @@ func TomlBlockField(src, header, key string) string {
 	if r == nil {
 		return ""
 	}
-	b := parseScalarFields(norm[r.start:r.end])
+	masked, _ := tomlMaskStrings(norm)
+	b := parseScalarFields(masked[r.start:r.end])
 	if v, ok := b.Fields[key].(string); ok {
 		return v
 	}
@@ -733,13 +711,13 @@ func tomlTopKeyRegexp(key string) *regexp.Regexp {
 // strings are never touched; $-sequences in value are literal.
 func SetTomlTopKey(src, key, value string) string {
 	norm, st := tomlNormalize(src)
+	masked, _ := tomlMaskStrings(norm)
 	rootEnd := tomlRootEnd(norm)
-	root := norm[:rootEnd]
-	if strings.Contains(root, `"""`) || strings.Contains(root, `'''`) {
-		return src
-	}
 	line := key + ` = "` + tomlEscapeStr(value) + `"`
-	if loc := tomlTopKeyRegexp(key).FindStringIndex(root); loc != nil {
+	if loc := tomlTopKeyRegexp(key).FindStringIndex(masked[:rootEnd]); loc != nil {
+		if masked[loc[0]:loc[1]] != norm[loc[0]:loc[1]] {
+			return src // key line starts or ends a multi-line string
+		}
 		return tomlRestore(norm[:loc[0]]+line+norm[loc[1]:], st)
 	}
 	if norm == "" {
@@ -752,10 +730,8 @@ func SetTomlTopKey(src, key, value string) string {
 // Both basic ("...") and literal ('...') values are recognised.
 func GetTomlTopKey(src, key string) string {
 	norm, _ := tomlNormalize(src)
-	root := norm[:tomlRootEnd(norm)]
-	if strings.Contains(root, `"""`) || strings.Contains(root, `'''`) {
-		return ""
-	}
+	masked, _ := tomlMaskStrings(norm)
+	root := masked[:tomlRootEnd(norm)]
 	re := regexp.MustCompile(`(?m)^[ \t]*` + tomlKeyPattern(key) + `[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')`)
 	m := re.FindStringSubmatch(root)
 	if m == nil {
@@ -773,14 +749,14 @@ func GetTomlTopKey(src, key string) string {
 // RemoveTomlTopKey deletes the first root-level key line. No-op if absent.
 func RemoveTomlTopKey(src, key string) string {
 	norm, st := tomlNormalize(src)
+	masked, _ := tomlMaskStrings(norm)
 	rootEnd := tomlRootEnd(norm)
-	root := norm[:rootEnd]
-	if strings.Contains(root, `"""`) || strings.Contains(root, `'''`) {
-		return src
-	}
-	loc := tomlTopKeyRegexp(key).FindStringIndex(root)
+	loc := tomlTopKeyRegexp(key).FindStringIndex(masked[:rootEnd])
 	if loc == nil {
 		return src
+	}
+	if masked[loc[0]:loc[1]] != norm[loc[0]:loc[1]] {
+		return src // key line starts or ends a multi-line string
 	}
 	end := loc[1]
 	if end < len(norm) && norm[end] == '\n' {
