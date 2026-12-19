@@ -1108,7 +1108,7 @@ func OpenCodeMajorVersion(bin string) int {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--version")
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := util.CappedOutput(cmd)
 	if err != nil {
 		return 0
 	}
