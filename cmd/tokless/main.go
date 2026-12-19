@@ -84,6 +84,15 @@ func parseArgs(argv []string) parsedArgs {
 			}
 		} else if strings.HasPrefix(a, "-") && len(a) == 2 {
 			p.bools[a[1:]] = true
+			// Canonicalise the short forms so every dispatch sees -h/-v;
+			// the main dispatch only checked the long names, so a bare
+			// -h fell through to the default command and ran init.
+			switch a {
+			case "-h":
+				p.bools["help"] = true
+			case "-v":
+				p.bools["version"] = true
+			}
 		} else {
 			if p.cmd == "" {
 				p.cmd = a
