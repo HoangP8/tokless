@@ -235,11 +235,26 @@ func TestCtxWireOpenCodePermission(t *testing.T) {
 	}
 }
 
+func TestCtxWireOpenCodeKeepsComments(t *testing.T) {
+	for _, in := range []string{
+		"{\n  // keep me\n  \"plugin\": [\"other@1\"]\n}\n",
+		"{\n  // mine\n  \"plugin\": [\"" + ctxTestSpec + "\"]\n}\n",
+		"{\n  // keep me\n  \"mcp\": {\"context-mode\": " + staleMcpEntry(t) + "}\n}\n",
+	} {
+		path := ocSetup(t, false, in)
+		ok, err := ctxWireOpenCodeShape(core.RunOpts{}, false)
+		if !ok || err != nil {
+			t.Fatalf("commented config must wire: ok=%v err=%v", ok, err)
+		}
+		got := mustRead(t, path)
+		if !strings.Contains(got, strings.Split(in, "\n")[1]) || !strings.Contains(got, ctxTestSpec) {
+			t.Fatalf("comment or plugin spec missing:\n%s", got)
+		}
+	}
+}
+
 func TestCtxWireOpenCodeRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, in, errHas string }{
-		{"commented config needing the plugin", "{\n  // keep me\n  \"plugin\": [\"other@1\"]\n}\n", "comments"},
-		{"commented config needing the deny block", "{\n  // mine\n  \"plugin\": [\"" + ctxTestSpec + "\"]\n}\n", "comments"},
-		{"commented config with duplicate tokless mcp entry", "{\n  // keep me\n  \"mcp\": {\"context-mode\": @STALE@}\n}\n", `remove the tokless-owned "context-mode" entry under "mcp"`},
 		{"non-array plugin", `{"plugin":"oops"}`, ""},
 		{"unparseable config", `{ this is not json`, ""},
 	} {
@@ -324,7 +339,12 @@ func TestCtxUnwireOpenCode(t *testing.T) {
 				}
 			}},
 		{name: "refuses non-array plugin", owned: true, in: `{"plugin":"oops"}`, fail: true},
-		{name: "commented config error says remove", owned: true, in: "{\n  // note\n  \"plugin\": [\"context-mode@1.0.169\"]\n}\n", fail: true, errHas: "remove"},
+		{name: "commented config unwires", owned: true, in: "{\n  // note\n  \"plugin\": [\"context-mode@1.0.169\"]\n}\n",
+			check: func(t *testing.T, cfg *util.OrderedMap) {
+				if _, ok := cfg.Get("plugin"); ok {
+					t.Fatal("plugin spec kept")
+				}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := ocSetup(t, tc.v2, tc.in)

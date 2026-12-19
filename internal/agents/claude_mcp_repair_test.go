@@ -146,7 +146,7 @@ func TestClaudeMcpRefusesForeignEntry(t *testing.T) {
 
 func TestClaudeMcpRefusalCoversUnwritableConfig(t *testing.T) {
 	path := claudeMcpRepairHome(t)
-	for _, raw := range []string{"{\n// c\n\"mcpServers\":{}}", "{not json", `{"mcpServers":[]}`} {
+	for _, raw := range []string{"{not json", `{"mcpServers":[]}`} {
 		if err := util.WriteFile(path, raw); err != nil {
 			t.Fatal(err)
 		}
