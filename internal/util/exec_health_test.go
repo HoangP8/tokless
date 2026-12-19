@@ -14,13 +14,13 @@ func sleepingRtk(t *testing.T) string {
 	dir := t.TempDir()
 	if runtime.GOOS == "windows" {
 		fake := filepath.Join(dir, "rtk.bat")
-		if err := os.WriteFile(fake, []byte("@echo off\r\nping -n 6 127.0.0.1 >nul\r\necho rtk 1.0.0\r\n"), 0o644); err != nil {
+		if err := os.WriteFile(fake, []byte("@echo off\r\nping -n 6 127.0.0.1 >nul || exit /b 1\r\necho rtk 1.0.0\r\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return fake
 	}
 	fake := filepath.Join(dir, "rtk")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nsleep 5\necho rtk 1.0.0\n"), 0o755); err != nil {
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nsleep 5 && echo rtk 1.0.0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return fake
