@@ -91,6 +91,20 @@ func TestParseArgsBoolFlagValue(t *testing.T) {
 	}
 }
 
+// -h must mean help everywhere --help does: without it the main dispatch
+// fell through to the default command and ran init (install + wire).
+func TestParseArgsShortHelpAndVersion(t *testing.T) {
+	if p := parseArgs([]string{"-h"}); !p.bools["help"] || p.cmd != "" {
+		t.Errorf("parseArgs(-h) = bools %v cmd %q, want help set and no command", p.bools, p.cmd)
+	}
+	if p := parseArgs([]string{"doctor", "-h"}); !p.bools["help"] {
+		t.Errorf("parseArgs(doctor -h) = bools %v, want help set", p.bools)
+	}
+	if p := parseArgs([]string{"-v"}); !p.bools["version"] {
+		t.Errorf("parseArgs(-v) = bools %v, want version set", p.bools)
+	}
+}
+
 func TestRunProxyCliAutostartRejectsBadArgs(t *testing.T) {
 	for _, argv := range [][]string{{"autostart"}, {"autostart", "maybe"}, {"autostart", "on", "off"}} {
 		if got := runProxyCli(argv); got != 2 {
