@@ -162,6 +162,11 @@ func ctxGateCLI(wires map[string]core.AgentFn) map[string]core.AgentFn {
 	return wires
 }
 
+func ctxUsable() bool {
+	rt, err := util.ResolveContextMode()
+	return err == nil && !rt.Degraded
+}
+
 func ctxEnsureInstalled(opts core.RunOpts) (bool, error) {
 	if opts.DryRun {
 		util.L.Sub("[dry-run] would: npm install -g context-mode@<latest>")
@@ -843,6 +848,7 @@ var contextMode = &core.ToolManifest{
 	InstallHint: "npm i -g context-mode",
 	Channel:     core.ChannelNpm,
 	Install:     ctxEnsureInstalled,
+	Usable:      ctxUsable,
 	WireFor: ctxGateCLI(map[string]core.AgentFn{
 		"claude":    ctxWireClaude,
 		"opencode":  ctxWireOpenCode,
