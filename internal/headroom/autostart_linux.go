@@ -52,7 +52,7 @@ func stopByokGatewaySupervisor() error {
 	if !util.Exists(byokGatewayAutostartUnitPath()) {
 		return nil
 	}
-	out, err := exec.Command("systemctl", "--user", "is-active", byokGatewayAutostartUnit).Output()
+	out, err := util.CappedOutput(exec.Command("systemctl", "--user", "is-active", byokGatewayAutostartUnit))
 	if err != nil || strings.TrimSpace(string(out)) != "active" {
 		return nil
 	}
@@ -105,7 +105,7 @@ func enableProxyAutostartOS() (err error) {
 		}
 		return fmt.Errorf("%w: systemctl not found; keeping proxy running for this session", ErrProxyAutostartUnavailable)
 	}
-	if _, err := exec.Command("systemctl", "--user", "show-environment").Output(); err != nil {
+	if _, err := util.CappedOutput(exec.Command("systemctl", "--user", "show-environment")); err != nil {
 		if isWSL() {
 			return fmt.Errorf("%w: WSL proxy autostart requires a running systemd user bus; enable systemd in /etc/wsl.conf", ErrProxyAutostartUnavailable)
 		}
@@ -239,7 +239,7 @@ func enableProxyAutostartOS() (err error) {
 }
 
 func loginctlLinger(user string) (bool, error) {
-	out, err := exec.Command("loginctl", "show-user", user, "-p", "Linger", "--value").Output()
+	out, err := util.CappedOutput(exec.Command("loginctl", "show-user", user, "-p", "Linger", "--value"))
 	if err != nil {
 		return false, err
 	}
@@ -254,7 +254,7 @@ func loginctlLinger(user string) (bool, error) {
 }
 
 func systemdUserState(action string) (bool, error) {
-	out, err := exec.Command("systemctl", "--user", action, proxyAutostartUnit).CombinedOutput()
+	out, err := util.CappedCombinedOutput(exec.Command("systemctl", "--user", action, proxyAutostartUnit))
 	state := strings.TrimSpace(string(out))
 	if i := strings.IndexByte(state, '\n'); i >= 0 {
 		state = state[:i]
@@ -339,7 +339,7 @@ func ProxyAutostartEnabled() bool {
 	if !ok || !strings.Contains(raw, "__proxy-run") {
 		return false
 	}
-	out, err := exec.Command("systemctl", "--user", "is-enabled", proxyAutostartUnit).Output()
+	out, err := util.CappedOutput(exec.Command("systemctl", "--user", "is-enabled", proxyAutostartUnit))
 	if err != nil {
 		return false
 	}

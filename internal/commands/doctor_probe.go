@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,8 +127,8 @@ func liveHook(fields []string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, fields[1:]...)
 	cmd.Stdin = bytes.NewReader(nil)
-	var stderr bytes.Buffer
-	cmd.Stdout = &bytes.Buffer{}
+	var stderr util.CappedBuffer
+	cmd.Stdout = io.Discard
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -228,7 +229,7 @@ func liveCmdBatchVersion(comspec, batch string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, comspec, "/c", batch, "--version")
-	out, err := cmd.CombinedOutput()
+	out, err := util.CappedCombinedOutput(cmd)
 	text := string(out)
 	if err != nil {
 		if strings.Contains(text, "is not recognized") || strings.Contains(err.Error(), "is not recognized") {
@@ -248,7 +249,7 @@ func liveCodegraphVersion(exe string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
-	out, err := cmd.CombinedOutput()
+	out, err := util.CappedCombinedOutput(cmd)
 	if err != nil && isSpawnFail(err, string(out)) {
 		return "mcp not runnable: " + shortPath(exe)
 	}

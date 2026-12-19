@@ -32,9 +32,9 @@ func schtasksRun(combined bool, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "schtasks", args...)
 	cmd.WaitDelay = time.Second
 	if combined {
-		return cmd.CombinedOutput()
+		return util.CappedCombinedOutput(cmd)
 	}
-	return cmd.Output()
+	return util.CappedOutput(cmd)
 }
 
 const proxyAutostartMechanism = `Task Scheduler task "` + proxyAutostartTask + `"`
