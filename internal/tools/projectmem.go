@@ -559,7 +559,7 @@ func ProjectmemSessionText(root string) string {
 	cmd.Dir = root
 	cmd.Env = projectmemChildEnv()
 	text := ""
-	if out, err := cmd.Output(); err == nil {
+	if out, err := util.CappedOutput(cmd); err == nil {
 		text = strings.TrimRight(string(out), "\n")
 		if i := strings.Index(text, "\n"); i >= 0 {
 			if strings.HasPrefix(text, "## projectmem context (budget:") && strings.TrimSpace(text[i:]) == "" {
@@ -638,7 +638,7 @@ func projectmemGlobalGotchas(ctx context.Context, root string) string {
 	if uv == "" {
 		return ""
 	}
-	dir, err := exec.CommandContext(ctx, uv, "tool", "dir").Output()
+	dir, err := util.CappedOutput(exec.CommandContext(ctx, uv, "tool", "dir"))
 	if err != nil {
 		return ""
 	}
@@ -651,7 +651,7 @@ func projectmemGlobalGotchas(ctx context.Context, root string) string {
 	}
 	cmd := exec.CommandContext(ctx, py, "-c", projectmemGlobalGotchasScript, root)
 	cmd.Env = projectmemChildEnv()
-	out, err := cmd.Output()
+	out, err := util.CappedOutput(cmd)
 	if err != nil {
 		return ""
 	}
@@ -707,7 +707,7 @@ func runPjm(dir, pjm string, timeout time.Duration, args ...string) ([]byte, err
 	cmd := exec.CommandContext(ctx, pjm, args...)
 	cmd.Dir = dir
 	cmd.Env = projectmemChildEnv()
-	return cmd.CombinedOutput()
+	return util.CappedCombinedOutput(cmd)
 }
 
 // projectmemChildEnv drops PROJECTMEM_ROOT so pjm resolves the root from cwd.
@@ -755,7 +755,7 @@ func projectmemEnsureInstalled(opts core.RunOpts) (bool, error) {
 	}
 	cmd := exec.CommandContext(ctx, uv, args...)
 	cmd.Env = projectmemChildEnv()
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := util.CappedCombinedOutput(cmd); err != nil {
 		return false, fmt.Errorf("%s: %w: %s", command, err, pjmOutputSnippet(out))
 	}
 	return util.Which("pjm-mcp") != "", nil
