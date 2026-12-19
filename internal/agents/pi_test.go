@@ -84,7 +84,7 @@ func TestPiInstallSource_TestMode(t *testing.T) {
 		t.Fatal("missing after install")
 	}
 	// unpin
-	cfg := piPackagesLoad()
+	cfg, _ := piPackagesLoad()
 	cfg.Set("packages", []any{"npm:pi-mcp-adapter@2.5.4"})
 	_ = util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg))
 	if !PiInstallSource(PiSrcMcpAdapter) {
@@ -218,7 +218,7 @@ func TestPiRemoveMcpAdapter(t *testing.T) {
 func TestPiUpdatePackages_Unpins(t *testing.T) {
 	setPiTestHome(t)
 	t.Setenv("TOKLESS_TEST", "1")
-	cfg := piPackagesLoad()
+	cfg, _ := piPackagesLoad()
 	cfg.Set("packages", []any{"npm:pi-mcp-adapter@2.5.4", "npm:user-pkg@1.0.0"})
 	_ = util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg))
 	PiUpdatePackages()

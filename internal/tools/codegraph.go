@@ -786,7 +786,9 @@ var codegraph = &core.ToolManifest{
 			return true, nil
 		},
 		"antigravity": func(core.RunOpts) (bool, error) {
-			agents.RemoveAntigravityMcp("codegraph")
+			if err := agents.RemoveAntigravityMcp("codegraph"); err != nil {
+				return false, err
+			}
 			agents.RemoveAntigravityCodegraphIndexHook()
 			unwireAutoIndex("antigravity")
 			agents.CleanupDeadIdeHooks()

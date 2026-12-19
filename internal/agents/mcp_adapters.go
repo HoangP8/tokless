@@ -892,8 +892,9 @@ var antigravityMcpAdapter = agentMcpAdapter{
 		return core.McpReply{Changed: changed, File: file}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
-		RemoveAntigravityMcp(req.ToolID)
-		return core.McpReply{Changed: true}
+		had := AntigravityMcpHas(req.ToolID)
+		err := RemoveAntigravityMcp(req.ToolID)
+		return core.McpReply{Changed: had && err == nil, Err: err}
 	},
 	has: func(req core.McpRequest) bool {
 		if req.AnyShape {

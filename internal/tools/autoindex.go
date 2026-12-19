@@ -33,7 +33,7 @@ func unwireClaudeAutoIndex() {
 		} else {
 			cfg.Set("hooks", hooks)
 		}
-		_ = util.WriteFile(cp.Settings, util.StringifyJSON(cfg))
+		_ = saveOrdered(cp.Settings, cfg)
 	}
 }
 
@@ -113,8 +113,14 @@ func unwireGeminiAutoIndex() {
 		} else {
 			cfg.Set("hooks", hooks)
 		}
-		_ = util.WriteFile(p, util.StringifyJSON(cfg))
+		_ = saveOrdered(p, cfg)
 	}
+}
+
+// saveOrdered writes cfg over the file text at path, keeping the user's comments.
+func saveOrdered(path string, cfg *util.OrderedMap) error {
+	raw, _ := util.ReadFileSafe(path)
+	return util.WriteJSONC(path, raw, cfg)
 }
 
 // --- shared group helpers (a "group" is {matcher, hooks:[{command}]}) ---
@@ -217,7 +223,7 @@ func removeClaudeCodegraphPromptHook() {
 	if hooks.Len() == 0 {
 		cfg.Delete("hooks")
 	}
-	_ = util.WriteFile(cp.Settings, util.StringifyJSON(cfg))
+	_ = saveOrdered(cp.Settings, cfg)
 }
 
 func groupHasCommand(g *util.OrderedMap, sub string) bool {
