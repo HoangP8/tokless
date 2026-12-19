@@ -67,7 +67,7 @@ func claimRoutingCoordinator(nonce, owner string, ttl time.Duration) error {
 }
 
 func readRoutingOwnershipUnlocked() (routingOwnershipFile, error) {
-	raw, err := os.ReadFile(routingOwnershipPath())
+	raw, err := ReadFileRetry(routingOwnershipPath())
 	if err != nil {
 		return routingOwnershipFile{}, err
 	}
@@ -241,7 +241,7 @@ func authorizeRoutingDispatchForLane(selection RouteSelection, coordinatorNonce,
 func ReadRoutingState() (RoutingState, error) {
 	routingStoreMu.Lock()
 	defer routingStoreMu.Unlock()
-	raw, err := os.ReadFile(RoutingStatePath())
+	raw, err := ReadFileRetry(RoutingStatePath())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return RoutingState{State: RoutingStateAbsent}, nil
@@ -518,7 +518,7 @@ func releaseRoutingLease(lease RoutingLease, coordinatorNonce, ownerNonce string
 }
 
 func readRoutingStateUnlocked() (RoutingState, error) {
-	raw, err := os.ReadFile(RoutingStatePath())
+	raw, err := ReadFileRetry(RoutingStatePath())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return RoutingState{State: RoutingStateAbsent}, nil
