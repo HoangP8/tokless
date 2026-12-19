@@ -68,21 +68,6 @@ func ponytailVerifyFor(agent string) core.VerifyFn {
 	}
 }
 
-// ponytailWiredAnyFor is the loose presence gate (resync/unwire): a claimed
-// ponytail section counts even when its body is stale, so resync re-wires
-// and refreshes it instead of skipping it as unwired.
-func ponytailWiredAnyFor(agent string) core.VerifyFn {
-	return func() *bool {
-		v := HasOwnerSection(agent, "ponytail")
-		return &v
-	}
-}
-
-func ponytailKiloWiredAny() *bool {
-	v := kiloHasOwnerSection("ponytail")
-	return &v
-}
-
 var ponytail = &core.ToolManifest{
 	ID:              "ponytail",
 	Label:           "Ponytail",
@@ -141,21 +126,14 @@ var ponytail = &core.ToolManifest{
 		"kilo":        ponytailKiloVerify,
 		"cline":       ponytailVerifyFor("cline"),
 	},
-	WiredAnyFor: map[string]core.VerifyFn{
-		"claude":      ponytailWiredAnyFor("claude"),
-		"opencode":    ponytailWiredAnyFor("opencode"),
-		"opencode2":   ponytailWiredAnyFor("opencode2"),
-		"codex":       ponytailWiredAnyFor("codex"),
-		"antigravity": ponytailWiredAnyFor("antigravity"),
-		"copilot":     ponytailWiredAnyFor("copilot"),
-		"droid":       ponytailWiredAnyFor("droid"),
-		"grok":        ponytailWiredAnyFor("grok"),
-		"pi":          ponytailWiredAnyFor("pi"),
-		"omp":         ponytailWiredAnyFor("omp"),
-		"kilo":        ponytailKiloWiredAny,
-		"cline":       ponytailWiredAnyFor("cline"),
-	},
+	WiredAnyFor: map[string]core.VerifyFn{},
 	Install: func(opts core.RunOpts) (bool, error) {
 		return true, nil
 	},
+}
+
+func init() {
+	for agent := range ponytail.VerifyFor {
+		ponytail.WiredAnyFor[agent] = ownerSectionGate(agent, "ponytail")
+	}
 }
