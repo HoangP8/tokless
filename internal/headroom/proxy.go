@@ -700,7 +700,7 @@ func acquireProxyLock(path string, now func() time.Time) (func(), error) {
 	deadline := now().Add(proxyStartLockWait)
 	token := fmt.Sprintf("%d-%d", os.Getpid(), now().UnixNano())
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := util.CreateLockFile(path)
 		if err == nil {
 			if _, writeErr := f.Write([]byte(token)); writeErr != nil {
 				_ = f.Close()
@@ -712,8 +712,8 @@ func acquireProxyLock(path string, now func() time.Time) (func(), error) {
 				return nil, closeErr
 			}
 			return func() {
-				if content, readErr := os.ReadFile(path); readErr == nil && string(content) == token {
-					_ = os.Remove(path)
+				if content, readErr := util.ReadFileRetry(path); readErr == nil && string(content) == token {
+					_ = util.RemoveLockFile(path)
 				}
 			}, nil
 		}
@@ -723,7 +723,7 @@ func acquireProxyLock(path string, now func() time.Time) (func(), error) {
 		if st, serr := os.Stat(path); serr == nil && (now().Sub(st.ModTime()) > proxyStartLockStale || lockHolderGone(path)) {
 			stale := fmt.Sprintf("%s.stale.%d", path, now().UnixNano())
 			if os.Rename(path, stale) == nil {
-				_ = os.Remove(stale)
+				_ = util.RemoveLockFile(stale)
 				continue
 			}
 		}
@@ -736,7 +736,7 @@ func acquireProxyLock(path string, now func() time.Time) (func(), error) {
 
 // lockHolderGone reports whether the lock token's process has exited.
 func lockHolderGone(path string) bool {
-	raw, err := os.ReadFile(path)
+	raw, err := util.ReadFileRetry(path)
 	if err != nil {
 		return false
 	}
