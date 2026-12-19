@@ -103,7 +103,7 @@ func TestKiloContextAndCodegraphWireVerify(t *testing.T) {
 		t.Fatalf("context Kilo wire = %v, %v", ok, err)
 	}
 	got, _ := util.ReadFileSafe(util.KiloPathsResolved().Config)
-	if !strings.Contains(got, `"context-mode"`) || !strings.Contains(got, `"provider": "user"`) {
+	if !strings.Contains(got, `"context-mode"`) || !strings.Contains(got, `"provider":"user"`) {
 		t.Fatalf("Kilo global MCP not written/preserved: %s", got)
 	}
 	spawn := util.ContextModeSpawnFor("kilo")
@@ -183,7 +183,7 @@ func TestKiloCodegraphWireUnwireUpdatesGlobalConfig(t *testing.T) {
 		t.Fatalf("Kilo codegraph unwire = %v, %v", ok, err)
 	}
 	got, _ := util.ReadFileSafe(globalConfigPath)
-	if strings.Contains(got, `"codegraph"`) || !strings.Contains(got, `"provider": "user"`) {
+	if strings.Contains(got, `"codegraph"`) || !strings.Contains(got, `"provider":"user"`) {
 		t.Fatalf("Kilo global config removal damaged user config: %s", got)
 	}
 	if raw, _ := util.ReadFileSafe(agents.KiloInstructionsPath()); strings.Contains(raw, "## Code Index (codegraph)") {

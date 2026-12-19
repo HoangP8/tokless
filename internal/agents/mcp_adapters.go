@@ -20,21 +20,21 @@ func McpCommand(agentID, toolID string) []string {
 	return append([]string{spawn.Command}, spawn.Args...)
 }
 
-func ConfigureAmpMcp(toolID string) (bool, string) {
+func ConfigureAmpMcp(toolID string) (bool, string, error) {
 	p := util.AmpPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
-			return false, p.Config
+			return false, p.Config, nil
 		}
 		cfg = util.NewOrderedMap()
 	}
 	servers, ok := mapChild(cfg, "amp.mcpServers")
 	if !ok {
 		if _, exists := cfg.Get("amp.mcpServers"); exists {
-			return false, p.Config
+			return false, p.Config, nil
 		}
 		servers = util.NewOrderedMap()
 		cfg.Set("amp.mcpServers", servers)
@@ -46,13 +46,17 @@ func ConfigureAmpMcp(toolID string) (bool, string) {
 	entry.Set("args", cmd[1:])
 	entry.Set("disabled", false)
 	if old, ok := servers.Get(toolID); ok && util.StringifyJSON(old) == util.StringifyJSON(entry) {
-		return false, p.Config
+		return false, p.Config, nil
 	}
 	servers.Set(toolID, entry)
-	if util.StringifyJSON(cfg) == raw {
-		return false, p.Config
+	out, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, p.Config, err
 	}
-	return util.WriteFile(p.Config, util.StringifyJSON(cfg)) == nil, p.Config
+	if out == raw {
+		return false, p.Config, nil
+	}
+	return util.WriteFile(p.Config, out) == nil, p.Config, nil
 }
 
 func ampMcpHas(toolID string, command []string) bool {
@@ -101,7 +105,7 @@ func removeAmpMcp(toolID string) bool {
 		return false
 	}
 	servers.Delete(toolID)
-	return util.WriteFile(f, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(f, raw, cfg) == nil
 }
 
 // newMcpRequest applies options and defaults the command to the agent's canonical spawn.
@@ -143,7 +147,7 @@ func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdap
 			entry.Set("type", "stdio")
 			entry.Set("enable", true)
 			servers.Set(req.ToolID, entry)
-			return core.McpReply{Changed: util.WriteFile(path, util.StringifyJSON(cfg)) == nil, File: path}
+			return core.McpReply{Changed: util.WriteJSONC(path, raw, cfg) == nil, File: path}
 		},
 		remove: func(req core.McpRequest) core.McpReply {
 			path := pathFn()
@@ -167,7 +171,7 @@ func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdap
 				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: foreign entry present; refusing to remove", req.ToolID)}
 			}
 			servers.Delete(req.ToolID)
-			err := util.WriteFile(path, util.StringifyJSON(cfg))
+			err := util.WriteJSONC(path, raw, cfg)
 			return core.McpReply{Changed: err == nil, File: path, Err: err}
 		},
 		has: func(req core.McpRequest) bool {
@@ -996,8 +1000,8 @@ var ompMcpAdapter = agentMcpAdapter{
 	id:    "omp",
 	owned: jsonMcpOwned(ompMcpFile, "mcpServers"),
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureOmpMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureOmpMcp(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: RemoveOmpMcp(req.ToolID), File: ompMcpFile()}
@@ -1047,8 +1051,8 @@ var ampMcpAdapter = agentMcpAdapter{
 	id:    "amp",
 	owned: ampMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureAmpMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureAmpMcp(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: removeAmpMcp(req.ToolID), File: util.AmpPathsResolved().Config}

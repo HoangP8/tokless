@@ -29,7 +29,7 @@ func TestOpenCodeMajorVersion(t *testing.T) {
 	}
 }
 
-func TestConfigureOpenCodeMcpRefusesJSONCComments(t *testing.T) {
+func TestConfigureOpenCodeMcpKeepsJSONCComments(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Setenv("HOME", home)
@@ -45,21 +45,21 @@ func TestConfigureOpenCodeMcpRefusesJSONCComments(t *testing.T) {
 	if err := util.WriteFile(path, seed); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureOpenCodeMcp("context-mode"); changed {
-		t.Fatal("JSONC config with comments must not be rewritten")
+	if changed, _ := ConfigureOpenCodeMcp("context-mode"); !changed {
+		t.Fatal("JSONC config with comments must be wired in place")
 	}
-	got, ok := util.ReadFileSafe(path)
-	if !ok || got != seed {
-		t.Fatalf("commented config must be preserved byte-for-byte:\n%s", got)
+	got, _ := util.ReadFileSafe(path)
+	if !strings.Contains(got, "// Keep this user comment.") || !strings.Contains(got, `"context-mode"`) {
+		t.Fatalf("comment or MCP entry missing after wire:\n%s", got)
 	}
-	if RemoveOpenCodeMcp("context-mode") {
-		t.Fatal("remove must refuse commented config")
+	if !RemoveOpenCodeMcp("context-mode") {
+		t.Fatal("remove must unwire commented config")
 	}
-	if _, ok := ensureOpenCodeEnabledProvider(path, "anthropic"); ok {
-		t.Fatal("provider ensure must refuse commented config")
+	if got, _ := util.ReadFileSafe(path); !strings.Contains(got, "// Keep this user comment.") || strings.Contains(got, `"context-mode"`) {
+		t.Fatalf("unwire damaged commented config:\n%s", got)
 	}
-	if got, _ := util.ReadFileSafe(path); got != seed {
-		t.Fatalf("commented config changed:\n%s", got)
+	if _, ok := ensureOpenCodeEnabledProvider(path, "anthropic"); !ok {
+		t.Fatal("provider ensure must accept commented config")
 	}
 }
 

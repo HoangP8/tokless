@@ -639,7 +639,8 @@ func rtkWireClaude() core.AgentFn {
 			return false, err
 		}
 		cfg := util.NewOrderedMap()
-		if raw, ok := util.ReadFileSafe(cp.Settings); ok {
+		raw, ok := util.ReadFileSafe(cp.Settings)
+		if ok {
 			cfg = util.TryParseJsonc(raw)
 			if cfg == nil {
 				return false, nil
@@ -682,7 +683,7 @@ func rtkWireClaude() core.AgentFn {
 			arr = append(arr, group)
 			hooks.Set("PreToolUse", arr)
 		}
-		if err := util.WriteFile(cp.Settings, util.StringifyJSON(cfg)); err != nil {
+		if err := util.WriteJSONC(cp.Settings, raw, cfg); err != nil {
 			return false, err
 		}
 		agents.AllowClaudeBashPattern("Bash(rtk *)")
@@ -890,7 +891,12 @@ func claudeSettingsAnyRtkHook(settingsPath string, match func(string) bool) bool
 			} `json:"PreToolUse"`
 		} `json:"hooks"`
 	}
-	if json.Unmarshal([]byte(raw), &s) != nil {
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	data, err := cfg.MarshalJSON()
+	if err != nil || json.Unmarshal(data, &s) != nil {
 		return false
 	}
 	for _, e := range s.Hooks.PreToolUse {
@@ -980,7 +986,7 @@ func removeClaudeRtkHookGroup() {
 	if hooks.Len() == 0 {
 		cfg.Delete("hooks")
 	}
-	_ = util.WriteFile(cp.Settings, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(cp.Settings, raw, cfg)
 }
 
 // zcodeRtkHookManaged reports whether an entry is the managed ZCode hook.
@@ -1348,7 +1354,7 @@ func overrideClaudeRtkHook() {
 		hm.Set("PreToolUse", dedup)
 	}
 	if changed {
-		_ = util.WriteFile(cp.Settings, util.StringifyJSON(cfg))
+		_ = util.WriteJSONC(cp.Settings, raw, cfg)
 	}
 	agents.AllowClaudeBashPattern("Bash(rtk *)")
 }
