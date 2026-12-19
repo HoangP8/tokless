@@ -500,6 +500,7 @@ var codegraph = &core.ToolManifest{
 	Install:      codegraphEnsureInstalled,
 	IndexProject: codegraphIndexProject,
 	IndexReady:   func() bool { return isTest() || util.ResolveCodegraphBin() != "" },
+	Usable:       func() bool { return util.ResolveCodegraphBin() != "" },
 	WireFor: map[string]core.AgentFn{
 		"claude":    codegraphWire("claude"),
 		"opencode":  codegraphWire("opencode"),
