@@ -1016,8 +1016,9 @@ func zcodeWireRtk() (bool, error) {
 		return false, nil
 	}
 	p := util.ZcodePathsResolved().Config
+	raw, exists := util.ReadFileSafe(p)
 	cfg := util.NewOrderedMap()
-	if raw, ok := util.ReadFileSafe(p); ok {
+	if exists {
 		cfg = util.TryParseJsonc(raw)
 		if cfg == nil {
 			return false, nil
@@ -1066,7 +1067,7 @@ func zcodeWireRtk() (bool, error) {
 		events.Set("PreToolUse", arr)
 	}
 	hooks.Set("enabled", true)
-	if err := util.WriteFile(p, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(p, raw, cfg); err != nil {
 		return false, err
 	}
 	return zcodeRtkVerify(true), nil
@@ -1156,7 +1157,7 @@ func zcodeUnwireRtk() (bool, error) {
 			cfg.Delete("hooks")
 		}
 	}
-	return util.WriteFile(p, util.StringifyJSON(cfg)) == nil, nil
+	return util.WriteJSONC(p, raw, cfg) == nil, nil
 }
 
 // zcodeRtkVerify reports whether ZCode config carries the managed hook.
@@ -1180,7 +1181,12 @@ func zcodeRtkVerify(canonical bool) bool {
 			} `json:"events"`
 		} `json:"hooks"`
 	}
-	if json.Unmarshal([]byte(raw), &s) != nil {
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	data, err := cfg.MarshalJSON()
+	if err != nil || json.Unmarshal(data, &s) != nil {
 		return false
 	}
 	if !s.Hooks.Enabled {

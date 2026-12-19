@@ -384,9 +384,6 @@ func ConfigureCursorMcp(toolID string) (bool, string) {
 	for _, target := range targets {
 		p := target.path
 		raw, exists := util.ReadFileSafe(p)
-		if exists && hasJSONCComment(raw) {
-			return false, p
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil && exists && strings.TrimSpace(raw) != "" {
 			return false, p
@@ -407,7 +404,11 @@ func ConfigureCursorMcp(toolID string) (bool, string) {
 			continue
 		}
 		servers.Set(toolID, desired)
-		preparedFiles = append(preparedFiles, prepared{path: p, before: raw, after: util.StringifyJSON(cfg), changed: true, exists: exists})
+		after, err := util.EditJSONC(raw, cfg)
+		if err != nil {
+			return false, p
+		}
+		preparedFiles = append(preparedFiles, prepared{path: p, before: raw, after: after, changed: true, exists: exists})
 	}
 	changed := false
 	for _, file := range preparedFiles {
@@ -445,9 +446,6 @@ func RemoveCursorMcp(toolID string) bool {
 		if !ok {
 			continue
 		}
-		if hasJSONCComment(raw) {
-			return false
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil {
 			return false
@@ -468,7 +466,11 @@ func RemoveCursorMcp(toolID string) bool {
 		if servers.Len() == 0 {
 			cfg.Delete("mcpServers")
 		}
-		files = append(files, prepared{target.path, raw, util.StringifyJSON(cfg), true})
+		after, err := util.EditJSONC(raw, cfg)
+		if err != nil {
+			return false
+		}
+		files = append(files, prepared{target.path, raw, after, true})
 	}
 	if len(files) == 0 {
 		return false
@@ -1384,7 +1386,7 @@ func cursorPermission(path, key, want string, nested bool, remove bool) bool {
 	if !nested && cfg.Len() == 0 {
 		return os.Remove(path) == nil
 	}
-	return util.WriteFile(path, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(path, raw, cfg) == nil
 }
 
 func parseCursorPermissionConfig(raw string, exists, allowJSONC bool) *util.OrderedMap {
