@@ -453,7 +453,7 @@ func snapshotCopilotProxyFiles() ([]copilotProxyFileSnapshot, error) {
 			if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("refusing Copilot proxy snapshot path %s", path)
 			}
-			contents, err := os.ReadFile(path)
+			contents, err := util.ReadFileRetry(path)
 			if err != nil {
 				return nil, err
 			}
@@ -702,7 +702,7 @@ func detectCopilotVSCodeProxy() (ProxyConfigState, string) {
 	if !vscodeExtensionInstalled("github.copilot-chat") {
 		return ProxyStateAbsent, "Copilot Chat extension absent"
 	}
-	raw, err := os.ReadFile(copilotVSCodeSettingsFile())
+	raw, err := util.ReadFileRetry(copilotVSCodeSettingsFile())
 	if os.IsNotExist(err) {
 		return ProxyStateUnconfigured, "VS Code settings not configured"
 	}
@@ -743,7 +743,7 @@ func configureCopilotVSCodeSettingsLocked() (bool, error) {
 		return false, nil
 	}
 	path := copilotVSCodeSettingsFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
@@ -817,7 +817,7 @@ func removeCopilotVSCode() (bool, error) {
 
 func removeCopilotVSCodeLocked() (bool, error) {
 	path := copilotVSCodeSettingsFile()
-	contents, err := os.ReadFile(path)
+	contents, err := util.ReadFileRetry(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
