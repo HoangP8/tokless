@@ -103,9 +103,9 @@ var omp = &core.AgentManifest{
 	},
 }
 
-func ConfigureOmpMcp(toolID string) (changed bool, file string) {
+func ConfigureOmpMcp(toolID string) (changed bool, file string, err error) {
 	if toolID == "headroom" {
-		return false, ompMcpFile()
+		return false, ompMcpFile(), nil
 	}
 	f := ompMcpFile()
 	_ = util.EnsureDir(filepath.Dir(f))
@@ -113,14 +113,14 @@ func ConfigureOmpMcp(toolID string) (changed bool, file string) {
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
-			return false, f
+			return false, f, nil
 		}
 		cfg = util.NewOrderedMap()
 	}
 	servers, ok := mapChild(cfg, "mcpServers")
 	if !ok {
 		if _, exists := cfg.Get("mcpServers"); exists {
-			return false, f
+			return false, f, nil
 		}
 		servers = util.NewOrderedMap()
 		cfg.Set("mcpServers", servers)
@@ -128,17 +128,21 @@ func ConfigureOmpMcp(toolID string) (changed bool, file string) {
 	entry := ompMcpEntry(toolID)
 	if existing, ok := servers.Get(toolID); ok {
 		if ompMcpEqual(existing, entry) || !ompMcpManaged(toolID, existing) {
-			return false, f
+			return false, f, nil
 		}
 	}
 	servers.Set(toolID, entry)
-	if next := util.StringifyJSON(cfg); next != raw {
-		if err := util.WriteFile(f, next); err != nil {
-			return false, f
-		}
-		return true, f
+	next, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, f, err
 	}
-	return false, f
+	if next == raw {
+		return false, f, nil
+	}
+	if err := util.WriteFile(f, next); err != nil {
+		return false, f, err
+	}
+	return true, f, nil
 }
 
 func ompMcpEqual(existing any, desired *util.OrderedMap) bool {
@@ -269,7 +273,7 @@ func RemoveOmpMcp(toolID string) bool {
 		return false
 	}
 	servers.Delete(toolID)
-	return util.WriteFile(ompMcpFile(), util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(ompMcpFile(), raw, cfg) == nil
 }
 
 func OmpMcpHas(toolID string) bool {

@@ -266,7 +266,11 @@ func EnsureCopilotRtkCommandApprovalSafe() error {
 	if !changed {
 		return nil
 	}
-	return writeCopilotFile(path, util.StringifyJSON(cfg))
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return err
+	}
+	return writeCopilotFile(path, content)
 }
 
 func copilotApprovalsHasRtk(approvals []any) bool {
@@ -737,7 +741,11 @@ func ConfigureCopilotMcpSafe(toolID string) (changed bool, file string, err erro
 		return false, p.McpConfig, fmt.Errorf("refusing to overwrite foreign Copilot MCP entry %s", toolID)
 	}
 	servers.Set(toolID, desired)
-	if err := writeCopilotFile(p.McpConfig, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(string(raw), cfg)
+	if err != nil {
+		return false, p.McpConfig, err
+	}
+	if err := writeCopilotFile(p.McpConfig, content); err != nil {
 		return false, p.McpConfig, err
 	}
 	return true, p.McpConfig, nil
@@ -775,7 +783,11 @@ func RemoveCopilotMcpSafe(toolID string) (bool, error) {
 		return false, fmt.Errorf("refusing to remove foreign Copilot MCP entry %s", toolID)
 	}
 	servers.Delete(toolID)
-	if err := writeCopilotFile(p.McpConfig, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, err
+	}
+	if err := writeCopilotFile(p.McpConfig, content); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -845,7 +857,11 @@ func configureCopilotIdeMcpLocked(toolID string) (changed bool, file string, err
 		return false, path, fmt.Errorf("refusing to overwrite foreign Copilot VS Code MCP entry %s", toolID)
 	}
 	servers.Set(toolID, desired)
-	if err := writeCopilotFile(path, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(string(raw), cfg)
+	if err != nil {
+		return false, path, err
+	}
+	if err := writeCopilotFile(path, content); err != nil {
 		return false, path, err
 	}
 	return true, path, nil
@@ -987,7 +1003,11 @@ func removeCopilotIdeMcpLocked(toolID string) (bool, error) {
 		return false, fmt.Errorf("refusing to remove foreign Copilot VS Code MCP entry %s", toolID)
 	}
 	servers.Delete(toolID)
-	if err := writeCopilotFile(path, util.StringifyJSON(cfg)); err != nil {
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, err
+	}
+	if err := writeCopilotFile(path, content); err != nil {
 		return false, err
 	}
 	return true, nil

@@ -55,7 +55,13 @@ func (m *OrderedMap) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if d, ok := t.(json.Delim); !ok || d != '{' {
-		return json.Unmarshal(data, &m.values)
+		if err := json.Unmarshal(data, &m.values); err != nil {
+			return err
+		}
+		if m.values == nil { // top-level null: an empty object, so Set does not panic
+			m.values = map[string]any{}
+		}
+		return nil
 	}
 	for dec.More() {
 		keyTok, err := dec.Token()
@@ -146,63 +152,61 @@ func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// stripComments removes // and /* */ comments and trailing commas.
+// maskJSONC blanks // and /* */ comments with spaces, so every byte offset still matches the raw text.
+// blankTrailing also blanks trailing commas before } or ].
 // ok=false on a comma with no preceding value (leading or doubled comma):
 // blanking a trailing comma must not turn "[,]" or "[1,,]" into valid JSON.
-func stripComments(s string) (string, bool) {
-	out := make([]byte, 0, len(s))
+func maskJSONC(s string, blankTrailing bool) (string, bool) {
+	out := []byte(s)
 	i, n := 0, len(s)
 	inStr, esc := false, false
 	var strCh byte
-	prev := byte(0) // last significant byte outside strings/comments
+	prev, sig := byte(0), -1 // last significant byte outside strings/comments, and its offset
 	for i < n {
 		ch := s[i]
 		if inStr {
-			out = append(out, ch)
 			if esc {
 				esc = false
 			} else if ch == '\\' {
 				esc = true
 			} else if ch == strCh {
 				inStr = false
-				prev = '"'
+				prev, sig = '"', i
 			}
 			i++
 			continue
 		}
 		if ch == '"' || ch == '\'' {
-			inStr = true
-			strCh = ch
-			out = append(out, ch)
+			inStr, strCh = true, ch
 			i++
 			continue
 		}
 		if ch == '/' && i+1 < n && s[i+1] == '/' {
 			for i < n && s[i] != '\n' {
+				out[i] = ' '
 				i++
 			}
 			continue
 		}
 		if ch == '/' && i+1 < n && s[i+1] == '*' {
-			i += 2
-			for i+1 < n && !(s[i] == '*' && s[i+1] == '/') {
-				i++
+			end := i + 2
+			for end+1 < n && !(s[end] == '*' && s[end+1] == '/') {
+				end++
 			}
-			i += 2
+			end = min(end+2, n)
+			for ; i < end; i++ {
+				out[i] = ' '
+			}
 			continue
 		}
 		if ch == ',' && (prev == 0 || prev == ',' || prev == '{' || prev == '[' || prev == ':') {
 			return "", false
 		}
-		if ch == '}' || ch == ']' {
-			last := len(bytes.TrimRight(out, " \t\r\n")) - 1
-			if last >= 0 && out[last] == ',' {
-				out[last] = ' '
-			}
+		if blankTrailing && (ch == '}' || ch == ']') && prev == ',' {
+			out[sig] = ' '
 		}
-		out = append(out, ch)
 		if ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
-			prev = ch
+			prev, sig = ch, i
 		}
 		i++
 	}
@@ -237,7 +241,7 @@ func decodeUTF16(b []byte, order binary.ByteOrder) string {
 
 // ParseJsonc parses JSON-with-comments into an ordered map.
 func ParseJsonc(text string) (*OrderedMap, error) {
-	stripped, ok := stripComments(NormalizeJSONText(text))
+	stripped, ok := maskJSONC(NormalizeJSONText(text), true)
 	if !ok {
 		return nil, errors.New("invalid comma in JSONC")
 	}

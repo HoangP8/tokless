@@ -66,7 +66,10 @@ func ConfigureClineMcpSafe(toolID string, command []string) (bool, string, error
 	desired.Set("env", util.NewOrderedMap())
 	desired.Set("disabled", false)
 	mcp.Set(toolID, desired)
-	content := util.StringifyJSON(cfg)
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, p, err
+	}
 	if err := clineStateSet(toolID, command); err != nil {
 		return false, p, err
 	}
@@ -115,7 +118,8 @@ func RemoveClineMcp(toolID string) bool {
 	if mcp.Len() == 0 {
 		cfg.Delete("mcpServers")
 	}
-	if clineWriteFileGuarded(p, util.StringifyJSON(cfg), raw, true) != nil {
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil || clineWriteFileGuarded(p, content, raw, true) != nil {
 		return false
 	}
 	return clineStateDelete(toolID) == nil
