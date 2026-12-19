@@ -274,7 +274,92 @@ func main() {
 	os.Exit(code)
 }
 
+func isHelpToken(a string) bool {
+	if a == "-h" || a == "--help" {
+		return true
+	}
+	if strings.HasPrefix(a, "--help=") {
+		b, err := strconv.ParseBool(a[len("--help="):])
+		return err == nil && b
+	}
+	return false
+}
+
+// helpForArgs reports whether argv asks tokless itself for help, and the
+// text to print. It runs before registration, PATH setup, session boot
+// and every dispatch, so -h/--help never writes files, changes config,
+// starts the proxy, or touches the network, for any subcommand --
+// including the hook and internal entry points, which previously booted
+// the proxy (creating its state dir) before noticing the flag.
+//
+// Passthrough entry points keep their arguments: __copilot is a shim
+// whose -h belongs to Copilot, rtk-rewrite's command follows --, and
+// run-mcp's target command may take its own -h, so only a help token in
+// tokless's own flag region counts there.
+func helpForArgs(args []string) (string, bool) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "__copilot":
+			return "", false
+		case "help":
+			if len(args) > 1 && args[1] == "proxy" {
+				return proxyHelpText(), true
+			}
+			return helpText(), true
+		case "proxy":
+			if len(args) > 1 && args[1] == "help" {
+				return proxyHelpText(), true
+			}
+			for _, a := range args[1:] {
+				if isHelpToken(a) {
+					return proxyHelpText(), true
+				}
+			}
+			return "", false
+		case "rtk-rewrite":
+			for _, a := range args[1:] {
+				if a == "--" {
+					break
+				}
+				if isHelpToken(a) {
+					return helpText(), true
+				}
+			}
+			return "", false
+		case "run-mcp":
+			rest := args[1:]
+			for len(rest) > 0 {
+				switch rest[0] {
+				case "--agent", "--workspace", "--tool", util.CtxAgentFlag:
+					if len(rest) < 2 {
+						return "", false
+					}
+					rest = rest[2:]
+				case "--context-mode":
+					rest = rest[1:]
+				default:
+					if isHelpToken(rest[0]) {
+						return helpText(), true
+					}
+					return "", false
+				}
+			}
+			return "", false
+		}
+	}
+	for _, a := range args {
+		if isHelpToken(a) {
+			return helpText(), true
+		}
+	}
+	return "", false
+}
+
 func run() int {
+	if text, ok := helpForArgs(os.Args[1:]); ok {
+		fmt.Println(text)
+		return 0
+	}
 	registerAgents()
 	registerTools()
 	ensureProcessPath()
