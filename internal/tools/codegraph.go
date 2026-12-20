@@ -315,7 +315,7 @@ func codegraphVerifyExtras(agent string) bool {
 	case "cline":
 		return HasOwner("cline", "codegraph")
 	case "cursor":
-		return agents.HasCursorCodegraphIndexHook() && agents.HasCursorMcpPermissions("codegraph")
+		return agents.HasCursorCodegraphIndexHookCanonical() && agents.HasCursorMcpPermissions("codegraph")
 	}
 	// Other agents: the MCP entry gate in codegraphVerify is the whole check.
 	return true
