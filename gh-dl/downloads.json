@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1",
+  "owner": "HoangP8",
+  "repo": "tokless",
+  "visibility": "public",
+  "generatedAt": "2026-12-20T17:01:17.632Z",
+  "stats": {
+    "total": 10,
+    "day": 0,
+    "week": 0,
+    "month": 0
+  },
+  "partial": {
+    "day": true,
+    "week": true,
+    "month": true
+  },
+  "snapshots": {
+    "windowDays": 45,
+    "count": 1,
+    "firstDate": "2026-12-20",
+    "lastDate": "2026-12-20",
+    "series": {
+      "2026-12-20": 10
+    }
+  },
+  "profile": {
+    "defaultMode": "daily",
+    "hourlyEnabled": false
+  }
+}
