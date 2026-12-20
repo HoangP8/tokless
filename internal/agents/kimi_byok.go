@@ -18,8 +18,8 @@ const kimiRouteHeader = "X-Tokless-Route"
 // OpenAI front (8787/v1) and carry the real upstream in these two headers so
 // headroom compresses and forwards to the actual API, mirroring opencode.
 const (
-	kimiHeadroomBaseURLHeader    = "x-headroom-base-url"
-	kimiHeadroomOriginalPathHdr  = "x-headroom-original-path"
+	kimiHeadroomBaseURLHeader   = "x-headroom-base-url"
+	kimiHeadroomOriginalPathHdr = "x-headroom-original-path"
 )
 
 // Kimi's config.toml uses quoted dotted provider headers such as
@@ -593,7 +593,20 @@ func configureKimiProxyLocked() (changed bool, file string) {
 			return false, file
 		}
 		routeChanges = append(routeChanges, byokRouteRollback{id: provider.ID, previous: previous})
+		currentBase := ""
+		if p, found := kimiFindProvider(next, provider.ID); found {
+			currentBase = kimiBlockField(next[p.start:p.end], "base_url")
+		}
 		header, hadHeader := kimiProviderHeaderValue(next, provider.ID)
+		if prior, wasStashed := stash[provider.ID]; wasStashed && kimiProxyBase(currentBase) {
+			// Rewire of a wired row: the header currently in the config is
+			// tokless's, so preserve the stashed user original. (A row whose
+			// base_url drifted back to a real upstream is a fresh wire; its
+			// current header is the user's.)
+			hadHeader, header = prior.HadHeader, prior.Header
+		} else if hadHeader && (header == routeHeader || (previous.ID != "" && header == util.BYOKRouteHeader(previous))) {
+			hadHeader, header = false, ""
+		}
 		updated, ok := kimiApplyRoute(next, provider.ID, headroomBase, routeHeader)
 		if !ok {
 			rollback()
@@ -684,7 +697,10 @@ func removeKimiProxyLocked() bool {
 			remaining[id] = entry
 			continue
 		}
-		updated, ok := kimiRemoveHeader(next, id, entry.HadHeader, entry.Header)
+		// A poisoned stash may claim tokless's own route header (current or
+		// stale token) was the user's original; never restore that header.
+		restoreHeader := entry.HadHeader && !strings.HasPrefix(entry.Header, route.ID+".")
+		updated, ok := kimiRemoveHeader(next, id, restoreHeader, entry.Header)
 		if !ok {
 			updated = next
 		}

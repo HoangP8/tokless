@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -15,10 +16,15 @@ const commentedMcp = "{\n  // keep me\n  \"mcpServers\": {\n    \"mine\": {\"com
 // comment and foreign server must survive both steps.
 func assertCommentedMcpRoundTrip(t *testing.T, file, toolID string, install, remove func() bool) {
 	t.Helper()
+	assertCommentedMcpRoundTripSeed(t, file, commentedMcp, toolID, install, remove)
+}
+
+func assertCommentedMcpRoundTripSeed(t *testing.T, file, seed, toolID string, install, remove func() bool) {
+	t.Helper()
 	if err := util.EnsureDir(filepath.Dir(file)); err != nil {
 		t.Fatal(err)
 	}
-	if err := util.WriteFile(file, commentedMcp); err != nil {
+	if err := util.WriteFile(file, seed); err != nil {
 		t.Fatal(err)
 	}
 	if !install() {
@@ -42,6 +48,40 @@ func TestPiMcpCommentedRoundTrip(t *testing.T) {
 	assertCommentedMcpRoundTrip(t, piMcpFile(), "codegraph",
 		func() bool { changed, _ := ConfigurePiMcp("codegraph"); return changed },
 		func() bool { return RemovePiMcp("codegraph") })
+}
+
+func TestKimiMcpCommentedRoundTrip(t *testing.T) {
+	kimiMcpTestHome(t)
+	file := util.KimiPathsResolved().McpConfig
+	cmd := []string{"/home/u/.local/bin/tokless", "run-mcp", "--context-mode", "/bin/context-mode"}
+	adapter := McpAdapterFor("kimi")
+	assertCommentedMcpRoundTrip(t, file, "context-mode",
+		func() bool {
+			r := adapter.ConfigureMcp("context-mode", core.WithCommand(cmd))
+			return r.Err == nil && r.Changed
+		},
+		func() bool {
+			r := adapter.RemoveMcp("context-mode", core.WithCommand(cmd))
+			return r.Err == nil && r.Changed
+		})
+}
+
+const commentedZcodeMcp = "{\n  // keep me\n  \"theme\": \"dark\",\n  \"mcp\": {\n    \"servers\": {\n      \"mine\": {\"command\": \"x\"}\n    }\n  }\n}\n"
+
+func TestZcodeMcpCommentedRoundTrip(t *testing.T) {
+	kimiMcpTestHome(t)
+	file := util.ZcodePathsResolved().McpConfig
+	cmd := []string{"/home/u/.local/bin/tokless", "run-mcp", "--context-mode", "--ctx-agent", "zcode", "/bin/context-mode"}
+	adapter := McpAdapterFor("zcode")
+	assertCommentedMcpRoundTripSeed(t, file, commentedZcodeMcp, "context-mode",
+		func() bool {
+			r := adapter.ConfigureMcp("context-mode", core.WithCommand(cmd))
+			return r.Err == nil && r.Changed
+		},
+		func() bool {
+			r := adapter.RemoveMcp("context-mode", core.WithCommand(cmd))
+			return r.Err == nil && r.Changed
+		})
 }
 
 func TestDroidMcpCommentedRoundTrip(t *testing.T) {

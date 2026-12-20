@@ -590,3 +590,100 @@ func TestZcodeRtkVerifyReadsCommentedConfig(t *testing.T) {
 		t.Fatal("commented ZCode config with rtk hook reported as not wired")
 	}
 }
+
+// A hook-less ZCode config round-trips byte-for-byte through wire and unwire.
+func TestZcodeRtkNoHooksRoundTrip(t *testing.T) {
+	rtkTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	path := util.ZcodePathsResolved().Config
+	seed := `{
+  "theme": "dark"
+}
+`
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := zcodeWireRtk(); err != nil || !ok {
+		t.Fatalf("zcodeWireRtk = %v, %v; want true, nil", ok, err)
+	}
+	if !zcodeRtkVerify(true) {
+		t.Fatal("zcodeRtkVerify = false after wire")
+	}
+	if ok, err := zcodeUnwireRtk(); err != nil || !ok {
+		t.Fatalf("zcodeUnwireRtk = %v, %v; want true, nil", ok, err)
+	}
+	if got, _ := util.ReadFileSafe(path); got != seed {
+		t.Fatalf("no-hooks config not restored:\nwant %q\ngot  %q", seed, got)
+	}
+}
+
+// A user-disabled hooks.enabled:false config is left untouched and verify
+// reports unwired.
+func TestZcodeRtkDisabledHooksRefused(t *testing.T) {
+	rtkTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	path := util.ZcodePathsResolved().Config
+	seed := `{
+  "hooks": {
+    "enabled": false
+  }
+}
+`
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := zcodeWireRtk(); err != nil || ok {
+		t.Fatalf("zcodeWireRtk = %v, %v; want false, nil", ok, err)
+	}
+	if got, _ := util.ReadFileSafe(path); got != seed {
+		t.Fatalf("disabled config modified:\nwant %s\ngot  %s", seed, got)
+	}
+	if zcodeRtkVerify(false) || zcodeRtkVerify(true) {
+		t.Fatal("verify reported wired for hooks.enabled:false")
+	}
+	if ok, err := zcodeUnwireRtk(); err != nil || !ok {
+		t.Fatalf("zcodeUnwireRtk = %v, %v; want true, nil", ok, err)
+	}
+	if got, _ := util.ReadFileSafe(path); got != seed {
+		t.Fatalf("disabled config not restored:\nwant %s\ngot  %s", seed, got)
+	}
+}
+
+// Unwire removes the managed hook but keeps the user's own hooks.
+func TestZcodeRtkUnwireKeepsUserHooks(t *testing.T) {
+	rtkTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	path := util.ZcodePathsResolved().Config
+	seed := `{
+  "hooks": {
+    "enabled": true,
+    "events": {
+      "PreToolUse": [
+        {
+          "matcher": "Bash",
+          "hooks": [
+            {"type": "command", "command": "user-hook"}
+          ]
+        }
+      ]
+    }
+  }
+}
+`
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := zcodeWireRtk(); err != nil || !ok {
+		t.Fatalf("zcodeWireRtk = %v, %v; want true, nil", ok, err)
+	}
+	if !zcodeRtkVerify(true) {
+		t.Fatal("zcodeRtkVerify = false after wire")
+	}
+	if ok, err := zcodeUnwireRtk(); err != nil || !ok {
+		t.Fatalf("zcodeUnwireRtk = %v, %v; want true, nil", ok, err)
+	}
+	got, _ := util.ReadFileSafe(path)
+	if !strings.Contains(got, "user-hook") || !strings.Contains(got, `"enabled": true`) || strings.Contains(got, "rtk-hook") {
+		t.Fatalf("user hooks not preserved after unwire:\n%s", got)
+	}
+}

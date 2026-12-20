@@ -62,6 +62,61 @@ func zcodeBaseURL(m *util.OrderedMap) string {
 	return zcodeStringField(m, "baseUrl")
 }
 
+// zcodeBaseKeys are the two accepted spellings of the provider base URL. A
+// row may carry both; neither spelling is ever deleted, so a twin key the
+// user (or another tool) wrote survives wire and unwire.
+var zcodeBaseKeys = []string{"baseUrl", "baseURL"}
+
+// zcodeWireBase points every base key that carries the original upstream (or
+// already points at the proxy) at headroomBase, leaving empty or non-string
+// twins untouched. ok is false when a twin carries some other upstream: the
+// row is ambiguous, so the caller skips it rather than guess which spelling
+// zcode reads and destroy the other.
+func zcodeWireBase(api *util.OrderedMap, original, headroomBase string) (changed, ok bool) {
+	wired := false
+	for _, key := range zcodeBaseKeys {
+		value := zcodeStringField(api, key)
+		if value == "" {
+			continue
+		}
+		if strings.TrimRight(value, "/") != strings.TrimRight(original, "/") && !zcodeProxyBase(value) {
+			return false, false
+		}
+		wired = true
+		if value != headroomBase {
+			api.Set(key, headroomBase)
+			changed = true
+		}
+	}
+	if !wired {
+		api.Set("baseUrl", headroomBase)
+		changed = true
+	}
+	return changed, true
+}
+
+// zcodeCloneAPI shallow-copies an api object for validation probes.
+func zcodeCloneAPI(api *util.OrderedMap) *util.OrderedMap {
+	clone := util.NewOrderedMap()
+	for _, key := range api.Keys() {
+		if value, ok := api.Get(key); ok {
+			clone.Set(key, value)
+		}
+	}
+	return clone
+}
+
+// zcodeRestoreBase returns every base key still pointing at the proxy to the
+// stashed original. A twin the user repointed elsewhere after wiring is
+// foreign and is left alone.
+func zcodeRestoreBase(api *util.OrderedMap, original string) {
+	for _, key := range zcodeBaseKeys {
+		if value := zcodeStringField(api, key); value != "" && zcodeProxyBase(value) {
+			api.Set(key, original)
+		}
+	}
+}
+
 // zcodeGatewayBase accepts the bare gateway and the /v1 form.
 func zcodeGatewayBase(base string) bool {
 	g := util.BYOKGatewayEndpoint()
@@ -416,6 +471,35 @@ func configureZcodeProxyLocked() (changed bool, file string) {
 			util.L.Warn("zcode: skipping provider with unparseable baseUrl: " + provider.ID)
 			continue
 		}
+		headers, hadHeader, headerValue, hdrOK := zcodeHeaders(api)
+		if !hdrOK {
+			rollback()
+			return false, file
+		}
+		prior, wasStashed := stash[provider.ID]
+		if !wasStashed && headers != nil {
+			// Headroom-front headers tokless did not write are foreign;
+			// overwriting them would lose the user's values on unwire,
+			// which always drops these keys. Skip the provider instead.
+			foreign := false
+			if v, exists := headers.Get(zcodeHeadroomBaseURLHeader); exists && v != origin {
+				foreign = true
+			}
+			if v, exists := headers.Get(zcodeHeadroomOriginalPathHdr); exists && v != chatPath {
+				foreign = true
+			}
+			if foreign {
+				util.L.Warn("zcode: skipping provider with foreign headroom headers: " + provider.ID)
+				continue
+			}
+		}
+		// Validate the base twins before registering a route, so an
+		// ambiguous row is skipped without side effects. The probe runs on
+		// a throwaway copy; zcodeWireBase itself is applied below.
+		if _, ok := zcodeWireBase(zcodeCloneAPI(api), provider.BaseURL, headroomBase); !ok {
+			util.L.Warn("zcode: skipping provider with conflicting baseUrl/baseURL: " + provider.ID)
+			continue
+		}
 		upstream := normalizedHeadroomUpstream(provider.BaseURL, provider.Protocol)
 		_, routeHeader, previous, routeOK := registerBYOKRoute("zcode", provider.ID, provider.Protocol, upstream)
 		if !routeOK {
@@ -424,18 +508,20 @@ func configureZcodeProxyLocked() (changed bool, file string) {
 		}
 		routeChanges = append(routeChanges, byokRouteRollback{id: provider.ID, previous: previous})
 
-		headers, hadHeader, headerValue, hdrOK := zcodeHeaders(api)
-		if !hdrOK {
-			rollback()
-			return false, file
+		if wasStashed && zcodeProxyBase(zcodeBaseURL(api)) {
+			// Rewire of a wired row: the header currently in the config
+			// is the one tokless wrote, not the user's original.
+			// Preserve the stashed original so unwire restores it, not
+			// our header. (A row pointing at a real upstream again is a
+			// fresh wire; its current header is the user's.)
+			hadHeader, headerValue = prior.HadHeader, prior.Header
+		} else if hadHeader && (headerValue == routeHeader ||
+			(previous.ID != "" && headerValue == util.BYOKRouteHeader(previous))) {
+			// Legacy wire without a stash: the header present is ours,
+			// so there is no user header to restore on unwire.
+			hadHeader, headerValue = false, ""
 		}
-		if zcodeBaseURL(api) != headroomBase {
-			if _, has := api.Get("baseUrl"); has {
-				api.Set("baseUrl", headroomBase)
-				api.Delete("baseURL")
-			} else {
-				api.Set("baseURL", headroomBase)
-			}
+		if changed, _ := zcodeWireBase(api, provider.BaseURL, headroomBase); changed {
 			changedAny = true
 		}
 		if headers == nil {
@@ -532,13 +618,10 @@ func removeZcodeProxyLocked() bool {
 			remaining[id] = entry
 			continue
 		}
-		if _, has := api.Get("baseUrl"); has {
-			api.Set("baseUrl", entry.BaseURL)
-			api.Delete("baseURL")
-		} else {
-			api.Set("baseURL", entry.BaseURL)
-		}
-		if entry.HadHeader {
+		zcodeRestoreBase(api, entry.BaseURL)
+		// A poisoned stash may claim tokless's own route header (current or
+		// stale token) was the user's original; never restore that header.
+		if entry.HadHeader && !strings.HasPrefix(entry.Header, route.ID+".") {
 			headers.Set(byokRouteHeaderKey, entry.Header)
 		} else {
 			headers.Delete(byokRouteHeaderKey)

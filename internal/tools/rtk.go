@@ -1026,6 +1026,10 @@ func zcodeWireRtk() (bool, error) {
 		}
 	}
 	hooks := getOrCreateMapT(cfg, "hooks")
+	if enabled, exists := hooks.Get("enabled"); exists && enabled != true {
+		util.L.Warn("zcode: hooks disabled in " + p + "; not installing rtk hook")
+		return false, nil
+	}
 	events := getOrCreateMapT(hooks, "events")
 	preV, _ := events.Get("PreToolUse")
 	arr, _ := preV.([]any)
@@ -1154,7 +1158,10 @@ func zcodeUnwireRtk() (bool, error) {
 	if hooks.Len() == 0 {
 		cfg.Delete("hooks")
 	} else if hooks.Len() == 1 {
-		if _, hasEnabled := hooks.Get("enabled"); hasEnabled {
+		// tokless writes hooks.enabled=true; drop it when it is all that
+		// remains so a previously hook-less config round-trips. A lone
+		// enabled:false is user-owned and kept.
+		if enabled, hasEnabled := hooks.Get("enabled"); hasEnabled && enabled == true {
 			cfg.Delete("hooks")
 		}
 	}

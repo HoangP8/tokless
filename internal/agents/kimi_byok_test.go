@@ -148,6 +148,122 @@ custom_headers = { "X-Tokless-Route" = "user-owned" }
 	}
 }
 
+// A rewire after header drift must preserve the stashed user route header
+// rather than re-stashing tokless's own route header.
+func TestKimiStashHeaderPreservedOnRewire(t *testing.T) {
+	cfgPath := kimiProxyTestHome(t)
+	seed := `[providers."acme"]
+type = "openai"
+api_key = "k"
+base_url = "https://api.acme.example/v1"
+custom_headers = { "X-Tokless-Route" = "user-owned" }
+`
+	if err := util.WriteFile(cfgPath, seed); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureKimiProxy(); !changed {
+		t.Fatal("configure changed = false")
+	}
+	raw, _ := util.ReadFileSafe(cfgPath)
+	drifted, ok := kimiDropCustomHeader(raw, "acme", kimiHeadroomOriginalPathHdr)
+	if !ok {
+		t.Fatal("failed to drop headroom header to force rewire")
+	}
+	if err := util.WriteFile(cfgPath, drifted); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureKimiProxy(); !changed {
+		t.Fatal("rewire ConfigureKimiProxy = false")
+	}
+	if !RemoveKimiProxy() {
+		t.Fatal("remove failed")
+	}
+	restored, _ := util.ReadFileSafe(cfgPath)
+	if !strings.Contains(restored, `"X-Tokless-Route" = "user-owned"`) {
+		t.Fatalf("user route header not restored after rewire:\n%s", restored)
+	}
+	if strings.Contains(restored, ProxyEndpointFor("kimi")) || strings.Contains(restored, kimiHeadroomBaseURLHeader) || strings.Contains(restored, kimiHeadroomOriginalPathHdr) {
+		t.Fatalf("proxy residue after remove:\n%s", restored)
+	}
+}
+
+// A poisoned stash claiming tokless's own current route header was the user's
+// original must not be restored on remove.
+func TestKimiPoisonedStashHeaderNotRestored(t *testing.T) {
+	cfgPath := kimiProxyTestHome(t)
+	seed := `[providers."acme"]
+type = "openai"
+api_key = "k"
+base_url = "https://api.acme.example/v1"
+custom_headers = { "X-Tokless-Route" = "user-owned" }
+`
+	if err := util.WriteFile(cfgPath, seed); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureKimiProxy(); !changed {
+		t.Fatal("configure changed = false")
+	}
+	route, ok := util.ReadBYOKRoute("kimi:acme")
+	if !ok {
+		t.Fatal("kimi:acme route missing after wire")
+	}
+	stash := loadProxyRouteStash("kimi")
+	entry := stash["acme"]
+	entry.HadHeader = true
+	entry.Header = util.BYOKRouteHeader(route)
+	stash["acme"] = entry
+	if err := saveProxyRouteStash("kimi", stash); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveKimiProxy() {
+		t.Fatal("remove failed")
+	}
+	restored, _ := util.ReadFileSafe(cfgPath)
+	if strings.Contains(restored, kimiRouteHeader) {
+		t.Fatalf("poisoned tokless route header restored as user header:\n%s", restored)
+	}
+	if !strings.Contains(restored, "https://api.acme.example/v1") {
+		t.Fatalf("base URL not restored:\n%s", restored)
+	}
+}
+
+// A stash holding a stale route token (route recreated with a new token)
+// is still tokless's own header and must not be restored.
+func TestKimiPoisonedStaleTokenStashHeaderNotRestored(t *testing.T) {
+	cfgPath := kimiProxyTestHome(t)
+	seed := `[providers."acme"]
+type = "openai"
+api_key = "k"
+base_url = "https://api.acme.example/v1"
+custom_headers = { "X-Tokless-Route" = "user-owned" }
+`
+	if err := util.WriteFile(cfgPath, seed); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureKimiProxy(); !changed {
+		t.Fatal("configure changed = false")
+	}
+	route, ok := util.ReadBYOKRoute("kimi:acme")
+	if !ok {
+		t.Fatal("kimi:acme route missing after wire")
+	}
+	stash := loadProxyRouteStash("kimi")
+	entry := stash["acme"]
+	entry.HadHeader = true
+	entry.Header = route.ID + ".0000oldtoken"
+	stash["acme"] = entry
+	if err := saveProxyRouteStash("kimi", stash); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveKimiProxy() {
+		t.Fatal("remove failed")
+	}
+	restored, _ := util.ReadFileSafe(cfgPath)
+	if strings.Contains(restored, kimiRouteHeader) {
+		t.Fatalf("stale tokless route header restored as user header:\n%s", restored)
+	}
+}
+
 func TestKimiDetectForeignGatewayConflict(t *testing.T) {
 	cfgPath := kimiProxyTestHome(t)
 	seed := `[providers."acme"]
