@@ -674,7 +674,9 @@ func TestConfigureGrokMcpRejectsHeadroom(t *testing.T) {
 func TestGrokContextModeMcpHasChecksOnlyContextModeBlock(t *testing.T) {
 	setGrokTestHome(t)
 	if err := util.WriteFile(grokConfigFile(), `[mcp_servers.context-mode]
-command = "other"
+command = "tokless"
+args = ["run-mcp", "--context-mode", "context-mode"]
+enabled = false
 # command = "tokless"
 # args = ["run-mcp", "--context-mode", "context-mode"]
 
@@ -703,7 +705,9 @@ func TestGrokCodegraphMcpHasChecksOnlyCodegraphBlock(t *testing.T) {
 # command = "tokless"
 # args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
 [mcp_servers.codegraph]
-command = "other"
+command = "tokless"
+args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
+enabled = false
 
 [mcp_servers.unrelated]
 command = "tokless"
@@ -732,7 +736,8 @@ func TestConfigureGrokMcpEnablesOnlyTargetServer(t *testing.T) {
 unrelated = "keep"
 
 [mcp_servers.codegraph]
-command = "wrong"
+command = "tokless"
+args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
 enabled = false
 
 [mcp_servers.other]
@@ -896,6 +901,146 @@ func TestGrokHooksLegacyUnquotedPathOwned(t *testing.T) {
 	if HasGrokRtkHook() {
 		t.Fatal("foreign rtk hook treated as owned")
 	}
+}
+
+func TestGrokHookFilesForeignContentPreserved(t *testing.T) {
+	setGrokTestHome(t)
+	foreign := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"my-hook","timeout":5}]}]}}` + "\n"
+	if err := util.WriteFile(grokRtkHookPath(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallGrokRtkHook(); err == nil {
+		t.Fatal("install overwrote foreign rtk hook file")
+	}
+	RemoveGrokRtkHook()
+	if raw, ok := util.ReadFileSafe(grokRtkHookPath()); !ok || raw != foreign {
+		t.Fatalf("foreign rtk hook file changed: %q", raw)
+	}
+
+	// Extra fields make even a tokless-command file foreign.
+	edited := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tokless grok-hook session-start","timeout":120,"matcher":"x"}]}]}}` + "\n"
+	if err := util.WriteFile(grokCodegraphSessionHookPath(), edited); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallGrokCodegraphSessionHook(); err == nil {
+		t.Fatal("install overwrote edited session hook file")
+	}
+	RemoveGrokCodegraphSessionHook()
+	if raw, ok := util.ReadFileSafe(grokCodegraphSessionHookPath()); !ok || raw != edited {
+		t.Fatalf("edited session hook file changed: %q", raw)
+	}
+}
+
+func TestGrokHookStaleOwnedRefreshedAndRemoved(t *testing.T) {
+	setGrokTestHome(t)
+	stale := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/old/path/tokless rtk-hook grok","timeout":10}]}]}}` + "\n"
+	if err := util.WriteFile(grokRtkHookPath(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallGrokRtkHook(); err != nil {
+		t.Fatal(err)
+	}
+	if !HasGrokRtkHook() {
+		t.Fatal("stale owned hook not refreshed")
+	}
+	RemoveGrokRtkHook()
+	if _, ok := util.ReadFileSafe(grokRtkHookPath()); ok {
+		t.Fatal("owned hook file not removed")
+	}
+}
+
+func TestGrokDisabledMcpServersRestoredOnUnwire(t *testing.T) {
+	setGrokTestHome(t)
+	if err := util.WriteFile(grokConfigFile(), "disabled_mcp_servers = [\"codegraph\", \"other\"]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := ConfigureGrokMcp("codegraph"); err != nil || !changed {
+		t.Fatalf("configure = %v, %v", changed, err)
+	}
+	if grokMcpDisabled(grokMustRead(t, grokConfigFile()), "codegraph") {
+		t.Fatal("codegraph still disabled after wire")
+	}
+	// Idempotent re-wire must not clear the recorded removal.
+	if _, _, err := ConfigureGrokMcp("codegraph"); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := RemoveGrokMcp("codegraph"); err != nil || !removed {
+		t.Fatalf("remove = %v, %v", removed, err)
+	}
+	raw := grokMustRead(t, grokConfigFile())
+	if !grokMcpDisabled(raw, "codegraph") || !grokMcpDisabled(raw, "other") {
+		t.Fatalf("disabled_mcp_servers not restored:\n%s", raw)
+	}
+	if strings.Contains(raw, "[mcp_servers.codegraph]") {
+		t.Fatalf("MCP block survived unwire:\n%s", raw)
+	}
+	if util.Exists(grokMcpStashPath()) {
+		t.Fatal("grok MCP stash not cleared after unwire")
+	}
+}
+
+func TestGrokDisabledMcpServersRecreatedOnUnwire(t *testing.T) {
+	setGrokTestHome(t)
+	if err := util.WriteFile(grokConfigFile(), "disabled_mcp_servers = [\"codegraph\"]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ConfigureGrokMcp("codegraph"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(grokMustRead(t, grokConfigFile()), "disabled_mcp_servers") {
+		t.Fatal("disabled list should be gone while wired")
+	}
+	if _, err := RemoveGrokMcp("codegraph"); err != nil {
+		t.Fatal(err)
+	}
+	if !grokMcpDisabled(grokMustRead(t, grokConfigFile()), "codegraph") {
+		t.Fatalf("disabled_mcp_servers not recreated:\n%s", grokMustRead(t, grokConfigFile()))
+	}
+}
+
+func TestGrokRemoveWithoutDisabledRecordAddsNothing(t *testing.T) {
+	setGrokTestHome(t)
+	if _, _, err := ConfigureGrokMcp("codegraph"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveGrokMcp("codegraph"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(grokMustRead(t, grokConfigFile()), "disabled_mcp_servers") {
+		t.Fatal("unwire invented a disabled_mcp_servers entry")
+	}
+}
+
+func TestGrokRemoveRefusesMalformedDisabledList(t *testing.T) {
+	setGrokTestHome(t)
+	if err := util.WriteFile(grokConfigFile(), "disabled_mcp_servers = [\"codegraph\"]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ConfigureGrokMcp("codegraph"); err != nil {
+		t.Fatal(err)
+	}
+	raw := "disabled_mcp_servers = [codegraph\n" + grokMustRead(t, grokConfigFile())
+	if err := util.WriteFile(grokConfigFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveGrokMcp("codegraph"); err == nil {
+		t.Fatal("unwire accepted malformed disabled_mcp_servers")
+	}
+	if got := grokMustRead(t, grokConfigFile()); got != raw {
+		t.Fatalf("config changed despite refusal:\n%s", got)
+	}
+	if !util.Exists(grokMcpStashPath()) {
+		t.Fatal("stash record lost despite refused unwire")
+	}
+}
+
+func grokMustRead(t *testing.T, path string) string {
+	t.Helper()
+	raw, ok := util.ReadFileSafe(path)
+	if !ok {
+		t.Fatalf("missing %s", path)
+	}
+	return raw
 }
 
 func TestDetectGrokProxyUnreadableState(t *testing.T) {

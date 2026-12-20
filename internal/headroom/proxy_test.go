@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +109,59 @@ func TestEnsureProxyUpReturnsStartFailure(t *testing.T) {
 	proxySpawn = func(*exec.Cmd) error { return errors.New("start failed") }
 	if err := EnsureProxyUp(); err == nil || !strings.Contains(err.Error(), "start failed") {
 		t.Fatalf("EnsureProxyUp error = %v, want start failure", err)
+	}
+}
+
+func captureHeadroomStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	fn()
+	os.Stdout = old
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := <-done
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestEnsureProxyUpQuietKeepsStdoutClean(t *testing.T) {
+	isolateProxyOps(t)
+	bin := proxyTestBin(t)
+	live := false
+	proxyLiveZProbe = func(time.Duration) bool { return live }
+	proxyIdentity = func(pid int) (processIdentityInfo, error) {
+		return processIdentityInfo{Executable: bin, Args: proxyArgs(ProxyPort()), Start: "start"}, nil
+	}
+	proxySpawn = func(cmd *exec.Cmd) error {
+		live = true
+		cmd.Process = &os.Process{Pid: 5371}
+		return nil
+	}
+	proxyWrite = func(string, proxyOwnership) error { return nil }
+	util.SetLogStderr(true)
+	t.Cleanup(func() { util.SetLogStderr(false) })
+	var runErr error
+	out := captureHeadroomStdout(t, func() {
+		runErr = EnsureProxyUp()
+	})
+	if runErr != nil {
+		t.Fatalf("EnsureProxyUp: %v", runErr)
+	}
+	if out != "" {
+		t.Fatalf("EnsureProxyUp wrote to stdout: %q", out)
 	}
 }
 

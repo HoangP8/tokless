@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,9 +17,17 @@ import (
 
 // ConfigureCodexMcp upserts a [mcp_servers.<tool>] block in config.toml.
 func ConfigureCodexMcp(toolID string) (changed bool, file string) {
+	changed, file, _ = ConfigureCodexMcpSafe(toolID)
+	return changed, file
+}
+
+func ConfigureCodexMcpSafe(toolID string) (changed bool, file string, err error) {
 	p := util.CodexPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
+	if codexMcpPresent(toolID) && !codexMcpRawOwned(raw, toolID) {
+		return false, p.Config, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
+	}
 	raw = sweepStaleHookStateEntries(raw)
 	var spawn util.McpSpawn
 	if toolID == "codegraph" {
@@ -38,10 +47,12 @@ func ConfigureCodexMcp(toolID string) (changed bool, file string) {
 	next := util.UpsertBlock(raw, block, false)
 	next = applyCodexApprovalPolicy(next)
 	if next == raw {
-		return false, p.Config
+		return false, p.Config, nil
 	}
-	_ = util.WriteFile(p.Config, next)
-	return true, p.Config
+	if err := util.WriteFile(p.Config, next); err != nil {
+		return false, p.Config, err
+	}
+	return true, p.Config, nil
 }
 
 func codexHookStateHeader(key string) string {
