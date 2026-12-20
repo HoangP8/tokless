@@ -1212,14 +1212,14 @@ var antigravity = &core.AgentManifest{
 // RemoveAntigravityMcp deletes mcpServers.<tool> from supported and legacy MCP config surfaces.
 func RemoveAntigravityMcp(toolID string) error {
 	files := append(antigravityMcpConfigFiles(), antigravityLegacyMcpFiles()...)
-	changed, err := removeAntigravityMcpFromFiles(toolID, files)
-	if err != nil {
-		return err
-	}
-	if changed {
-		RemoveAntigravityEntry("mcp(" + toolID + "/*)")
-	}
-	return nil
+	// Drop the allow entry first: antigravityPermissionManaged only
+	// recognises it as tokless's while the managed server entry is
+	// still present, so deleting the server first would strand the
+	// permission. The guard still keeps the entry when the server
+	// is foreign or already gone.
+	RemoveAntigravityEntry("mcp(" + toolID + "/*)")
+	_, err := removeAntigravityMcpFromFiles(toolID, files)
+	return err
 }
 
 func removeAntigravityMcpFromFiles(toolID string, files []string) (bool, error) {
