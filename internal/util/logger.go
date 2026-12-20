@@ -36,19 +36,9 @@ func WithQuiet(fn func()) {
 	fn()
 }
 
-func (l *logger) Info(msg string) {
-	if !l.quiet.Load() {
-		fmt.Println(C.Cyan(Sym.Info) + " " + msg)
-	}
-}
-func (l *logger) Ok(msg string) {
-	if !l.quiet.Load() {
-		fmt.Println(C.Green(Sym.Check) + " " + msg)
-	}
-}
-
-// Warn goes to stderr so it cannot corrupt stdout protocols (hooks, MCP).
-func (l *logger) Warn(msg string) { fmt.Fprintln(os.Stderr, C.Yellow(Sym.Warn)+" "+msg) }
+func (l *logger) Info(msg string) { fmt.Println(C.Cyan(Sym.Info) + " " + msg) }
+func (l *logger) Ok(msg string)   { fmt.Println(C.Green(Sym.Check) + " " + msg) }
+func (l *logger) Warn(msg string) { fmt.Println(C.Yellow(Sym.Warn) + " " + msg) }
 func (l *logger) Err(msg string)  { fmt.Fprintln(os.Stderr, C.Red(Sym.Cross)+" "+msg) }
 
 func (l *logger) Step(msg string) {
