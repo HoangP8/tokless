@@ -249,7 +249,17 @@ func configureOpenCodeProxyV2CoreLocked(manageTransport bool) (changed bool, fil
 		Providers: providers,
 		Lane:      openCodeV2LaneStashFor(providers, mirrorFile),
 	}); err != nil {
-		return false, file, errors.Join(fmt.Errorf("record OpenCode v2 BYOK stash"), rollbackRoutes())
+		errs := []error{fmt.Errorf("record OpenCode v2 BYOK stash"), rollbackRoutes()}
+		if err := restoreCodexConfig(file, configRaw, configExists); err != nil {
+			errs = append(errs, err)
+		}
+		if err := restoreOpenCodeRetrieveStateAt(target.retrieveStash, retrieveRaw, retrieveExists); err != nil {
+			errs = append(errs, err)
+		}
+		if err := restoreCodexConfig(stashPath, stashRaw, stashExists); err != nil {
+			errs = append(errs, err)
+		}
+		return false, file, errors.Join(errs...)
 	}
 	mirrorChanged, ok := syncOpenCodeV2BYOKFor(byoks, mirrorFile, "opencode2:", false)
 	if !ok {

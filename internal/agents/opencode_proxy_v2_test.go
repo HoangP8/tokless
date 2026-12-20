@@ -242,6 +242,47 @@ func TestOpenCodeProxyV2RoutesUseOwnNamespace(t *testing.T) {
 	}
 }
 
+func TestOpenCodeProxyV2RetrieveStateSemantics(t *testing.T) {
+	t.Run("pre-existing false preserved", func(t *testing.T) {
+		openCodeV2TestHome(t)
+		v2Path := util.OpenCodePathsV2().Config
+		seed := `{"tools":{"headroom_retrieve":false},"provider":{"acme":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://api.acme.test/v1","apiKey":"acme-key"},"models":{"m1":{"name":"M1"}}}}}`
+		if err := util.WriteFile(v2Path, seed); err != nil {
+			t.Fatal(err)
+		}
+		if changed, _ := ConfigureOpenCodeProxyV2(); !changed {
+			t.Fatal("configure reported no change")
+		}
+		if !RemoveOpenCodeProxyV2() {
+			t.Fatal("remove failed")
+		}
+		raw, _ := util.ReadFileSafe(v2Path)
+		if !openCodeRetrieveFalsePreserved(raw) {
+			t.Fatalf("pre-existing headroom_retrieve=false deleted on unwire:\n%s", raw)
+		}
+		if util.Exists(openCodeRetrieveStatePathFor("opencode2")) {
+			t.Fatal("v2 retrieve stash not cleared after unwire")
+		}
+	})
+	t.Run("tokless false removed", func(t *testing.T) {
+		openCodeV2TestHome(t)
+		v2Path := util.OpenCodePathsV2().Config
+		if err := util.WriteFile(v2Path, v2ProviderSeed); err != nil {
+			t.Fatal(err)
+		}
+		if changed, _ := ConfigureOpenCodeProxyV2(); !changed {
+			t.Fatal("configure reported no change")
+		}
+		if !RemoveOpenCodeProxyV2() {
+			t.Fatal("remove failed")
+		}
+		raw, _ := util.ReadFileSafe(v2Path)
+		if strings.Contains(raw, "headroom_retrieve") {
+			t.Fatalf("Tokless-added retrieve suppression survived unwire:\n%s", raw)
+		}
+	})
+}
+
 func TestRemoveOpenCodeProxyV2RemovesOnlyV2State(t *testing.T) {
 	openCodeV2TestHome(t)
 	v1Path := util.OpenCodePathsResolved().Config
@@ -594,6 +635,41 @@ func TestConfigureOpenCodeProxyV2SharedDirKeepsV1ConfigUntouched(t *testing.T) {
 	}
 	if _, ok := providers.Get("acme"); !ok {
 		t.Fatalf("the v2 mirror did not land in the v2 config: %s", v2Raw)
+	}
+}
+
+// TestConfigureOpenCodeProxyV2RestoresConfigOnStashFailure pins that a failed
+// BYOK stash save rolls back the retrieve suppression and the route it added.
+func TestConfigureOpenCodeProxyV2RestoresConfigOnStashFailure(t *testing.T) {
+	openCodeV2TestHome(t)
+	v2Path := util.OpenCodePathsV2().Config
+	seed := `{"tools":{"headroom_retrieve":true},"provider":{"acme":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://api.acme.test/v1","apiKey":"acme-key"},"models":{"m1":{"name":"M1"}}}}}`
+	if err := util.WriteFile(v2Path, seed); err != nil {
+		t.Fatal(err)
+	}
+	stashPath := byokStashPathFor("opencode2")
+	util.SetWriteFileOverride(func(p, content string) error {
+		if p == stashPath {
+			return errors.New("stash write blocked")
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(p, []byte(content), 0o644)
+	})
+	defer util.SetWriteFileOverride(nil)
+	if changed, _ := ConfigureOpenCodeProxyV2(); changed {
+		t.Fatal("configure reported a change despite stash save failure")
+	}
+	raw, _ := util.ReadFileSafe(v2Path)
+	if raw != seed {
+		t.Fatalf("v2 config not restored after stash save failure:\n%s", raw)
+	}
+	if util.Exists(openCodeRetrieveStatePathFor("opencode2")) {
+		t.Fatal("v2 retrieve stash left behind")
+	}
+	if _, ok := util.ReadBYOKRoute("opencode2:acme"); ok {
+		t.Fatal("opencode2 route left behind")
 	}
 }
 

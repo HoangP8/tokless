@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -425,5 +426,157 @@ func TestOpenCodeInstalledMajorNone(t *testing.T) {
 
 	if got := OpenCodeInstalledMajor(); got != 0 {
 		t.Fatalf("OpenCodeInstalledMajor() = %d, want 0 when no binary", got)
+	}
+}
+
+// openCodeRetrieveFalsePreserved reports whether raw still carries
+// tools.headroom_retrieve=false. #93 writes configs through the
+// in-place JSONC editor, which keeps the seed's compact formatting,
+// so the check parses instead of matching a formatted substring.
+func openCodeRetrieveFalsePreserved(raw string) bool {
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	toolsVal, ok := cfg.Get("tools")
+	if !ok {
+		return false
+	}
+	tools, ok := toolsVal.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	v, ok := tools.Get("headroom_retrieve")
+	return ok && v == false
+}
+
+func TestOpenCodePreExistingRetrieveFalsePreservedOnUnwire(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	if err := util.WriteFile(path, `{"theme":"dark","tools":{"headroom_retrieve":false}}`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOpenCodeProxy(); !changed {
+		t.Fatal("configure reported no change")
+	}
+	if stash, _ := util.ReadFileSafe(openCodeRetrieveStatePath()); stash != `{"present":true,"value":false}` {
+		t.Fatalf("pre-existing false not recorded as owned value: %q", stash)
+	}
+	// Re-wire must not overwrite the recorded foreign value with Tokless's
+	// own suppression.
+	if changed, _ := ConfigureOpenCodeProxy(); changed {
+		t.Fatal("second configure reported a change")
+	}
+	if !RemoveOpenCodeProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if !openCodeRetrieveFalsePreserved(raw) {
+		t.Fatalf("pre-existing headroom_retrieve=false deleted on unwire:\n%s", raw)
+	}
+	if strings.Contains(raw, openCodeTransportPluginURL()) {
+		t.Fatalf("transport plugin survived unwire:\n%s", raw)
+	}
+	if _, exists := util.ReadFileSafe(openCodeRetrieveStatePath()); exists {
+		t.Fatal("retrieve stash not cleared after unwire")
+	}
+}
+
+func TestOpenCodeForeignRetrieveFalseWithoutStashPreserved(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	seed := "{\"plugin\":[[\"" + openCodeTransportPluginURL() + "\",{\"proxyUrl\":\"http://127.0.0.1:8787\"}]],\"tools\":{\"headroom_retrieve\":false}}"
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveOpenCodeProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if strings.Contains(raw, openCodeTransportPluginURL()) {
+		t.Fatalf("transport plugin survived unwire:\n%s", raw)
+	}
+	if !openCodeRetrieveFalsePreserved(raw) {
+		t.Fatalf("unrecorded headroom_retrieve=false deleted on unwire:\n%s", raw)
+	}
+}
+
+func TestOpenCodeToklessRetrieveFalseRemovedOnUnwire(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	if err := util.WriteFile(path, `{"theme":"dark"}`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOpenCodeProxy(); !changed {
+		t.Fatal("configure reported no change")
+	}
+	if !RemoveOpenCodeProxy() {
+		t.Fatal("remove failed")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if strings.Contains(raw, "headroom_retrieve") {
+		t.Fatalf("Tokless-added retrieve suppression survived unwire:\n%s", raw)
+	}
+}
+
+func TestOpenCodeConfigureRefusesMalformedRetrieveStash(t *testing.T) {
+	opencodeProxyTestHome(t)
+	path := util.OpenCodePathsResolved().Config
+	seed := "{\"plugin\":[[\"" + openCodeTransportPluginURL() + "\",{\"proxyUrl\":\"http://127.0.0.1:8787\"}]],\"tools\":{\"headroom_retrieve\":true}}"
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	stash := openCodeRetrieveStatePath()
+	if err := util.WriteFile(stash, "{"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOpenCodeProxy(); changed {
+		t.Fatal("configure reported a change despite malformed stash")
+	}
+	if raw, _ := util.ReadFileSafe(path); raw != seed {
+		t.Fatalf("config changed despite malformed stash:\n%s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(stash); raw != "{" {
+		t.Fatalf("malformed stash overwritten: %q", raw)
+	}
+	if OpenCodeProxyWired() {
+		t.Fatal("proxy reported wired while retrieve tool is enabled")
+	}
+}
+
+func TestLoadOpenCodeRetrieveStateTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "retrieve.stash.json")
+	for _, tc := range []struct {
+		name   string
+		raw    string
+		want   any
+		wantOK bool
+	}{
+		{"recorded false", `{"present":true,"value":false}`, false, true},
+		{"recorded true", `{"present":true,"value":true}`, true, true},
+		{"recorded string", `{"present":true,"value":"x"}`, "x", true},
+		{"unknown field ignored", `{"present":true,"value":true,"extra":1}`, true, true},
+		{"absent null", `{"present":false,"value":null}`, nil, true},
+		{"absent missing value", `{"present":false}`, nil, true},
+		{"empty object", `{}`, nil, true},
+		{"null document", `null`, nil, true},
+		{"defensive false", `{"present":false,"value":false}`, false, true},
+		{"present null", `{"present":true,"value":null}`, nil, false},
+		{"present missing value", `{"present":true}`, nil, false},
+		{"present false value true", `{"present":false,"value":true}`, nil, false},
+		{"empty file", ``, nil, false},
+		{"truncated json", `{`, nil, false},
+		{"bare false", `false`, nil, false},
+		{"trailing data", `{"present":true,"value":false} {}`, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := util.WriteFile(path, tc.raw); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := loadOpenCodeRetrieveStateAt(path)
+			if ok != tc.wantOK || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("loadOpenCodeRetrieveStateAt(%s) = (%#v, %v), want (%#v, %v)", tc.raw, got, ok, tc.want, tc.wantOK)
+			}
+		})
 	}
 }

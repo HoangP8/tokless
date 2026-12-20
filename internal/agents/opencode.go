@@ -780,6 +780,14 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 		tools = util.NewOrderedMap()
 		cfg.Set("tools", tools)
 	}
+	if retrieveStateExists {
+		if _, ok := loadOpenCodeRetrieveStateAt(target.retrieveStash); !ok {
+			// A malformed stash may hold the only record of the user's
+			// original value; never overwrite it with a fresh guess.
+			util.L.Err("opencode: refusing to overwrite malformed retrieve stash: " + target.retrieveStash)
+			return false, file
+		}
+	}
 	if value, ok := tools.Get("headroom_retrieve"); !ok || value != false {
 		var previous any
 		if value, ok := tools.Get("headroom_retrieve"); ok {
@@ -789,6 +797,15 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 			return false, file
 		}
 		tools.Set("headroom_retrieve", false)
+		changed = true
+	} else if !retrieveStateExists {
+		// A pre-existing false is the user's own setting, not Tokless's
+		// suppression. Record it so unwire restores it instead of deleting
+		// it. When a stash already exists this false is Tokless's own (or
+		// already recorded) and the stash must not be overwritten.
+		if err := saveOpenCodeRetrieveStateAt(target.retrieveStash, false); err != nil {
+			return false, file
+		}
 		changed = true
 	}
 	entry := openCodeTransportPluginEntryFor(target)
@@ -920,8 +937,7 @@ func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 		}
 	}
 	value, hasRetrieveState := loadOpenCodeRetrieveStateAt(target.retrieveStash)
-	suppressed := openCodeRetrieveSuppressed(cfg)
-	if !removed && !hasRetrieveState && !suppressed {
+	if !removed && !hasRetrieveState {
 		return false
 	}
 	if hasRetrieveState {
@@ -931,9 +947,10 @@ func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 			tools := getOrCreateMap(cfg, "tools")
 			tools.Set("headroom_retrieve", value)
 		}
-	} else if suppressed {
-		openCodeRemoveRetrieveSuppression(cfg)
 	}
+	// Without a stash the suppression was never recorded as Tokless's: a
+	// headroom_retrieve=false here is foreign (or a legacy adoption whose
+	// origin is unknowable) and is preserved rather than deleted.
 	if removed {
 		if len(next) == 0 {
 			cfg.Delete("plugin")
@@ -1014,7 +1031,20 @@ func loadOpenCodeRetrieveStateAt(path string) (any, bool) {
 		return nil, false
 	}
 	if !state.Present {
-		return nil, true
+		if state.Value == nil {
+			return nil, true
+		}
+		// saveOpenCodeRetrieveStateAt records a boolean false with
+		// present=true, so this shape is defensive: tolerate an
+		// explicit present=false,value=false as the recorded false
+		// rather than treating it as malformed.
+		if b, isBool := state.Value.(bool); isBool && !b {
+			return false, true
+		}
+		return nil, false
+	}
+	if state.Value == nil {
+		return nil, false
 	}
 	return state.Value, true
 }
