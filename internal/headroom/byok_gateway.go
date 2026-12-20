@@ -396,21 +396,19 @@ func StartBYOKGateway() error {
 	self := util.ToklessAbs()
 	cmd := exec.Command(self, byokGatewayServeArg)
 	util.HideWindow(cmd) // detached gateway daemon
-	// Log to a file: inherited stdout may be /dev/null (EnsureProxyUp) or a
-	// terminal that goes away, losing gateway errors either way.
-	logPath := filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.log")
-	if err := util.EnsureDir(filepath.Dir(logPath)); err == nil {
-		if logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
-			defer logFile.Close()
-			cmd.Stdout, cmd.Stderr = logFile, logFile
-		}
-	}
-	if cmd.Stdout == nil {
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	}
-	if err := spawnDetached(cmd); err != nil {
+	if err := util.EnsureDir(util.HeadroomPathsResolved().Root); err != nil {
 		return fmt.Errorf("start BYOK gateway: %w", err)
 	}
+	log, err := openDaemonLog(byokGatewayLogPath())
+	if err != nil {
+		return fmt.Errorf("start BYOK gateway: %w", err)
+	}
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := spawnDetached(cmd); err != nil {
+		_ = log.Close()
+		return fmt.Errorf("start BYOK gateway: %w", err)
+	}
+	_ = log.Close()
 	if cmd.Process == nil {
 		return fmt.Errorf("BYOK gateway started without a process")
 	}

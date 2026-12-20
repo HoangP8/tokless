@@ -128,3 +128,36 @@ func TestSSEFixupCapsAccumulatedText(t *testing.T) {
 		t.Fatal("completed event lost")
 	}
 }
+
+func TestSSEFixupOverlongLineKeepsEventFraming(t *testing.T) {
+	big := strings.Repeat("z", responsesCompatMaxLineBytes+16)
+	rawLine := "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m\",\"delta\":\"" + big + "\"}"
+	sse := rawLine + "\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+	out := fixupStream(t, sse)
+	if !strings.HasPrefix(out, rawLine+"\n\n") {
+		t.Fatalf("overlong event framing changed (out len %d)", len(out))
+	}
+}
+
+func TestSSEFixupOverlongLineSplitAcrossChunksKeepsEventFraming(t *testing.T) {
+	big := strings.Repeat("z", responsesCompatMaxLineBytes+(1<<20))
+	eventLine := "event: response.output_text.delta"
+	rawLine := "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m\",\"delta\":\"" + big + "\"}"
+	sse := eventLine + "\n" + rawLine + "\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+	out := fixupStream(t, sse)
+	if !strings.HasPrefix(out, eventLine+"\n"+rawLine+"\n\n") {
+		t.Fatalf("split overlong event framing changed (out len %d)", len(out))
+	}
+}
+
+func TestSSEFixupOversizedEventKeepsFraming(t *testing.T) {
+	line := "data: " + strings.Repeat("q", 3<<20)
+	event := line + "\n" + line + "\n" + line + "\n\n"
+	sse := event + "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+	out := fixupStream(t, sse)
+	if !strings.HasPrefix(out, event) {
+		t.Fatalf("oversized event framing changed (out len %d)", len(out))
+	}
+}

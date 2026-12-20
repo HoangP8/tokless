@@ -411,7 +411,8 @@ func ProxyRunning() bool { return proxyLiveZProbe(proxyProbeTimeout) }
 // Quiet so hook/MCP stdout (JSON protocols) stays clean.
 // ensureProxyUpMu serializes concurrent callers; swapping the global
 // os.Stdout (the old approach) raced with any goroutine writing protocol
-// output. Quiet logger flags are atomic and warnings go to stderr.
+// output. Quiet logger flags are atomic; session-boot commands also route
+// human-readable logs to stderr via util.SetLogStderr.
 // The mutex is held across StartProxy on purpose: concurrent callers must
 // not double-start the daemon or interleave WithQuiet save/restore.
 // StartProxy must never call EnsureProxyUp (directly or transitively) or

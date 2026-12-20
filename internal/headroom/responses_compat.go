@@ -170,6 +170,7 @@ type sseFixupBody struct {
 	itemID      string
 	eventBytes  int
 	rawLine     bool // current line exceeded the cap; passing through raw
+	rawEvent    bool // current event exceeded a cap; passing through until blank line
 }
 
 func (b *sseFixupBody) Close() error {
@@ -195,7 +196,11 @@ func (b *sseFixupBody) Read(p []byte) (int, error) {
 		}
 		if err != nil {
 			if len(b.acc) > 0 {
-				b.feedLine(string(b.acc))
+				if b.rawLine || b.rawEvent {
+					b.out.Write(b.acc)
+				} else {
+					b.feedLine(string(b.acc))
+				}
 				b.acc = nil
 			}
 			b.readErr = err
@@ -210,8 +215,9 @@ func (b *sseFixupBody) feed(chunk []byte) {
 		i := bytes.IndexByte(b.acc, '\n')
 		if i < 0 {
 			if len(b.acc) > responsesCompatMaxLineBytes {
-				// Overlong line: flush raw and pass the rest of the
-				// line through untouched instead of buffering it.
+				// Overlong line: flush accumulated event and the line so
+				// far raw, then pass the rest of the line through untouched.
+				b.enterRawEvent()
 				b.out.Write(b.acc)
 				b.acc = nil
 				b.rawLine = true
@@ -223,6 +229,18 @@ func (b *sseFixupBody) feed(chunk []byte) {
 		if b.rawLine {
 			b.out.Write(line)
 			b.rawLine = false
+			continue
+		}
+		if b.rawEvent {
+			b.out.Write(line)
+			if len(bytes.TrimSpace(line)) == 0 {
+				b.rawEvent = false
+			}
+			continue
+		}
+		if len(line) > responsesCompatMaxLineBytes {
+			b.enterRawEvent()
+			b.out.Write(line)
 			continue
 		}
 		b.feedLine(string(bytes.TrimRight(line[:len(line)-1], "\r")))
@@ -240,14 +258,27 @@ func (b *sseFixupBody) feedLine(line string) {
 	}
 	b.eventBytes += len(line) + 1
 	if b.eventBytes > responsesCompatMaxEventBytes {
-		// Oversized event: emit accumulated lines raw, keep no state.
-		b.emit(b.event)
-		b.event = nil
-		b.eventBytes = 0
-		b.out.WriteString(line + "\n")
+		// Oversized event: emit accumulated lines raw and pass the rest
+		// through until the blank line that ends it.
+		b.enterRawEvent()
+		b.out.WriteString(line)
+		b.out.WriteByte('\n')
 		return
 	}
 	b.event = append(b.event, line)
+}
+
+// enterRawEvent flushes the current event without its terminating blank
+// line and marks the event as pass-through, so an oversized event keeps
+// its original framing instead of being split or merged with the next one.
+func (b *sseFixupBody) enterRawEvent() {
+	for _, ln := range b.event {
+		b.out.WriteString(ln)
+		b.out.WriteByte('\n')
+	}
+	b.event = nil
+	b.eventBytes = 0
+	b.rawEvent = true
 }
 
 func (b *sseFixupBody) transform(ev []string) {
