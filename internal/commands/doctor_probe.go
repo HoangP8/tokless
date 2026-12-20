@@ -156,6 +156,7 @@ func liveHook(fields []string) string {
 	for _, k := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
 		cmd.Env = append(cmd.Env, k+"="+scratch)
 	}
+	util.HideWindow(cmd)
 	cmd.Stdin = bytes.NewReader(nil)
 	var stderr util.CappedBuffer
 	cmd.Stdout = io.Discard
@@ -259,6 +260,7 @@ func liveCmdBatchVersion(comspec, batch string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, comspec, "/c", batch, "--version")
+	util.HideWindow(cmd) // cmd /c shim probe
 	out, err := util.CappedCombinedOutput(cmd)
 	text := string(out)
 	if err != nil {
@@ -279,6 +281,7 @@ func liveCodegraphVersion(exe string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
+	util.HideWindow(cmd)
 	out, err := util.CappedCombinedOutput(cmd)
 	if err != nil && isSpawnFail(err, string(out)) {
 		return "mcp not runnable: " + shortPath(exe)

@@ -395,6 +395,7 @@ func StartBYOKGateway() error {
 	_ = os.Remove(byokGatewayPIDPath())
 	self := util.ToklessAbs()
 	cmd := exec.Command(self, byokGatewayServeArg)
+	util.HideWindow(cmd) // detached gateway daemon
 	// Log to a file: inherited stdout may be /dev/null (EnsureProxyUp) or a
 	// terminal that goes away, losing gateway errors either way.
 	logPath := filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.log")

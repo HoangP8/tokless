@@ -1004,6 +1004,7 @@ func StartProxy() error {
 		return err
 	}
 	cmd := exec.Command(bin, args...)
+	util.HideWindow(cmd) // daemon, output to log file
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = proxyDaemonEnv()
 	if err := proxySpawn(cmd); err != nil {

@@ -42,6 +42,7 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	cmd := exec.Command(exe, args...)
 	util.PrepareCommandForTreeKill(cmd)
 	prepareCmdShim(cmd)
+	util.HideWindow(cmd) // MCP server child, often a cmd /c shim; stdio is piped
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
