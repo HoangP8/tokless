@@ -65,6 +65,50 @@ func TestAllowClaudeMcpToolProjectLocalPreservesAndAppends(t *testing.T) {
 	}
 }
 
+func TestAllowClaudeProjectLocalRefusesSymlinks(t *testing.T) {
+	proj := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(proj, ".claude")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	oldWd, _ := os.Getwd()
+	if err := os.Chdir(proj); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldWd)
+
+	AllowClaudeMcpToolProjectLocal("codegraph")
+	AllowClaudeBashPatternProjectLocal("Bash(ls)")
+	if _, err := os.Stat(filepath.Join(outside, "settings.local.json")); err == nil {
+		t.Fatal("project settings written through symlinked .claude")
+	}
+
+	proj2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj2, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "settings.local.json")
+	seed := `{"permissions":{"allow":["WebSearch"]}}`
+	if err := os.WriteFile(target, []byte(seed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(proj2, ".claude", "settings.local.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Chdir(proj2); err != nil {
+		t.Fatal(err)
+	}
+	AllowClaudeMcpToolProjectLocal("codegraph")
+	AllowClaudeBashPatternProjectLocal("Bash(ls)")
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != seed {
+		t.Fatalf("symlinked settings target changed: %s", raw)
+	}
+}
+
 func TestAllowClaudeMcpToolProjectLocalCreatesFile(t *testing.T) {
 	proj := t.TempDir()
 	oldWd, _ := os.Getwd()

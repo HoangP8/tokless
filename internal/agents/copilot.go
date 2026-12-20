@@ -199,7 +199,7 @@ func RemoveCopilotIdeRtkHookSafe() error {
 }
 
 func HasCopilotIdeRtkHook() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("tokless-rtk.json"))
@@ -578,7 +578,7 @@ func RemoveCopilotIdeCodegraphIndexHookSafe() error {
 }
 
 func HasCopilotIdeCodegraphIndexHook() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("tokless-codegraph-index.json"))
@@ -658,7 +658,7 @@ func RemoveCopilotIdeProjectmemHookSafe() error {
 }
 
 func HasCopilotIdeProjectmemHook() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeHooksFile("projectmem-context.json"))
@@ -679,7 +679,7 @@ func HasCopilotRtkHookCanonical() bool {
 
 // HasCopilotIdeRtkHookCanonical reports whether the VS Code rtk hook runs the command install writes now.
 func HasCopilotIdeRtkHookCanonical() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	return copilotRtkHookCanonical(copilotIdeHooksFile("tokless-rtk.json"))
@@ -919,25 +919,10 @@ func copilotMcpDesired(toolID string, ide bool) *util.OrderedMap {
 	return desired
 }
 
-// copilotManagedMcpEntry also accepts the context-mode entry written before host flags existed.
+// copilotManagedMcpEntry also accepts older tokless run-mcp entries, such as
+// npx fallback spawns or context-mode entries written before host flags existed.
 func copilotManagedMcpEntry(v any, toolID string, ide bool) bool {
-	desired := copilotMcpDesired(toolID, ide)
-	if copilotMcpEqual(v, desired) {
-		return true
-	}
-	args, _ := desired.Get("args")
-	list, _ := args.([]any)
-	legacy := util.StripContextModeFlags(stringArgs(list))
-	if toolID != "context-mode" || len(legacy) == len(list) {
-		return false
-	}
-	old := util.NewOrderedMap()
-	for _, k := range desired.Keys() {
-		val, _ := desired.Get(k)
-		old.Set(k, val)
-	}
-	old.Set("args", toAnySlice(legacy))
-	return copilotMcpEqual(v, old)
+	return mcpRunEntry(v) || copilotMcpEqual(v, copilotMcpDesired(toolID, ide))
 }
 
 func copilotMcpEqual(existing any, desired *util.OrderedMap) bool {
@@ -1018,7 +1003,7 @@ func CopilotMcpBounded(toolID string, ide bool) bool {
 	path := util.CopilotPathsResolved().McpConfig
 	child := "mcpServers"
 	if ide {
-		if ProjectLocalDisabled {
+		if !IdeInProject() {
 			return true
 		}
 		path = copilotIdeMcpFile()
@@ -1047,7 +1032,7 @@ func CopilotProjectmemMcpBounded(ide bool) bool {
 }
 
 func CopilotIdeMcpHas(toolID string) bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	raw, ok := util.ReadFileSafe(copilotIdeMcpFile())

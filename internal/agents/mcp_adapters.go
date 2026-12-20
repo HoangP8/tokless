@@ -542,8 +542,13 @@ func cursorMcpOwned(toolID string) bool {
 
 func copilotMcpOwned(toolID string) bool {
 	cli := jsonMcpOwned(func() string { return util.CopilotPathsResolved().McpConfig }, "mcpServers")
-	ide := jsonMcpOwned(copilotIdeMcpFile, "servers")
-	return cli(toolID) || ide(toolID)
+	if cli(toolID) {
+		return true
+	}
+	if ProjectLocalDisabled {
+		return false
+	}
+	return jsonMcpOwned(copilotIdeMcpFile, "servers")(toolID)
 }
 
 // --- claude ---
