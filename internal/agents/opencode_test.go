@@ -29,7 +29,7 @@ func TestOpenCodeMajorVersion(t *testing.T) {
 	}
 }
 
-func TestConfigureOpenCodeMcpAcceptsJSONCComments(t *testing.T) {
+func TestConfigureOpenCodeMcpKeepsJSONCComments(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Setenv("HOME", home)
@@ -46,11 +46,20 @@ func TestConfigureOpenCodeMcpAcceptsJSONCComments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if changed, _ := ConfigureOpenCodeMcp("context-mode"); !changed {
-		t.Fatal("JSONC config should accept MCP configuration change")
+		t.Fatal("JSONC config with comments must be wired in place")
 	}
-	got, ok := util.ReadFileSafe(path)
-	if !ok || !strings.Contains(got, `"context-mode"`) {
-		t.Fatalf("context-mode MCP missing:\n%s", got)
+	got, _ := util.ReadFileSafe(path)
+	if !strings.Contains(got, "// Keep this user comment.") || !strings.Contains(got, `"context-mode"`) {
+		t.Fatalf("comment or MCP entry missing after wire:\n%s", got)
+	}
+	if !RemoveOpenCodeMcp("context-mode") {
+		t.Fatal("remove must unwire commented config")
+	}
+	if got, _ := util.ReadFileSafe(path); !strings.Contains(got, "// Keep this user comment.") || strings.Contains(got, `"context-mode"`) {
+		t.Fatalf("unwire damaged commented config:\n%s", got)
+	}
+	if _, ok := ensureOpenCodeEnabledProvider(path, "anthropic"); !ok {
+		t.Fatal("provider ensure must accept commented config")
 	}
 }
 
@@ -419,6 +428,27 @@ func TestOpenCodeInstalledMajorNone(t *testing.T) {
 	}
 }
 
+// openCodeRetrieveFalsePreserved reports whether raw still carries
+// tools.headroom_retrieve=false. #93 writes configs through the
+// in-place JSONC editor, which keeps the seed's compact formatting,
+// so the check parses instead of matching a formatted substring.
+func openCodeRetrieveFalsePreserved(raw string) bool {
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	toolsVal, ok := cfg.Get("tools")
+	if !ok {
+		return false
+	}
+	tools, ok := toolsVal.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	v, ok := tools.Get("headroom_retrieve")
+	return ok && v == false
+}
+
 func TestOpenCodePreExistingRetrieveFalsePreservedOnUnwire(t *testing.T) {
 	opencodeProxyTestHome(t)
 	path := util.OpenCodePathsResolved().Config
@@ -437,7 +467,7 @@ func TestOpenCodePreExistingRetrieveFalsePreservedOnUnwire(t *testing.T) {
 		t.Fatal("remove failed")
 	}
 	raw, _ := util.ReadFileSafe(path)
-	if !strings.Contains(raw, `"headroom_retrieve": false`) {
+	if !openCodeRetrieveFalsePreserved(raw) {
 		t.Fatalf("pre-existing headroom_retrieve=false deleted on unwire:\n%s", raw)
 	}
 	if strings.Contains(raw, openCodeTransportPluginURL()) {
@@ -462,7 +492,7 @@ func TestOpenCodeForeignRetrieveFalseWithoutStashPreserved(t *testing.T) {
 	if strings.Contains(raw, openCodeTransportPluginURL()) {
 		t.Fatalf("transport plugin survived unwire:\n%s", raw)
 	}
-	if !strings.Contains(raw, `"headroom_retrieve": false`) {
+	if !openCodeRetrieveFalsePreserved(raw) {
 		t.Fatalf("unrecorded headroom_retrieve=false deleted on unwire:\n%s", raw)
 	}
 }
