@@ -153,7 +153,7 @@ func TestClineRtkHookWireUnwire(t *testing.T) {
 	if err != nil || string(rewired) != string(managed) {
 		t.Fatalf("managed hook changed on idempotent wire: %q, %v", rewired, err)
 	}
-	if ok, err := rtk.UnwireFor["cline"](core.RunOpts{}); err != nil || !ok || clineRtkVerify() {
+	if ok, err := rtk.UnwireFor["cline"](core.RunOpts{}); err != nil || !ok || clineRtkVerify(true) {
 		t.Fatalf("Cline RTK unwire = %v, %v", ok, err)
 	}
 }
@@ -267,7 +267,7 @@ func TestClineRtkHookEndToEnd(t *testing.T) {
 	if strings.Contains(raw, "exec tokless ") && !strings.Contains(raw, "exec '") {
 		t.Fatal("hook fell back to bare tokless instead of quoted path")
 	}
-	if !clineRtkVerify() {
+	if !clineRtkVerify(true) {
 		t.Fatal("verify failed after wire")
 	}
 

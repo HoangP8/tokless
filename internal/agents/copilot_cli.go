@@ -66,9 +66,9 @@ func copilotStashMarker(raw string) string {
 func copilotShimText() string {
 	tokless := util.ToklessPersistedAbs()
 	if util.IsWin {
-		return "@echo off\r\nrem tokless:copilot-shim\r\nsetlocal\r\n\"" + tokless + "\" __copilot %*\r\nexit /b %ERRORLEVEL%\r\n"
+		return "@echo off\r\nrem tokless:copilot-shim\r\nsetlocal\r\n\"" + util.BatchEscape(tokless) + "\" __copilot %*\r\nexit /b %ERRORLEVEL%\r\n"
 	}
-	return "#!/bin/sh\n# tokless:copilot-shim\nexec " + shellQuote(tokless) + " __copilot \"$@\"\n"
+	return "#!/bin/sh\n# tokless:copilot-shim\nexec " + util.ShQuote(tokless) + " __copilot \"$@\"\n"
 }
 
 func copilotShimOwned(raw string) bool {
@@ -80,10 +80,6 @@ func copilotShimOwned(raw string) bool {
 		return false
 	}
 	return strings.TrimSpace(digest) == strings.TrimSpace(copilotStashMarker(raw))
-}
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
 func copilotConfigPath() string {

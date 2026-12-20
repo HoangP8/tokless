@@ -89,9 +89,41 @@ func TestClaudeMcpRepairsMovedToklessBinary(t *testing.T) {
 	}
 }
 
+// A tokless binary run under its release-asset name (tokless-darwin-arm64, ...)
+// writes that name as the spawn command; a drifted entry it wrote must still be
+// recognised as tokless-owned and repaired, like the cursor matcher already does.
+func TestClaudeMcpRepairsReleaseAssetBinaryName(t *testing.T) {
+	for _, name := range []string{
+		"tokless-linux-x64", "tokless-linux-arm64",
+		"tokless-darwin-x64", "tokless-darwin-arm64",
+		"tokless-windows-x64.exe", "tokless_linux_amd64",
+	} {
+		path := claudeMcpRepairHome(t)
+		want := util.McpSpawnForAgent("claude", "context-mode")
+		seedClaudeMcp(t, path, `{"type":"stdio","command":"/home/user/Downloads/`+name+`","args":["run-mcp","--context-mode","--ctx-agent","claude-code","/old/mise/installs/node/26.12.0/bin/context-mode"],"env":{"KEEP":"1"}}`)
+
+		if reason := ClaudeMcpRefusal("context-mode"); reason != "" {
+			t.Fatalf("%s: unexpected refusal: %s", name, reason)
+		}
+		if changed, _ := ConfigureClaudeMcp("context-mode"); !changed {
+			t.Fatalf("%s: drifted entry written by release-asset binary must be repaired", name)
+		}
+		entry := claudeMcpEntry(t, "context-mode")
+		cmd, _ := entry.Get("command")
+		args, _ := entry.Get("args")
+		if cmd != want.Command || jsonStr(args) != jsonStr(toAnySlice(want.Args)) {
+			t.Fatalf("%s: entry not repaired: command=%v args=%v want=%v", name, cmd, args, want)
+		}
+		if _, hasEnv := entry.Get("env"); !hasEnv {
+			t.Fatalf("%s: env lost in repair", name)
+		}
+	}
+}
+
 func TestClaudeMcpRefusesForeignEntry(t *testing.T) {
 	for _, entry := range []string{
 		`{"type":"stdio","command":"my-wrapper","args":["run-mcp","--context-mode","/x/context-mode"]}`,
+		`{"type":"stdio","command":"/bin/tokless-wrapper","args":["run-mcp","--context-mode","/x/context-mode"]}`,
 		`{"type":"stdio","command":"/bin/tokless","args":["run-mcp","--context-mode","/x/context-mode","--extra"]}`,
 		`{"type":"http","command":"/bin/tokless","args":["run-mcp","--context-mode","/x/context-mode"]}`,
 		`{"command":"context-mode","args":[]}`,
@@ -114,7 +146,7 @@ func TestClaudeMcpRefusesForeignEntry(t *testing.T) {
 
 func TestClaudeMcpRefusalCoversUnwritableConfig(t *testing.T) {
 	path := claudeMcpRepairHome(t)
-	for _, raw := range []string{"{\n// c\n\"mcpServers\":{}}", "{not json", `{"mcpServers":[]}`} {
+	for _, raw := range []string{"{not json", `{"mcpServers":[]}`} {
 		if err := util.WriteFile(path, raw); err != nil {
 			t.Fatal(err)
 		}

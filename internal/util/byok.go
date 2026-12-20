@@ -24,7 +24,7 @@ func withBYOKRegistryLock(fn func() error) error {
 	path := filepath.Join(HeadroomPathsResolved().Root, "byok.routes.lock")
 	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		file, err := CreateLockFile(path)
 		if err == nil {
 			if _, err = file.WriteString(token); err == nil {
 				err = file.Close()
@@ -36,8 +36,8 @@ func withBYOKRegistryLock(fn func() error) error {
 				return err
 			}
 			defer func() {
-				if raw, readErr := os.ReadFile(path); readErr == nil && string(raw) == token {
-					_ = os.Remove(path)
+				if raw, readErr := ReadFileRetry(path); readErr == nil && string(raw) == token {
+					_ = RemoveLockFile(path)
 				}
 			}()
 			return fn()
@@ -46,11 +46,20 @@ func withBYOKRegistryLock(fn func() error) error {
 			return err
 		}
 		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > 30*time.Second {
-			_ = os.Remove(path)
+			_ = RemoveLockFile(path)
 			continue
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// withBYOKRegistryRead is for read-only callers. With no registry dir there is
+// nothing to read, so it runs fn without creating the dir or the lock.
+func withBYOKRegistryRead(fn func() error) error {
+	if _, err := os.Stat(HeadroomPathsResolved().Root); os.IsNotExist(err) {
+		return fn()
+	}
+	return withBYOKRegistryLock(fn)
 }
 
 // BYOKRoute contains routing metadata only. Provider credentials stay in the
@@ -192,8 +201,8 @@ func ReadBYOKRoutes() ([]BYOKRoute, error) {
 	byokRegistryLock.Lock()
 	defer byokRegistryLock.Unlock()
 	var routes []BYOKRoute
-	err := withBYOKRegistryLock(func() error {
-		raw, err := os.ReadFile(byokRoutesPath())
+	err := withBYOKRegistryRead(func() error {
+		raw, err := ReadFileRetry(byokRoutesPath())
 		if err != nil {
 			return err
 		}
@@ -227,7 +236,7 @@ func UpsertBYOKRoute(id, protocol, upstream string) (BYOKRoute, BYOKRoute, error
 	var result, previous BYOKRoute
 	err := withBYOKRegistryLock(func() error {
 		routes := []BYOKRoute{}
-		if raw, err := os.ReadFile(byokRoutesPath()); err == nil {
+		if raw, err := ReadFileRetry(byokRoutesPath()); err == nil {
 			var parseErr error
 			routes, parseErr = ParseBYOKRoutes(string(raw))
 			if parseErr != nil {
@@ -277,8 +286,8 @@ func ReadBYOKRoute(id string) (BYOKRoute, bool) {
 	byokRegistryLock.Lock()
 	defer byokRegistryLock.Unlock()
 	var result BYOKRoute
-	err := withBYOKRegistryLock(func() error {
-		raw, err := os.ReadFile(byokRoutesPath())
+	err := withBYOKRegistryRead(func() error {
+		raw, err := ReadFileRetry(byokRoutesPath())
 		if err != nil {
 			return err
 		}
@@ -306,7 +315,7 @@ func BYOKRoutesFor(agentID string) []BYOKRoute {
 
 // byokRoutesFor reads and filters routes by agentID prefix (unexported helper).
 func byokRoutesFor(agentID string) []BYOKRoute {
-	raw, err := os.ReadFile(byokRoutesPath())
+	raw, err := ReadFileRetry(byokRoutesPath())
 	if err != nil {
 		return []BYOKRoute{}
 	}
@@ -329,7 +338,7 @@ func DeleteBYOKRoute(id string) error {
 	byokRegistryLock.Lock()
 	defer byokRegistryLock.Unlock()
 	return withBYOKRegistryLock(func() error {
-		raw, err := os.ReadFile(byokRoutesPath())
+		raw, err := ReadFileRetry(byokRoutesPath())
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil

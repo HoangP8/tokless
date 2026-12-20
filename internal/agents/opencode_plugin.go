@@ -123,7 +123,7 @@ func RemoveOpenCodeToklessMcp(v2 bool, pkg string) (bool, error) {
 	return editOpenCodePlugin(v2, pkg, "", false, nil)
 }
 
-// editOpenCodePlugin refuses a commented config it would change.
+// editOpenCodePlugin rewrites the plugin list and drops tokless MCP entries; comments stay.
 func editOpenCodePlugin(v2 bool, pkg, spec string, touchSpecs bool, hide []string) (bool, error) {
 	path := openCodeConfigPath(v2)
 	key := OpenCodePluginKey(v2)
@@ -144,38 +144,16 @@ func editOpenCodePlugin(v2 bool, pkg, spec string, touchSpecs bool, hide []strin
 		return false, fmt.Errorf("opencode config %s is not valid JSON/JSONC; left untouched: %w", path, ErrOpenCodeConfigRefused)
 	}
 	before := util.StringifyJSON(cfg)
-	hadMcp := len(openCodeToklessMcpPaths(cfg, pkg)) > 0
 	if err := rewriteOpenCodePlugin(cfg, key, pkg, spec, touchSpecs, hide); err != nil {
 		return false, fmt.Errorf("opencode config %s: %w: %w", path, err, ErrOpenCodeConfigRefused)
 	}
-	next := util.StringifyJSON(cfg)
-	if next == before {
+	if util.StringifyJSON(cfg) == before {
 		return false, nil
-	}
-	if util.HasJSONCComments(raw) {
-		// A leftover tokless MCP entry would show the tools twice.
-		mcpHint := ""
-		if hadMcp && spec != "" {
-			mcpHint = fmt.Sprintf(" and remove the tokless-owned %q entry under \"mcp\"", pkg)
-		}
-		refuse := func(format string, args ...any) (bool, error) {
-			return false, fmt.Errorf("opencode config %s has comments; edit by hand: "+format+": %w", append(append([]any{path}, args...), ErrOpenCodeConfigRefused)...)
-		}
-		if !touchSpecs {
-			return refuse("remove the tokless-owned %q MCP entry", pkg)
-		}
-		if spec == "" {
-			return refuse("remove %q from %q", pkg, key)
-		}
-		if len(hide) > 0 {
-			return refuse("add %q to %q and set %s to \"deny\" under \"permission\"%s", spec, key, strings.Join(hide, ", "), mcpHint)
-		}
-		return refuse("add %q to %q%s", spec, key, mcpHint)
 	}
 	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
 		return false, err
 	}
-	return true, util.WriteFile(path, next)
+	return true, util.WriteJSONC(path, raw, cfg)
 }
 
 func rewriteOpenCodePlugin(cfg *util.OrderedMap, key, pkg, spec string, touchSpecs bool, hide []string) error {

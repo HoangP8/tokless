@@ -84,17 +84,17 @@ func TestConfigureOmpMcpPreservesConfigAndBoundsContextMode(t *testing.T) {
 	setOmpTestHome(t)
 	_ = util.EnsureDir(ompAgentDir())
 	_ = util.WriteFile(ompMcpFile(), `{"keep":true,"mcpServers":{"user":{"command":"keep"}}}`)
-	if changed, _ := ConfigureOmpMcp("codegraph"); !changed {
+	if changed, _, _ := ConfigureOmpMcp("codegraph"); !changed {
 		t.Fatal("codegraph not configured")
 	}
-	if changed, _ := ConfigureOmpMcp("codegraph"); changed {
+	if changed, _, _ := ConfigureOmpMcp("codegraph"); changed {
 		t.Fatal("codegraph not idempotent")
 	}
-	if changed, _ := ConfigureOmpMcp("context-mode"); !changed {
+	if changed, _, _ := ConfigureOmpMcp("context-mode"); !changed {
 		t.Fatal("context-mode not configured")
 	}
 	raw, _ := util.ReadFileSafe(ompMcpFile())
-	for _, want := range []string{"\"keep\"", "\"user\"", "\"type\": \"stdio\"", "run-mcp", "--agent", "omp", "--context-mode"} {
+	for _, want := range []string{"\"keep\"", "\"user\"", "\"type\":\"stdio\"", "run-mcp", "--agent", "omp", "--context-mode"} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("missing %q: %s", want, raw)
 		}
@@ -136,7 +136,7 @@ func TestConfigureOmpMcpPreservesConfigAndBoundsContextMode(t *testing.T) {
 
 func TestRemoveOmpMcpRemovesProjectmem(t *testing.T) {
 	setOmpTestHome(t)
-	if changed, _ := ConfigureOmpMcp("projectmem"); !changed || !OmpMcpHas("projectmem") {
+	if changed, _, _ := ConfigureOmpMcp("projectmem"); !changed || !OmpMcpHas("projectmem") {
 		t.Fatal("projectmem not configured")
 	}
 	if !RemoveOmpMcp("projectmem") || OmpMcpHas("projectmem") {
@@ -164,7 +164,7 @@ func TestOmpProfileRejectsWindowsReservedNames(t *testing.T) {
 
 func TestOmpMcpRepairsDisabledManagedEntry(t *testing.T) {
 	setOmpTestHome(t)
-	if changed, _ := ConfigureOmpMcp("context-mode"); !changed {
+	if changed, _, _ := ConfigureOmpMcp("context-mode"); !changed {
 		t.Fatal("configure")
 	}
 	raw, _ := util.ReadFileSafe(ompMcpFile())
@@ -176,7 +176,7 @@ func TestOmpMcpRepairsDisabledManagedEntry(t *testing.T) {
 	if OmpMcpHas("context-mode") {
 		t.Fatal("disabled entry must not verify")
 	}
-	if changed, _ := ConfigureOmpMcp("context-mode"); !changed || !OmpMcpHas("context-mode") {
+	if changed, _, _ := ConfigureOmpMcp("context-mode"); !changed || !OmpMcpHas("context-mode") {
 		t.Fatal("disabled managed entry not repaired")
 	}
 }
@@ -186,7 +186,7 @@ func TestOmpMcpPreservesMalformedArgs(t *testing.T) {
 	_ = util.EnsureDir(ompAgentDir())
 	raw := `{"mcpServers":{"codegraph":{"type":"stdio","command":"tokless","args":["run-mcp","--agent","omp",7,"serve","--mcp"]}}}`
 	_ = util.WriteFile(ompMcpFile(), raw)
-	if changed, _ := ConfigureOmpMcp("codegraph"); changed {
+	if changed, _, _ := ConfigureOmpMcp("codegraph"); changed {
 		t.Fatal("must not overwrite malformed user target")
 	}
 	if RemoveOmpMcp("codegraph") {
@@ -203,7 +203,7 @@ func TestOmpMcpPreservesUserServer(t *testing.T) {
 	_ = util.EnsureDir(ompAgentDir())
 	user := `{"type":"stdio","command":"user-server","args":["x"]}`
 	_ = util.WriteFile(ompMcpFile(), `{"mcpServers":{"codegraph":`+user+`}}`)
-	if changed, _ := ConfigureOmpMcp("codegraph"); changed {
+	if changed, _, _ := ConfigureOmpMcp("codegraph"); changed {
 		t.Fatal("must not overwrite user server")
 	}
 	if RemoveOmpMcp("codegraph") {
@@ -228,7 +228,7 @@ func TestOmpMcpPreservesGenericToklessCollision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = util.WriteFile(ompMcpFile(), `{"mcpServers":{"`+tc.toolID+`":{"type":"stdio","command":"tokless","args":`+tc.args+`}}}`)
-			if changed, _ := ConfigureOmpMcp(tc.toolID); changed {
+			if changed, _, _ := ConfigureOmpMcp(tc.toolID); changed {
 				t.Fatal("must not overwrite generic tokless collision")
 			}
 			if RemoveOmpMcp(tc.toolID) {

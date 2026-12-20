@@ -106,6 +106,10 @@ func byokGatewayPIDPath() string {
 	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.pid")
 }
 
+func byokGatewayLogPath() string {
+	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.log")
+}
+
 func byokGatewayArgs() []string { return []string{byokGatewayServeArg} }
 
 func byokGatewayOwned() (byokGatewayOwnership, bool) {

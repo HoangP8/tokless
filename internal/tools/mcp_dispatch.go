@@ -42,6 +42,11 @@ func mcpRemove(agentID, toolID string) bool {
 	return reply.Err == nil
 }
 
+// mcpOwnedFor gates stale repair of toolID: only tokless run-mcp entries count, never foreign ones.
+func mcpOwnedFor(toolID string) func(agentID string) bool {
+	return func(agentID string) bool { return agents.McpOwned(agentID, toolID) }
+}
+
 // mcpHas reports whether agentID holds the toolID MCP entry. anyShape uses the
 // loose presence gate (v1 or v2, foreign included); false uses the strict gate.
 func mcpHas(agentID, toolID string, anyShape bool) bool {

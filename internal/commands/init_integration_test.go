@@ -18,9 +18,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Keep bun's global dir under the test HOME, never the developer's real one.
-	os.Unsetenv("BUN_INSTALL")
-	os.Unsetenv("XDG_CACHE_HOME")
 	agents.Register()
 	tools.Register()
 	os.Exit(testhome.Run(m))
@@ -550,6 +547,7 @@ func TestCavemanNotTrackable(t *testing.T) {
 
 func TestInitPiWiring(t *testing.T) {
 	t.Setenv("TOKLESS_TEST", "1")
+	fakeUVPATH(t)
 	tempdir := t.TempDir()
 
 	// --- seed existing user config ---
