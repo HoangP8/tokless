@@ -11,7 +11,7 @@
   [![go](https://img.shields.io/github/go-mod/go-version/HoangP8/tokless)](https://github.com/HoangP8/tokless/blob/main/go.mod)
 
   [![stars](https://img.shields.io/github/stars/HoangP8/tokless?style=flat&logo=github&color=f0883e)](https://github.com/HoangP8/tokless/stargazers)
-  [![downloads](https://img.shields.io/github/downloads/HoangP8/tokless/total?label=downloads&color=8250df)](https://github.com/HoangP8/tokless/releases)
+  [![downloads/week](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FHoangP8%2Ftokless%2Fgh-pages%2Fgh-dl%2Fdownloads.json&query=%24.stats.week&label=downloads%2Fweek&color=0069C2)](https://github.com/HoangP8/tokless/releases)
   [![forks](https://img.shields.io/github/forks/HoangP8/tokless?style=flat&color=0d9488)](https://github.com/HoangP8/tokless/forks)
   [![ci](https://img.shields.io/github/actions/workflow/status/HoangP8/tokless/ci.yml?branch=main&label=ci)](https://github.com/HoangP8/tokless/actions/workflows/ci.yml)
   [![last commit](https://img.shields.io/github/last-commit/HoangP8/tokless?color=4c51bf)](https://github.com/HoangP8/tokless/commits/main)

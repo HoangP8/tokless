@@ -14,13 +14,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
 
 const (
-	proxyReadyTimeout = 15 * time.Second
 	// Headroom 0.45 preloads compressors before binding; cold starts exceed 15s.
 	headroomProxyReadyTimeout = 60 * time.Second
 	proxyStopTimeout          = 5 * time.Second
@@ -180,7 +180,9 @@ func proxyDaemonEnv() []string {
 	out := env[:0]
 	for _, value := range env {
 		key, _, ok := strings.Cut(value, "=")
-		if !ok || !blocked[key] {
+		// Windows env names are case-insensitive; a lowercase override must
+		// not leak past the blocklist into the daemon.
+		if !ok || !blocked[strings.ToUpper(key)] {
 			out = append(out, value)
 		}
 	}
@@ -198,10 +200,6 @@ func proxyDaemonEnv() []string {
 
 func headroomDarwinMallocEnv() []string {
 	return headroomMallocEnvFor(runtime.GOOS)
-}
-
-func headroomChildEnv() []string {
-	return headroomChildEnvFor(runtime.GOOS)
 }
 
 func headroomChildEnvFor(goos string) []string {
@@ -411,19 +409,23 @@ func ProxyRunning() bool { return proxyLiveZProbe(proxyProbeTimeout) }
 // EnsureProxyUp starts the daemon when it is not already running.
 // Reloads the BYOK route table so a warm daemon still matches current keys.
 // Quiet so hook/MCP stdout (JSON protocols) stays clean.
+// ensureProxyUpMu serializes concurrent callers; swapping the global
+// os.Stdout (the old approach) raced with any goroutine writing protocol
+// output. Quiet logger flags are atomic; session-boot commands also route
+// human-readable logs to stderr via util.SetLogStderr.
+// The mutex is held across StartProxy on purpose: concurrent callers must
+// not double-start the daemon or interleave WithQuiet save/restore.
+// StartProxy must never call EnsureProxyUp (directly or transitively) or
+// this deadlocks; the daemon it spawns is a separate process and the
+// cross-process start lock inside StartProxy is a different lock.
+var ensureProxyUpMu sync.Mutex
+
 func EnsureProxyUp() error {
 	if !util.ProxyRoutingEnabled() {
 		return nil
 	}
-	saved := os.Stdout
-	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err == nil {
-		os.Stdout = devnull
-		defer func() {
-			os.Stdout = saved
-			_ = devnull.Close()
-		}()
-	}
+	ensureProxyUpMu.Lock()
+	defer ensureProxyUpMu.Unlock()
 	var startErr error
 	util.WithQuiet(func() { startErr = StartProxy() })
 	return startErr
@@ -434,6 +436,9 @@ func EnsureProxyUp() error {
 func RunProxyForeground() error {
 	if !util.ProxyRoutingEnabled() {
 		return nil
+	}
+	if err := validateProxyUpstreams(); err != nil {
+		return fmt.Errorf("headroom proxy upstream configuration: %w", err)
 	}
 	bin := ResolveHeadroomBin()
 	if bin == "" {
@@ -870,7 +875,30 @@ func proxyOwnedProcessLive() bool {
 	return err == nil && identity.Start == state.Start && identity.matches(state.Executable, checkArgs)
 }
 
+// validateProxyUpstreams rejects configured upstream URLs the daemon would
+// only fail on opaquely at request time (bad scheme, credentials, query).
+func validateProxyUpstreams() error {
+	anthropic, openai := ProxyUpstreamURLs()
+	gemini, cloudcode := ProxyUpstreamGeminiURLs()
+	for name, raw := range map[string]string{
+		"anthropic": anthropic, "openai": openai, "gemini": gemini, "cloudcode": cloudcode,
+	} {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("invalid %s upstream URL %q: want http(s) URL without credentials, query, or fragment", name, raw)
+		}
+	}
+	return nil
+}
+
 func StartProxy() error {
+	if err := validateProxyUpstreams(); err != nil {
+		return fmt.Errorf("headroom proxy upstream configuration: %w", err)
+	}
 	if _, err := headroomAllowedBaseURLsChecked(); err != nil {
 		return fmt.Errorf("headroom proxy allowlist configuration: %w", err)
 	}
@@ -972,11 +1000,12 @@ func StartProxy() error {
 	if err := util.EnsureDir(filepath.Dir(logFile)); err != nil {
 		return err
 	}
-	log, err := os.Create(logFile)
+	log, err := openDaemonLog(logFile)
 	if err != nil {
 		return err
 	}
 	cmd := exec.Command(bin, args...)
+	util.HideWindow(cmd) // daemon, output to log file
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = proxyDaemonEnv()
 	if err := proxySpawn(cmd); err != nil {

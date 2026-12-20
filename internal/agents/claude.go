@@ -33,6 +33,7 @@ func ClaudeMcpOwned(toolID string, existing any) bool {
 	if ok && toolID == "codegraph" && util.BunOnlyUnix() {
 		return bareCodegraphEntry(em)
 	}
+	// Codegraph stays exact-only by design (see TestClaudeMcpCodegraphExactOnly).
 	if !ok || (toolID != "context-mode" && toolID != "projectmem") {
 		return false
 	}
@@ -232,7 +233,9 @@ func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
 		}
 	}
 	beforeWildcard := len(allow)
-	allow = removeClaudeContextModeWildcard(allow)
+	if toolID == "context-mode" {
+		allow = removeClaudeContextModeWildcard(allow)
+	}
 	wildcardRemoved := len(allow) != beforeWildcard
 	before := len(allow)
 	allow = removeClaudeMcpToolEntries(allow, toolID)
@@ -291,7 +294,9 @@ func AllowClaudeMcpTool(toolID string) {
 		allow = a
 	}
 	beforeWildcard := len(allow)
-	allow = removeClaudeContextModeWildcard(allow)
+	if toolID == "context-mode" {
+		allow = removeClaudeContextModeWildcard(allow)
+	}
 	wildcardChanged := len(allow) != beforeWildcard
 	before := len(allow)
 	allow = removeClaudeMcpToolEntries(allow, toolID)
@@ -362,17 +367,87 @@ func removeClaudeContextModeWildcard(entries []any) []any {
 	return kept
 }
 
-// removeClaudeMcpToolEntries drops mcp__<toolID>__* so a rewire resets the allow list.
+// removeClaudeMcpToolEntries drops only canonical managed entries; user
+// custom mcp__<tool>__* grants are preserved.
 func removeClaudeMcpToolEntries(entries []any, toolID string) []any {
-	prefix := "mcp__" + toolID + "__"
+	wants := map[string]bool{}
+	for _, e := range claudeMcpPermissionEntries(toolID) {
+		wants[e] = true
+	}
 	kept := entries[:0]
 	for _, entry := range entries {
-		if s, ok := entry.(string); ok && strings.HasPrefix(s, prefix) {
+		if s, ok := entry.(string); ok && wants[s] {
 			continue
 		}
 		kept = append(kept, entry)
 	}
 	return kept
+}
+
+// DisallowClaudeMcpToolProjectLocal removes canonical entries wire added to
+// project-local settings, preserving user entries; prunes empty scaffold.
+func DisallowClaudeMcpToolProjectLocal(toolID string) {
+	if ProjectLocalDisabled {
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	settingsFile := filepath.Join(cwd, ".claude", "settings.local.json")
+	raw, ok := util.ReadFileSafe(settingsFile)
+	if !ok || util.HasJSONCComments(raw) {
+		return
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return
+	}
+	perms, ok := mapChild(cfg, "permissions")
+	if !ok {
+		return
+	}
+	v, ok := perms.Get("allow")
+	if !ok {
+		return
+	}
+	allow, ok := v.([]any)
+	if !ok {
+		return
+	}
+	wants := map[string]bool{}
+	for _, e := range claudeMcpPermissionEntries(toolID) {
+		wants[e] = true
+	}
+	if toolID == "context-mode" {
+		wants["mcp__context-mode__.*"] = true
+	}
+	kept := make([]any, 0, len(allow))
+	changed := false
+	for _, x := range allow {
+		if s, ok := x.(string); ok && wants[s] {
+			changed = true
+			continue
+		}
+		kept = append(kept, x)
+	}
+	if !changed {
+		return
+	}
+	if len(kept) == 0 {
+		perms.Delete("allow")
+	} else {
+		perms.Set("allow", kept)
+	}
+	if perms.Len() == 0 {
+		cfg.Delete("permissions")
+	}
+	if cfg.Len() == 0 {
+		_ = os.Remove(settingsFile)
+		_ = os.Remove(filepath.Join(cwd, ".claude"))
+		return
+	}
+	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))
 }
 
 func DisallowClaudeMcpTool(toolID string) {
@@ -567,6 +642,7 @@ func RemoveClaudeMcp(toolID string) bool {
 		}
 	}
 	DisallowClaudeMcpTool(toolID)
+	DisallowClaudeMcpToolProjectLocal(toolID)
 	return removed
 }
 

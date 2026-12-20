@@ -637,6 +637,27 @@ func TestStartBYOKGatewayFailsClosedOnCorruptedRegistry(t *testing.T) {
 	}
 }
 
+func TestStartBYOKGatewayFailsWhenLogUnavailable(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	port := 18799 + (os.Getpid() % 1000)
+	t.Setenv("TOKLESS_BYOK_PROXY_PORT", strconv.Itoa(port))
+	t.Cleanup(func() { activeBYOKRoutes.Store(nil) })
+	if err := SaveBYOKRoutes([]BYOKRoute{
+		{ID: "opencode:test", Token: "test-token", Protocol: "openai-chat", Upstream: "https://api.example.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(byokGatewayLogPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := StartBYOKGateway()
+	if err == nil || !strings.Contains(err.Error(), "start BYOK gateway") || !strings.Contains(err.Error(), "byok.gateway.log") {
+		t.Fatalf("StartBYOKGateway with unavailable log = %v, want start error", err)
+	}
+}
+
 func TestBYOKGatewayCoordinatorAuthorizationFailsClosed(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)

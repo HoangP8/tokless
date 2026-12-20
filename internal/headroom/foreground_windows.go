@@ -3,5 +3,6 @@
 package headroom
 
 func runHeadroomForeground(bin string, args []string) error {
-	return runHeadroomSupervised(bin, args)
+	_, err := runHeadroomSupervised(bin, args)
+	return err
 }
