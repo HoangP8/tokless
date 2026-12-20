@@ -106,6 +106,10 @@ func byokGatewayPIDPath() string {
 	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.pid")
 }
 
+func byokGatewayLogPath() string {
+	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.log")
+}
+
 func byokGatewayArgs() []string { return []string{byokGatewayServeArg} }
 
 func byokGatewayOwned() (byokGatewayOwnership, bool) {
@@ -391,10 +395,19 @@ func StartBYOKGateway() error {
 	_ = os.Remove(byokGatewayPIDPath())
 	self := util.ToklessAbs()
 	cmd := exec.Command(self, byokGatewayServeArg)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := spawnDetached(cmd); err != nil {
+	if err := util.EnsureDir(util.HeadroomPathsResolved().Root); err != nil {
 		return fmt.Errorf("start BYOK gateway: %w", err)
 	}
+	log, err := os.OpenFile(byokGatewayLogPath(), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("start BYOK gateway: %w", err)
+	}
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := spawnDetached(cmd); err != nil {
+		_ = log.Close()
+		return fmt.Errorf("start BYOK gateway: %w", err)
+	}
+	_ = log.Close()
 	if cmd.Process == nil {
 		return fmt.Errorf("BYOK gateway started without a process")
 	}
