@@ -611,7 +611,12 @@ func TestCursorOwnedRtkHookCommandRecognizesWindowsPathsWithSpaces(t *testing.T)
 		{`tokless.exe rtk-hook cursor`, true},
 		{`"C:/Program Files/tokless/tokless.exe" rtk hook cursor`, true},
 		{`rtk hook cursor`, true},
+		{`C:/Program Files/tokless/tokless.exe rtk-hook cursor`, true},
+		{`C:\Program Files\tokless\tokless.exe rtk-hook cursor`, true},
+		{`tokless rtk hook cursor`, true},
 		{`foreign-tool rtk-hook cursor`, false},
+		{`/usr/bin/env /usr/local/bin/tokless rtk-hook cursor`, false},
+		{`env tokless rtk-hook cursor`, false},
 	}
 	for _, tc := range cases {
 		if got := cursorOwnedRtkHookCommand(tc.cmd); got != tc.want {
@@ -695,12 +700,12 @@ func TestRemoveCursorMcpRejectsJSONCCommentsWithoutChangingConfig(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if RemoveCursorMcp("codegraph") {
-		t.Fatal("removed MCP entry from commented JSONC config")
+	if !RemoveCursorMcp("codegraph") {
+		t.Fatal("MCP entry not removed from commented JSONC config")
 	}
-	unchanged, _ := util.ReadFileSafe(p)
-	if unchanged != original {
-		t.Fatalf("commented config changed: %q", unchanged)
+	edited, _ := util.ReadFileSafe(p)
+	if !strings.Contains(edited, "// keep this comment") || strings.Contains(edited, "codegraph") {
+		t.Fatalf("commented config not edited in place: %q", edited)
 	}
 }
 
@@ -1173,7 +1178,7 @@ func TestCursorMcpMigratesLegacyCodegraphToWSLBridge(t *testing.T) {
 		t.Fatal("legacy CodeGraph entry not migrated")
 	}
 	raw, _ := util.ReadFileSafe(p)
-	if !strings.Contains(raw, `"command": "wsl.exe"`) || !strings.Contains(raw, `"run-mcp"`) || !strings.Contains(raw, `"foreign"`) {
+	if !strings.Contains(raw, `"command":"wsl.exe"`) || !strings.Contains(raw, `"run-mcp"`) || !strings.Contains(raw, `"foreign"`) {
 		t.Fatalf("unexpected migrated WSL config: %s", raw)
 	}
 }

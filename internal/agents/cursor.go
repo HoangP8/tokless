@@ -385,9 +385,6 @@ func ConfigureCursorMcp(toolID string) (bool, string) {
 	for _, target := range targets {
 		p := target.path
 		raw, exists := util.ReadFileSafe(p)
-		if exists && hasJSONCComment(raw) {
-			return false, p
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil && exists && strings.TrimSpace(raw) != "" {
 			return false, p
@@ -408,7 +405,11 @@ func ConfigureCursorMcp(toolID string) (bool, string) {
 			continue
 		}
 		servers.Set(toolID, desired)
-		preparedFiles = append(preparedFiles, prepared{path: p, before: raw, after: util.StringifyJSON(cfg), changed: true, exists: exists})
+		after, err := util.EditJSONC(raw, cfg)
+		if err != nil {
+			return false, p
+		}
+		preparedFiles = append(preparedFiles, prepared{path: p, before: raw, after: after, changed: true, exists: exists})
 	}
 	changed := false
 	for _, file := range preparedFiles {
@@ -446,9 +447,6 @@ func RemoveCursorMcp(toolID string) bool {
 		if !ok {
 			continue
 		}
-		if hasJSONCComment(raw) {
-			return false
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil {
 			return false
@@ -469,7 +467,11 @@ func RemoveCursorMcp(toolID string) bool {
 		if servers.Len() == 0 {
 			cfg.Delete("mcpServers")
 		}
-		files = append(files, prepared{target.path, raw, util.StringifyJSON(cfg), true})
+		after, err := util.EditJSONC(raw, cfg)
+		if err != nil {
+			return false
+		}
+		files = append(files, prepared{target.path, raw, after, true})
 	}
 	if len(files) == 0 {
 		return false
@@ -516,7 +518,7 @@ func cursorMcpHas(toolID string, anyShape bool) bool {
 		}
 		v, ok := servers.Get(toolID)
 		want := cursorMcpEntryFor(toolID, target.bridge)
-		if !ok || !(cursorEntryMatches(v, want) || anyShape && cursorPreHostFlagEntryMatches(v, want)) {
+		if !ok || !(cursorEntryMatches(v, want) || anyShape && (cursorStaleToklessEntryMatches(v, want) || cursorPreHostFlagEntryMatches(v, want))) {
 			return false
 		}
 	}
@@ -1151,13 +1153,10 @@ func cursorOwnedRtkHookCommand(command string) bool {
 	if command == "rtk hook cursor" {
 		return true
 	}
+	if util.IsToklessCommand(command, "rtk-hook", "cursor") || util.IsToklessCommand(command, "rtk", "hook", "cursor") {
+		return true
+	}
 	parts := util.SplitCommand(command)
-	if len(parts) == 3 && cursorToklessLauncher(parts[0]) && parts[1] == "rtk-hook" && parts[2] == "cursor" {
-		return true
-	}
-	if len(parts) == 4 && cursorToklessLauncher(parts[0]) && parts[1] == "rtk" && parts[2] == "hook" && parts[3] == "cursor" {
-		return true
-	}
 	if len(parts) < 5 || strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\\`, `/`))) != "wsl.exe" {
 		return false
 	}
@@ -1390,7 +1389,7 @@ func cursorPermission(path, key, want string, nested bool, remove bool) bool {
 	if !nested && cfg.Len() == 0 {
 		return os.Remove(path) == nil
 	}
-	return util.WriteFile(path, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(path, raw, cfg) == nil
 }
 
 func parseCursorPermissionConfig(raw string, exists, allowJSONC bool) *util.OrderedMap {
@@ -1757,14 +1756,25 @@ func cursorMcpMapReadKey(cfg *util.OrderedMap, key string) (*util.OrderedMap, bo
 
 func HasCursorRtkHook() bool {
 	for _, path := range cursorHooksFiles() {
-		if !hasCursorRtkHook(path, cursorRtkHookCommandFor(cursorTargetBridge(path))) {
+		want := cursorRtkHookCommandFor(cursorTargetBridge(path))
+		if !hasCursorRtkHook(path, func(entry any) bool { return cursorRtkHookEntryMatchesFor(entry, want) }) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasCursorRtkHook(path, want string) bool {
+// HasCursorRtkHookOwned reports whether any Cursor hooks file holds a tokless-owned rtk hook.
+func HasCursorRtkHookOwned() bool {
+	for _, path := range cursorHooksFiles() {
+		if hasCursorRtkHook(path, cursorOwnedRtkHookEntryMatches) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCursorRtkHook(path string, match func(entry any) bool) bool {
 	raw, ok := util.ReadFileSafe(path)
 	if !ok {
 		return false
@@ -1787,7 +1797,7 @@ func hasCursorRtkHook(path, want string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if cursorRtkHookEntryMatchesFor(entry, want) {
+		if match(entry) {
 			return true
 		}
 	}
