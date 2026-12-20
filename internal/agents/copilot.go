@@ -771,7 +771,7 @@ func HasCopilotRtkHookCanonical() bool {
 
 // HasCopilotIdeRtkHookCanonical reports whether the VS Code rtk hook runs the command install writes now.
 func HasCopilotIdeRtkHookCanonical() bool {
-	if ProjectLocalDisabled {
+	if !IdeInProject() {
 		return true
 	}
 	return copilotRtkHookCanonical(copilotIdeHooksFile("tokless-rtk.json"))
