@@ -720,10 +720,19 @@ var codegraph = &core.ToolManifest{
 			if opts.DryRun {
 				return true, nil
 			}
+			hadMcp := agents.CursorMcpHasAny("codegraph")
+			hadOwned := agents.McpOwned("cursor", "codegraph")
+			hadHook := agents.HasCursorCodegraphIndexHook()
 			if changed, _ := agents.ConfigureCursorMcp("codegraph"); !changed && !agents.CursorMcpHas("codegraph") {
 				return false, nil
 			}
-			if !agents.ConfigureCursorMcpPermissions("codegraph") || !agents.InstallCursorCodegraphIndexHook() {
+			if !agents.ConfigureCursorMcpPermissionsWithAdoption("codegraph", hadMcp || hadHook) {
+				if !hadOwned {
+					agents.RemoveCursorMcp("codegraph")
+				}
+				return false, nil
+			}
+			if !agents.InstallCursorCodegraphIndexHook() {
 				return false, nil
 			}
 			return agents.CursorMcpHas("codegraph") && agents.HasCursorMcpPermissions("codegraph") && agents.HasCursorCodegraphIndexHook(), nil
@@ -786,7 +795,9 @@ var codegraph = &core.ToolManifest{
 			if opts.DryRun {
 				return true, nil
 			}
-			if !agents.RemoveCursorMcp("codegraph") || !agents.RemoveCursorCodegraphIndexHook() || !agents.RemoveCursorMcpPermissions("codegraph") {
+			hadMcp := agents.CursorMcpHasAny("codegraph")
+			hadHook := agents.HasCursorCodegraphIndexHook()
+			if !agents.RemoveCursorMcp("codegraph") || !agents.RemoveCursorCodegraphIndexHook() || !agents.RemoveCursorMcpPermissionsWithAdoption("codegraph", hadMcp || hadHook) {
 				return false, nil
 			}
 			RemoveOwner("cursor", "codegraph")

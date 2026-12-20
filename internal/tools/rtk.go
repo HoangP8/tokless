@@ -1522,7 +1522,14 @@ var rtk = &core.ToolManifest{
 			if opts.DryRun {
 				return true, nil
 			}
-			if !agents.InstallCursorRtkHook() || !agents.ConfigureCursorRtkPermissions() {
+			hadHook := agents.HasCursorRtkHook() || agents.HasCursorRtkHookOwned()
+			if !agents.InstallCursorRtkHook() {
+				return false, nil
+			}
+			if !agents.ConfigureCursorRtkPermissionsWithAdoption(hadHook) {
+				if !hadHook {
+					agents.RemoveCursorRtkHook()
+				}
 				return false, nil
 			}
 			return agents.HasCursorRtkHook() && agents.HasCursorRtkPermissions(), nil
@@ -1600,7 +1607,8 @@ var rtk = &core.ToolManifest{
 			if opts.DryRun {
 				return true, nil
 			}
-			if !agents.RemoveCursorRtkHook() || !agents.RemoveCursorRtkPermissions() {
+			hadHook := agents.HasCursorRtkHook() || agents.HasCursorRtkHookOwned()
+			if !agents.RemoveCursorRtkHook() || !agents.RemoveCursorRtkPermissionsWithAdoption(hadHook) {
 				return false, nil
 			}
 			return true, nil

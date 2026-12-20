@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1540,7 +1541,9 @@ func cursorPermission(path, key, want string, nested bool, remove bool) bool {
 	kept := make([]any, 0, len(items)+1)
 	changed := false
 	for _, item := range items {
-		if remove && item == want {
+		// Remove exactly one occurrence: Tokless added at most one grant,
+		// so any duplicates are the user's and must survive unwire.
+		if remove && !changed && item == want {
 			changed = true
 			continue
 		}
@@ -1590,6 +1593,15 @@ func parseCursorPermissionConfig(raw string, exists, allowJSONC bool) *util.Orde
 }
 
 func ConfigureCursorRtkPermissions() bool {
+	return configureCursorRtkPermissions(HasCursorRtkHook() || HasCursorRtkHookOwned())
+}
+
+// ConfigureCursorRtkPermissionsWithAdoption wires RTK permissions, treating a
+// pre-existing unrecorded grant as Tokless-owned when the hook predated this wire.
+func ConfigureCursorRtkPermissionsWithAdoption(adopt bool) bool {
+	return configureCursorRtkPermissions(adopt)
+}
+func configureCursorRtkPermissions(adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "terminalAllowlist", "rtk", false})
@@ -1597,10 +1609,19 @@ func ConfigureCursorRtkPermissions() bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Shell(rtk)", true})
 	}
-	return updateCursorPermissions(specs, false)
+	return updateCursorPermissions(specs, false, adopt)
 }
 
 func ConfigureCursorMcpPermissions(toolID string) bool {
+	return configureCursorMcpPermissions(toolID, CursorMcpHasAny(toolID))
+}
+
+// ConfigureCursorMcpPermissionsWithAdoption wires MCP permissions, treating a
+// pre-existing unrecorded grant as Tokless-owned when the MCP entry predated this wire.
+func ConfigureCursorMcpPermissionsWithAdoption(toolID string, adopt bool) bool {
+	return configureCursorMcpPermissions(toolID, adopt)
+}
+func configureCursorMcpPermissions(toolID string, adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "mcpAllowlist", toolID + ":*", false})
@@ -1608,10 +1629,19 @@ func ConfigureCursorMcpPermissions(toolID string) bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Mcp(" + toolID + ":*)", true})
 	}
-	return updateCursorPermissions(specs, false)
+	return updateCursorPermissions(specs, false, adopt)
 }
 
 func RemoveCursorMcpPermissions(toolID string) bool {
+	return removeCursorMcpPermissions(toolID, CursorMcpHasAny(toolID))
+}
+
+// RemoveCursorMcpPermissionsWithAdoption unwires MCP permissions, treating an
+// unrecorded grant as Tokless-owned when the MCP entry predated this unwire.
+func RemoveCursorMcpPermissionsWithAdoption(toolID string, adopt bool) bool {
+	return removeCursorMcpPermissions(toolID, adopt)
+}
+func removeCursorMcpPermissions(toolID string, adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "mcpAllowlist", toolID + ":*", false})
@@ -1619,7 +1649,7 @@ func RemoveCursorMcpPermissions(toolID string) bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Mcp(" + toolID + ":*)", true})
 	}
-	return updateCursorPermissions(specs, true)
+	return updateCursorPermissions(specs, true, adopt)
 }
 
 func HasCursorMcpPermissions(toolID string) bool {
@@ -1666,12 +1696,132 @@ func restoreCursorFiles(snapshots []cursorFileSnapshot) bool {
 	return ok
 }
 
-func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
+// cursorPermissionStash records, per permission surface, whether Tokless
+// added the grant (true) or found it already present (false). Permission
+// strings carry no ownership marker of their own, so without this record
+// unwire cannot tell a Tokless grant from a pre-existing user grant and
+// would delete the user's. Unrecorded grants are treated as the user's.
+type cursorPermissionStash struct {
+	Owned map[string]bool `json:"owned"`
+}
+
+func cursorPermissionStashPath() string {
+	return filepath.Join(util.ToklessDataDir(), "cursor.permissions.stash.json")
+}
+
+func (spec cursorPermissionSpec) stashKey() string {
+	return spec.path + "\x00" + spec.key + "\x00" + spec.want
+}
+
+func loadCursorPermissionStash() (cursorPermissionStash, bool) {
+	stash := cursorPermissionStash{Owned: map[string]bool{}}
+	raw, ok := util.ReadFileSafe(cursorPermissionStashPath())
+	if !ok {
+		return stash, !util.Exists(cursorPermissionStashPath())
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&stash); err != nil {
+		return stash, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return stash, false
+	}
+	if stash.Owned == nil {
+		stash.Owned = map[string]bool{}
+	}
+	return stash, true
+}
+
+func saveCursorPermissionStash(stash cursorPermissionStash) bool {
+	if len(stash.Owned) == 0 {
+		err := os.Remove(cursorPermissionStashPath())
+		return err == nil || os.IsNotExist(err)
+	}
+	raw, err := json.Marshal(stash)
+	if err != nil {
+		return false
+	}
+	return util.WriteFileMode(cursorPermissionStashPath(), string(raw)+"\n", 0o600) == nil
+}
+
+// cursorPermissionState reports whether want is present and whether the
+// surface is well-formed enough to edit, mirroring cursorPermission's
+// validation so callers can decide ownership before mutating anything.
+func cursorPermissionState(path, key, want string, nested bool) (present, valid bool) {
+	raw, exists := util.ReadFileSafe(path)
+	if !exists && util.Exists(path) {
+		return false, false
+	}
+	cfg := parseCursorPermissionConfig(raw, exists, !nested)
+	if cfg == nil {
+		return false, !exists || strings.TrimSpace(raw) == ""
+	}
+	root := cfg
+	if nested {
+		v, found := cfg.Get("permissions")
+		if !found {
+			return false, true
+		}
+		var ok bool
+		root, ok = v.(*util.OrderedMap)
+		if !ok {
+			return false, false
+		}
+	}
+	v, found := root.Get(key)
+	if !found {
+		return false, true
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return false, false
+	}
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return false, false
+		}
+		if s == want {
+			present = true
+		}
+	}
+	return present, true
+}
+
+func updateCursorPermissions(specs []cursorPermissionSpec, remove, adopt bool) bool {
+	stash, ok := loadCursorPermissionStash()
+	if !ok {
+		util.L.Err("couldn't load Cursor permission stash " + cursorPermissionStashPath() + "; leaving permissions unchanged")
+		return false
+	}
+	// Dedupe identical surfaces so decisions are made once per grant.
+	unique := make([]cursorPermissionSpec, 0, len(specs))
+	seenSpecs := map[string]bool{}
+	for _, spec := range specs {
+		if seenSpecs[spec.stashKey()] {
+			continue
+		}
+		seenSpecs[spec.stashKey()] = true
+		unique = append(unique, spec)
+	}
+	specs = unique
+	// Once this tool has an ownership record, a newly added surface (for
+	// example a bridge target enabled later) is not legacy: preserve any
+	// unrecorded grant there instead of adopting it.
+	for _, spec := range specs {
+		if _, recorded := stash.Owned[spec.stashKey()]; recorded {
+			adopt = false
+			break
+		}
+	}
+
 	type snapshot struct {
 		path, raw string
 		exists    bool
 	}
-	snapshots := make([]snapshot, 0, len(specs))
+	snapshots := make([]snapshot, 0, len(specs)+1)
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		if seen[spec.path] {
@@ -1681,20 +1831,85 @@ func updateCursorPermissions(specs []cursorPermissionSpec, remove bool) bool {
 		raw, exists := util.ReadFileSafe(spec.path)
 		snapshots = append(snapshots, snapshot{spec.path, raw, exists})
 	}
+	stashRaw, stashExists := util.ReadFileSafe(cursorPermissionStashPath())
+	snapshots = append(snapshots, snapshot{cursorPermissionStashPath(), stashRaw, stashExists})
 	rollback := func() {
 		for _, s := range snapshots {
 			if s.exists {
-				_ = util.WriteFile(s.path, s.raw)
+				if s.path == cursorPermissionStashPath() {
+					_ = util.WriteFileMode(s.path, s.raw, 0o600)
+				} else {
+					_ = util.WriteFile(s.path, s.raw)
+				}
 			} else {
 				_ = os.Remove(s.path)
 			}
 		}
 	}
+
+	// Decide every surface before mutating any: a malformed surface must
+	// leave all grants and records untouched.
+	var apply []cursorPermissionSpec
+	stashDirty := false
 	for _, spec := range specs {
-		if !cursorPermission(spec.path, spec.key, spec.want, spec.nested, remove) {
-			rollback()
+		present, valid := cursorPermissionState(spec.path, spec.key, spec.want, spec.nested)
+		if !valid {
 			return false
 		}
+		key := spec.stashKey()
+		if !remove {
+			if present {
+				if _, recorded := stash.Owned[key]; !recorded {
+					// A pre-existing Tokless artifact means this grant likely
+					// came from an install that predates the ownership stash.
+					stash.Owned[key] = adopt
+					stashDirty = true
+				}
+			} else {
+				stash.Owned[key] = true
+				stashDirty = true
+				apply = append(apply, spec)
+			}
+			continue
+		}
+		owned, recorded := stash.Owned[key]
+		if !recorded {
+			if adopt && present {
+				apply = append(apply, spec)
+			}
+			continue // unrecorded grant: only legacy adoption may remove it
+		}
+		delete(stash.Owned, key)
+		stashDirty = true
+		if owned && present {
+			apply = append(apply, spec)
+		}
+	}
+
+	applyConfigs := func() bool {
+		for _, spec := range apply {
+			if !cursorPermission(spec.path, spec.key, spec.want, spec.nested, remove) {
+				return false
+			}
+		}
+		return true
+	}
+	// Order matters on crash: wiring writes configs before the record, so a
+	// crash in between leaves an unrecorded grant; unwire preserves it unless
+	// the Tokless artifact still exists and triggers legacy adoption. Unwiring
+	// clears the record first so a leftover grant is preserved rather than a
+	// stale record deleting a later user grant.
+	if remove && stashDirty && !saveCursorPermissionStash(stash) {
+		rollback()
+		return false
+	}
+	if !applyConfigs() {
+		rollback()
+		return false
+	}
+	if !remove && stashDirty && !saveCursorPermissionStash(stash) {
+		rollback()
+		return false
 	}
 	return true
 }
@@ -1745,6 +1960,15 @@ func cursorPermissionPresent(path, key, want string, nested bool) bool {
 }
 
 func RemoveCursorRtkPermissions() bool {
+	return removeCursorRtkPermissions(HasCursorRtkHook() || HasCursorRtkHookOwned())
+}
+
+// RemoveCursorRtkPermissionsWithAdoption unwires RTK permissions, treating an
+// unrecorded grant as Tokless-owned when the hook predated this unwire.
+func RemoveCursorRtkPermissionsWithAdoption(adopt bool) bool {
+	return removeCursorRtkPermissions(adopt)
+}
+func removeCursorRtkPermissions(adopt bool) bool {
 	specs := make([]cursorPermissionSpec, 0, len(cursorPermissionsFiles())+1)
 	for _, path := range cursorPermissionsFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "terminalAllowlist", "rtk", false})
@@ -1752,7 +1976,7 @@ func RemoveCursorRtkPermissions() bool {
 	for _, path := range cursorCLIConfigFiles() {
 		specs = append(specs, cursorPermissionSpec{path, "allow", "Shell(rtk)", true})
 	}
-	return updateCursorPermissions(specs, true)
+	return updateCursorPermissions(specs, true, adopt)
 }
 
 func HasCursorRtkPermissions() bool {

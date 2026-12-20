@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -1430,8 +1432,11 @@ func TestCursorMcpPermissionsRemoveOnlyToklessEntries(t *testing.T) {
 	util.SetHomeOverride(t.TempDir())
 	t.Cleanup(func() { util.SetHomeOverride("") })
 	p := cursorPermissionsFile()
-	if err := util.WriteFile(p, `{"version":1,"mcpAllowlist":["foreign:*","codegraph:*"]}`); err != nil {
+	if err := util.WriteFile(p, `{"version":1,"mcpAllowlist":["foreign:*"]}`); err != nil {
 		t.Fatal(err)
+	}
+	if !ConfigureCursorMcpPermissions("codegraph") {
+		t.Fatal("CodeGraph MCP permission not configured")
 	}
 	if !RemoveCursorMcpPermissions("codegraph") || HasCursorMcpPermissions("codegraph") {
 		t.Fatal("CodeGraph MCP permission not removed")
@@ -1439,6 +1444,116 @@ func TestCursorMcpPermissionsRemoveOnlyToklessEntries(t *testing.T) {
 	raw, _ := util.ReadFileSafe(p)
 	if !strings.Contains(raw, `"foreign:*"`) || strings.Contains(raw, `"codegraph:*"`) {
 		t.Fatalf("foreign permission changed: %s", raw)
+	}
+}
+
+func TestCursorPermissionsPreExistingGrantsPreservedOnUnwire(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"mcpAllowlist":["codegraph:*"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Mcp(codegraph:*)"]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if !ConfigureCursorMcpPermissions("codegraph") || !ConfigureCursorMcpPermissions("codegraph") {
+		t.Fatal("configure failed")
+	}
+	if !RemoveCursorMcpPermissions("codegraph") {
+		t.Fatal("remove failed")
+	}
+	if !HasCursorMcpPermissions("codegraph") {
+		t.Fatal("pre-existing grants were deleted on unwire")
+	}
+	if util.Exists(cursorPermissionStashPath()) {
+		t.Fatal("permission stash not cleared after unwire")
+	}
+}
+
+func TestCursorPermissionsMixedOwnership(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	// IDE grant pre-exists; CLI grant is added by Tokless.
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["rtk"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if !ConfigureCursorRtkPermissions() || !HasCursorRtkPermissions() {
+		t.Fatal("configure failed")
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed")
+	}
+	ide, _ := util.ReadFileSafe(cursorPermissionsFile())
+	if !strings.Contains(ide, `"rtk"`) {
+		t.Fatalf("pre-existing IDE grant deleted: %s", ide)
+	}
+	cli, _ := util.ReadFileSafe(cursorCLIConfigFile())
+	if strings.Contains(cli, "Shell(rtk)") {
+		t.Fatalf("Tokless-added CLI grant survived unwire: %s", cli)
+	}
+}
+
+func TestCursorPermissionsUnrecordedGrantsPreserved(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["foreign","rtk"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(rtk)"]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed")
+	}
+	if !HasCursorRtkPermissions() {
+		t.Fatal("unrecorded grants were deleted on unwire")
+	}
+}
+
+func TestCursorPermissionsDuplicateOwnedGrantRemovedOnce(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if !ConfigureCursorRtkPermissions() {
+		t.Fatal("configure failed")
+	}
+	// The user duplicates the IDE grant after wiring; only Tokless's one
+	// occurrence may be removed.
+	if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["rtk","rtk"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed")
+	}
+	ide, _ := util.ReadFileSafe(cursorPermissionsFile())
+	if strings.Count(ide, `"rtk"`) != 1 {
+		t.Fatalf("expected one user duplicate to survive: %s", ide)
+	}
+}
+
+func TestCursorPermissionsMalformedStashRefused(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	original := `{"version":1,"terminalAllowlist":["rtk"]}`
+	if err := util.WriteFile(cursorPermissionsFile(), original); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorPermissionStashPath(), "{"); err != nil {
+		t.Fatal(err)
+	}
+	if ConfigureCursorRtkPermissions() {
+		t.Fatal("configure accepted malformed permission stash")
+	}
+	if RemoveCursorRtkPermissions() {
+		t.Fatal("remove accepted malformed permission stash")
+	}
+	raw, _ := util.ReadFileSafe(cursorPermissionsFile())
+	if raw != original {
+		t.Fatalf("config changed despite malformed stash: %s", raw)
 	}
 }
 
@@ -1599,13 +1714,18 @@ func TestRemoveCursorRtkPermissionsAbsentAndMixedSurfaces(t *testing.T) {
 			util.SetHomeOverride(t.TempDir())
 			t.Cleanup(func() { util.SetHomeOverride("") })
 			if tc.ide {
-				if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["foreign","rtk"],"mcpAllowlist":["keep:*"]}`); err != nil {
+				if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["foreign"],"mcpAllowlist":["keep:*"]}`); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.cli {
-				if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(foreign)","Shell(rtk)"]}}`); err != nil {
+				if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(foreign)"]}}`); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if tc.ide || tc.cli {
+				if !ConfigureCursorRtkPermissions() || !HasCursorRtkPermissions() {
+					t.Fatal("RTK permission configure failed")
 				}
 			}
 			if !RemoveCursorRtkPermissions() || HasCursorRtkPermissions() {
@@ -1673,5 +1793,778 @@ func TestCursorMcpPermissionsUsesWindowsCursorConfigAndWSLPath(t *testing.T) {
 	raw, _ := util.ReadFileSafe(filepath.Join(linuxHome, ".cursor", "cli-config.json"))
 	if !strings.Contains(raw, `Mcp(codegraph:*)`) {
 		t.Fatalf("MCP CLI permission missing from native target: %s", raw)
+	}
+}
+
+func TestCursorPermissionsLegacyAdoption(t *testing.T) {
+	withoutWSL(t)
+	t.Run("rtk", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if !InstallCursorRtkHook() {
+			t.Fatal("failed to install pre-existing RTK hook")
+		}
+		if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"terminalAllowlist":["rtk"]}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Shell(rtk)"]}}`); err != nil {
+			t.Fatal(err)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("stash unexpectedly present before legacy wire")
+		}
+		if !ConfigureCursorRtkPermissions() {
+			t.Fatal("legacy RTK permission configure failed")
+		}
+		stash, ok := loadCursorPermissionStash()
+		if !ok || len(stash.Owned) != 2 {
+			t.Fatalf("legacy RTK grants not recorded: ok=%v stash=%+v", ok, stash)
+		}
+		for key, owned := range stash.Owned {
+			if !owned {
+				t.Fatalf("legacy RTK grant %q recorded owned=false", key)
+			}
+		}
+		if !RemoveCursorRtkPermissions() || HasCursorRtkPermissions() {
+			t.Fatal("legacy RTK grants not removed on unwire")
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("permission stash not cleared after legacy unwire")
+		}
+	})
+	t.Run("mcp", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if changed, _ := ConfigureCursorMcp("codegraph"); !changed {
+			t.Fatal("failed to write pre-existing CodeGraph MCP entry")
+		}
+		if err := util.WriteFile(cursorPermissionsFile(), `{"version":1,"mcpAllowlist":["codegraph:*"]}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), `{"permissions":{"allow":["Mcp(codegraph:*)"]}}`); err != nil {
+			t.Fatal(err)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("stash unexpectedly present before legacy wire")
+		}
+		if !ConfigureCursorMcpPermissions("codegraph") {
+			t.Fatal("legacy MCP permission configure failed")
+		}
+		if !RemoveCursorMcpPermissions("codegraph") || HasCursorMcpPermissions("codegraph") {
+			t.Fatal("legacy MCP grants not removed on unwire")
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("permission stash not cleared after legacy unwire")
+		}
+	})
+}
+
+func TestCursorPermissionsFreshInstallPreservesPreExistingGrants(t *testing.T) {
+	withoutWSL(t)
+	t.Run("rtk", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		ide := `{"version":1,"terminalAllowlist":["rtk","foreign"]}`
+		cli := `{"permissions":{"allow":["Shell(rtk)","Shell(foreign)"]}}`
+		if err := util.WriteFile(cursorPermissionsFile(), ide); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), cli); err != nil {
+			t.Fatal(err)
+		}
+		if !ConfigureCursorRtkPermissions() || !RemoveCursorRtkPermissions() {
+			t.Fatal("RTK permission wire/unwire failed")
+		}
+		if !HasCursorRtkPermissions() {
+			t.Fatal("fresh-install pre-existing RTK grants were deleted on unwire")
+		}
+		gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+		gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		if gotIDE != ide || gotCLI != cli {
+			t.Fatalf("fresh-install pre-existing RTK config changed:\nIDE=%s\nCLI=%s", gotIDE, gotCLI)
+		}
+	})
+	t.Run("mcp", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		ide := `{"version":1,"mcpAllowlist":["codegraph:*","foreign:*"]}`
+		cli := `{"permissions":{"allow":["Mcp(codegraph:*)","Shell(foreign)"]}}`
+		if err := util.WriteFile(cursorPermissionsFile(), ide); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), cli); err != nil {
+			t.Fatal(err)
+		}
+		if !ConfigureCursorMcpPermissions("codegraph") || !RemoveCursorMcpPermissions("codegraph") {
+			t.Fatal("MCP permission wire/unwire failed")
+		}
+		if !HasCursorMcpPermissions("codegraph") {
+			t.Fatal("fresh-install pre-existing MCP grants were deleted on unwire")
+		}
+		gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+		gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		if gotIDE != ide || gotCLI != cli {
+			t.Fatalf("fresh-install pre-existing MCP config changed:\nIDE=%s\nCLI=%s", gotIDE, gotCLI)
+		}
+	})
+}
+
+func TestCursorPermissionUnreadableConfigRefused(t *testing.T) {
+	withoutWSL(t)
+	skipOnWindows(t)
+	surfaces := []struct {
+		name  string
+		path  func() string
+		other func() string
+	}{
+		{"ide", cursorPermissionsFile, cursorCLIConfigFile},
+		{"cli", cursorCLIConfigFile, cursorPermissionsFile},
+	}
+	for _, surface := range surfaces {
+		t.Run("wire/"+surface.name, func(t *testing.T) {
+			util.SetHomeOverride(t.TempDir())
+			t.Cleanup(func() { util.SetHomeOverride("") })
+			original := `{"version":1,"terminalAllowlist":["foreign"]}`
+			if surface.name == "cli" {
+				original = `{"permissions":{"allow":["Shell(foreign)"]}}`
+			}
+			if err := util.WriteFile(surface.path(), original); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(surface.path(), 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(surface.path(), 0o600) })
+			if _, err := os.ReadFile(surface.path()); err == nil {
+				t.Skip("unreadable config still readable (running as root)")
+			}
+			if ConfigureCursorRtkPermissions() {
+				t.Fatal("wire accepted unreadable config")
+			}
+			_ = os.Chmod(surface.path(), 0o600)
+			raw, _ := util.ReadFileSafe(surface.path())
+			if raw != original {
+				t.Fatalf("unreadable config overwritten: %q", raw)
+			}
+			if util.Exists(cursorPermissionStashPath()) {
+				t.Fatal("wire recorded ownership despite unreadable config")
+			}
+			if util.Exists(surface.other()) {
+				t.Fatal("wire partially wrote other config despite unreadable config")
+			}
+		})
+		t.Run("unwire/"+surface.name, func(t *testing.T) {
+			util.SetHomeOverride(t.TempDir())
+			t.Cleanup(func() { util.SetHomeOverride("") })
+			if !ConfigureCursorRtkPermissions() || !HasCursorRtkPermissions() {
+				t.Fatal("RTK permission setup failed")
+			}
+			ideBefore, _ := util.ReadFileSafe(cursorPermissionsFile())
+			cliBefore, _ := util.ReadFileSafe(cursorCLIConfigFile())
+			stashBefore, ok := util.ReadFileSafe(cursorPermissionStashPath())
+			if !ok {
+				t.Fatal("permission stash missing after wire")
+			}
+			if err := os.Chmod(surface.path(), 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(surface.path(), 0o600) })
+			if _, err := os.ReadFile(surface.path()); err == nil {
+				t.Skip("unreadable config still readable (running as root)")
+			}
+			if RemoveCursorRtkPermissions() {
+				t.Fatal("unwire accepted unreadable config")
+			}
+			stashAfter, ok := util.ReadFileSafe(cursorPermissionStashPath())
+			if !ok || stashAfter != stashBefore {
+				t.Fatalf("ownership record changed on failed unwire: ok=%v raw=%q", ok, stashAfter)
+			}
+			_ = os.Chmod(surface.path(), 0o600)
+			ideAfter, _ := util.ReadFileSafe(cursorPermissionsFile())
+			cliAfter, _ := util.ReadFileSafe(cursorCLIConfigFile())
+			if ideAfter != ideBefore || cliAfter != cliBefore {
+				t.Fatalf("config changed on failed unwire:\nIDE=%s\nCLI=%s", ideAfter, cliAfter)
+			}
+			if !HasCursorRtkPermissions() {
+				t.Fatal("unwire silently removed grants despite unreadable config")
+			}
+		})
+	}
+}
+
+func TestCursorPermissionsRollbackOnWriteFailure(t *testing.T) {
+	withoutWSL(t)
+	t.Run("stash save fails on wire", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		ide := `{"version":1,"terminalAllowlist":["foreign"]}`
+		cli := `{"permissions":{"allow":["Shell(foreign)"]}}`
+		if err := util.WriteFile(cursorPermissionsFile(), ide); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), cli); err != nil {
+			t.Fatal(err)
+		}
+		util.SetWriteFileOverride(func(p, content string) error {
+			if p == cursorPermissionStashPath() {
+				return errors.New("stash write blocked")
+			}
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(p, []byte(content), 0o644)
+		})
+		t.Cleanup(func() { util.SetWriteFileOverride(nil) })
+		if ConfigureCursorRtkPermissions() {
+			t.Fatal("configure succeeded despite failed stash save")
+		}
+		gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+		gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		if gotIDE != ide || gotCLI != cli {
+			t.Fatalf("configs not restored after failed stash save:\nIDE=%s\nCLI=%s", gotIDE, gotCLI)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("stash left behind after failed wire")
+		}
+	})
+	t.Run("cli write fails on remove", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if !ConfigureCursorRtkPermissions() {
+			t.Fatal("RTK permission setup failed")
+		}
+		ideBefore, _ := util.ReadFileSafe(cursorPermissionsFile())
+		cliBefore, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		stashBefore, ok := util.ReadFileSafe(cursorPermissionStashPath())
+		if !ok {
+			t.Fatal("permission stash missing after wire")
+		}
+		failed := false
+		util.SetWriteFileOverride(func(p, content string) error {
+			if p == cursorCLIConfigFile() && !failed {
+				failed = true
+				return errors.New("cli write blocked")
+			}
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(p, []byte(content), 0o644)
+		})
+		t.Cleanup(func() { util.SetWriteFileOverride(nil) })
+		if RemoveCursorRtkPermissions() {
+			t.Fatal("remove succeeded despite failed CLI write")
+		}
+		if !failed {
+			t.Fatal("CLI write failure was not injected")
+		}
+		gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+		gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		gotStash, stashOK := util.ReadFileSafe(cursorPermissionStashPath())
+		if gotIDE != ideBefore || gotCLI != cliBefore {
+			t.Fatalf("configs not restored after failed CLI write:\nIDE=%s\nCLI=%s", gotIDE, gotCLI)
+		}
+		if !stashOK || gotStash != stashBefore {
+			t.Fatalf("stash not restored after failed CLI write: ok=%v raw=%q", stashOK, gotStash)
+		}
+	})
+}
+
+func TestCursorPermissionStashStrictness(t *testing.T) {
+	withoutWSL(t)
+	cases := []struct {
+		name       string
+		raw        string
+		unreadable bool
+		dir        bool
+	}{
+		{name: "unknown field", raw: `{"owned":{},"extra":true}`},
+		{name: "trailing JSON", raw: `{"owned":{}} {"owned":{}}`},
+		{name: "wrong value type", raw: `{"owned":{"k":"yes"}}`},
+		{name: "empty file", raw: ""},
+		{name: "unreadable", unreadable: true},
+		{name: "directory", dir: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unreadable {
+				skipOnWindows(t)
+			}
+			util.SetHomeOverride(t.TempDir())
+			t.Cleanup(func() { util.SetHomeOverride("") })
+			original := `{"version":1,"terminalAllowlist":["rtk"]}`
+			if err := util.WriteFile(cursorPermissionsFile(), original); err != nil {
+				t.Fatal(err)
+			}
+			stashPath := cursorPermissionStashPath()
+			switch {
+			case tc.dir:
+				if err := os.MkdirAll(stashPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case tc.unreadable:
+				if err := util.WriteFile(stashPath, `{"owned":{}}`); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(stashPath, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(stashPath, 0o600) })
+				if _, err := os.ReadFile(stashPath); err == nil {
+					t.Skip("stash still readable (running as root)")
+				}
+			default:
+				if err := util.WriteFile(stashPath, tc.raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ConfigureCursorRtkPermissions() {
+				t.Fatal("configure accepted invalid permission stash")
+			}
+			if RemoveCursorRtkPermissions() {
+				t.Fatal("remove accepted invalid permission stash")
+			}
+			raw, _ := util.ReadFileSafe(cursorPermissionsFile())
+			if raw != original {
+				t.Fatalf("config changed despite invalid stash: %q", raw)
+			}
+		})
+	}
+}
+
+func TestCursorPermissionsMalformedSurfaceUnwireLeavesStateUntouched(t *testing.T) {
+	withoutWSL(t)
+	cases := []struct {
+		name string
+		ide  bool
+		raw  string
+	}{
+		{name: "permissions not object", raw: `{"permissions":[]}`},
+		{name: "allow not array", raw: `{"permissions":{"allow":"x"}}`},
+		{name: "non-string CLI item", raw: `{"permissions":{"allow":["Shell(rtk)",1]}}`},
+		{name: "non-string IDE item", ide: true, raw: `{"version":1,"terminalAllowlist":["rtk",1]}`},
+		{name: "comments in strict CLI file", raw: "// comment\n{\"permissions\":{\"allow\":[\"Shell(rtk)\"]}}"},
+		{name: "trailing data", raw: `{"permissions":{"allow":["Shell(rtk)"]}} {"x":1}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			util.SetHomeOverride(t.TempDir())
+			t.Cleanup(func() { util.SetHomeOverride("") })
+			if !ConfigureCursorRtkPermissions() {
+				t.Fatal("RTK permission setup failed")
+			}
+			target := cursorCLIConfigFile()
+			if tc.ide {
+				target = cursorPermissionsFile()
+			}
+			if err := util.WriteFile(target, tc.raw); err != nil {
+				t.Fatal(err)
+			}
+			ideBefore, _ := util.ReadFileSafe(cursorPermissionsFile())
+			cliBefore, _ := util.ReadFileSafe(cursorCLIConfigFile())
+			stashBefore, ok := util.ReadFileSafe(cursorPermissionStashPath())
+			if !ok {
+				t.Fatal("permission stash missing after wire")
+			}
+			if RemoveCursorRtkPermissions() {
+				t.Fatal("remove accepted malformed surface")
+			}
+			stashAfter, ok := util.ReadFileSafe(cursorPermissionStashPath())
+			if !ok || stashAfter != stashBefore {
+				t.Fatalf("stash changed on malformed surface: ok=%v raw=%q", ok, stashAfter)
+			}
+			ideAfter, _ := util.ReadFileSafe(cursorPermissionsFile())
+			cliAfter, _ := util.ReadFileSafe(cursorCLIConfigFile())
+			if ideAfter != ideBefore || cliAfter != cliBefore {
+				t.Fatalf("surface changed on malformed unwire:\nIDE=%s\nCLI=%s", ideAfter, cliAfter)
+			}
+		})
+	}
+}
+
+func TestCursorPermissionsIdempotentRewireKeepsOwnership(t *testing.T) {
+	withoutWSL(t)
+	t.Run("rtk", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if !ConfigureCursorRtkPermissions() || !ConfigureCursorRtkPermissions() {
+			t.Fatal("RTK permission configure failed")
+		}
+		stash, ok := loadCursorPermissionStash()
+		if !ok || len(stash.Owned) != 2 {
+			t.Fatalf("RTK ownership not recorded: ok=%v stash=%+v", ok, stash)
+		}
+		for key, owned := range stash.Owned {
+			if !owned {
+				t.Fatalf("rewired RTK grant %q lost ownership", key)
+			}
+		}
+		if !RemoveCursorRtkPermissions() || HasCursorRtkPermissions() {
+			t.Fatal("rewired RTK grant not removed on unwire")
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("permission stash not cleared after unwire")
+		}
+	})
+	t.Run("mcp", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if !ConfigureCursorMcpPermissions("codegraph") || !ConfigureCursorMcpPermissions("codegraph") {
+			t.Fatal("MCP permission configure failed")
+		}
+		stash, ok := loadCursorPermissionStash()
+		if !ok || len(stash.Owned) != 2 {
+			t.Fatalf("MCP ownership not recorded: ok=%v stash=%+v", ok, stash)
+		}
+		for key, owned := range stash.Owned {
+			if !owned {
+				t.Fatalf("rewired MCP grant %q lost ownership", key)
+			}
+		}
+		if !RemoveCursorMcpPermissions("codegraph") || HasCursorMcpPermissions("codegraph") {
+			t.Fatal("rewired MCP grant not removed on unwire")
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("permission stash not cleared after unwire")
+		}
+	})
+}
+
+func TestCursorPermissionsOwnedGrantDeletedByUser(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	if !ConfigureCursorRtkPermissions() {
+		t.Fatal("RTK permission setup failed")
+	}
+	ide := `{"version":1,"terminalAllowlist":["foreign"]}`
+	cli := `{"permissions":{"allow":["Shell(foreign)"]}}`
+	if err := util.WriteFile(cursorPermissionsFile(), ide); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(cursorCLIConfigFile(), cli); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("remove failed after user deleted owned grants")
+	}
+	if util.Exists(cursorPermissionStashPath()) {
+		t.Fatal("ownership record not cleared after user deleted grants")
+	}
+	gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+	gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+	if gotIDE != ide || gotCLI != cli {
+		t.Fatalf("unwire rewrote configs after user deleted grants:\nIDE=%s\nCLI=%s", gotIDE, gotCLI)
+	}
+}
+
+func TestCursorPermissionsWSLBridgeMixedOwnership(t *testing.T) {
+	skipOnWindows(t)
+	root := t.TempDir()
+	linuxHome := filepath.Join(root, "linux-home")
+	windowsHome := filepath.Join(root, "windows-home")
+	util.SetHomeOverride(linuxHome)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	t.Setenv("WSL_INTEROP", "1")
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "1")
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"cmd.exe": "printf '%s\\n' 'C:\\\\Users\\\\CursorUser'",
+		"wslpath": "printf '%s\\n' '" + windowsHome + "'",
+	} {
+		if err := os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor", "Cursor.exe"), []byte("cursor"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	winPerm := filepath.Join(windowsHome, ".cursor", "permissions.json")
+	linuxPerm := filepath.Join(linuxHome, ".cursor", "permissions.json")
+	cliFile := filepath.Join(linuxHome, ".cursor", "cli-config.json")
+	userGrant := `{"version":1,"terminalAllowlist":["rtk","foreign"]}`
+	if err := util.WriteFile(winPerm, userGrant); err != nil {
+		t.Fatal(err)
+	}
+	if !ConfigureCursorRtkPermissions() || !HasCursorRtkPermissions() {
+		t.Fatal("WSL RTK permission configure failed")
+	}
+	if raw, _ := util.ReadFileSafe(linuxPerm); !strings.Contains(raw, `"rtk"`) {
+		t.Fatalf("Linux RTK grant not added: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(cliFile); !strings.Contains(raw, "Shell(rtk)") {
+		t.Fatalf("CLI RTK grant not added: %s", raw)
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("WSL RTK permission remove failed")
+	}
+	if raw, _ := util.ReadFileSafe(winPerm); raw != userGrant {
+		t.Fatalf("pre-existing Windows RTK grant changed: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(linuxPerm); strings.Contains(raw, `"rtk"`) {
+		t.Fatalf("Tokless-owned Linux RTK grant survived unwire: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(cliFile); strings.Contains(raw, "Shell(rtk)") {
+		t.Fatalf("Tokless-owned CLI RTK grant survived unwire: %s", raw)
+	}
+}
+
+func TestCursorPermissionsLegacyUnwireWithoutWire(t *testing.T) {
+	withoutWSL(t)
+	t.Run("rtk", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if !InstallCursorRtkHook() {
+			t.Fatal("failed to seed pre-existing RTK hook")
+		}
+		ide := `{"version":1,"terminalAllowlist":["rtk","foreign"]}`
+		cli := `{"permissions":{"allow":["Shell(rtk)","Shell(foreign)"]}}`
+		if err := util.WriteFile(cursorPermissionsFile(), ide); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), cli); err != nil {
+			t.Fatal(err)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("stash unexpectedly present before legacy unwire")
+		}
+		if !RemoveCursorRtkPermissions() {
+			t.Fatal("legacy RTK permission remove failed")
+		}
+		if HasCursorRtkPermissions() {
+			t.Fatal("legacy RTK grants survived unwire without prior wire")
+		}
+		gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+		gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		if !strings.Contains(gotIDE, "foreign") || strings.Contains(gotIDE, `"rtk"`) {
+			t.Fatalf("IDE RTK legacy unwire wrong: %s", gotIDE)
+		}
+		if !strings.Contains(gotCLI, "Shell(foreign)") || strings.Contains(gotCLI, "Shell(rtk)") {
+			t.Fatalf("CLI RTK legacy unwire wrong: %s", gotCLI)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("legacy unwire created a stash file")
+		}
+	})
+	t.Run("mcp", func(t *testing.T) {
+		util.SetHomeOverride(t.TempDir())
+		t.Cleanup(func() { util.SetHomeOverride("") })
+		if changed, _ := ConfigureCursorMcp("codegraph"); !changed {
+			t.Fatal("failed to seed pre-existing CodeGraph MCP entry")
+		}
+		ide := `{"version":1,"mcpAllowlist":["codegraph:*","foreign:*"]}`
+		cli := `{"permissions":{"allow":["Mcp(codegraph:*)","Shell(foreign)"]}}`
+		if err := util.WriteFile(cursorPermissionsFile(), ide); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(cursorCLIConfigFile(), cli); err != nil {
+			t.Fatal(err)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("stash unexpectedly present before legacy unwire")
+		}
+		if !RemoveCursorMcpPermissions("codegraph") {
+			t.Fatal("legacy MCP permission remove failed")
+		}
+		if HasCursorMcpPermissions("codegraph") {
+			t.Fatal("legacy MCP grants survived unwire without prior wire")
+		}
+		gotIDE, _ := util.ReadFileSafe(cursorPermissionsFile())
+		gotCLI, _ := util.ReadFileSafe(cursorCLIConfigFile())
+		if !strings.Contains(gotIDE, "foreign:*") || strings.Contains(gotIDE, `"codegraph:*"`) {
+			t.Fatalf("IDE MCP legacy unwire wrong: %s", gotIDE)
+		}
+		if !strings.Contains(gotCLI, "Shell(foreign)") || strings.Contains(gotCLI, "Mcp(codegraph:*)") {
+			t.Fatalf("CLI MCP legacy unwire wrong: %s", gotCLI)
+		}
+		if util.Exists(cursorPermissionStashPath()) {
+			t.Fatal("legacy unwire created a stash file")
+		}
+	})
+}
+
+func TestCursorPermissionsNewBridgeSurfacePreservesUserGrant(t *testing.T) {
+	skipOnWindows(t)
+	root := t.TempDir()
+	linuxHome := filepath.Join(root, "linux-home")
+	windowsHome := filepath.Join(root, "windows-home")
+	util.SetHomeOverride(linuxHome)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	t.Setenv("WSL_INTEROP", "1")
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "")
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"cmd.exe": "printf '%s\\n' 'C:\\\\Users\\\\CursorUser'",
+		"wslpath": "printf '%s\\n' '" + windowsHome + "'",
+	} {
+		if err := os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor", "Cursor.exe"), []byte("cursor"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	winPerm := filepath.Join(windowsHome, ".cursor", "permissions.json")
+	linuxPerm := filepath.Join(linuxHome, ".cursor", "permissions.json")
+	cliFile := filepath.Join(linuxHome, ".cursor", "cli-config.json")
+	if !InstallCursorRtkHook() {
+		t.Fatal("failed to install RTK hook")
+	}
+	if !ConfigureCursorRtkPermissions() {
+		t.Fatal("fresh RTK permission wire failed")
+	}
+	userGrant := `{"version":1,"terminalAllowlist":["rtk","foreign"]}`
+	if err := util.WriteFile(winPerm, userGrant); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "1")
+	if !InstallCursorRtkHook() {
+		t.Fatal("failed to install bridged RTK hook")
+	}
+	if !ConfigureCursorRtkPermissions() {
+		t.Fatal("rewire after enabling bridge failed")
+	}
+	stash, ok := loadCursorPermissionStash()
+	if !ok {
+		t.Fatal("permission stash missing after rewire")
+	}
+	winKey := (cursorPermissionSpec{winPerm, "terminalAllowlist", "rtk", false}).stashKey()
+	owned, recorded := stash.Owned[winKey]
+	if !recorded {
+		t.Fatalf("new Windows surface not recorded after rewire: %+v", stash.Owned)
+	}
+	if owned {
+		t.Fatal("new Windows surface adopted pre-existing user grant after earlier wire")
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("WSL RTK permission remove failed")
+	}
+	if raw, _ := util.ReadFileSafe(winPerm); raw != userGrant {
+		t.Fatalf("pre-existing Windows RTK grant changed: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(linuxPerm); strings.Contains(raw, `"rtk"`) {
+		t.Fatalf("Tokless-owned Linux RTK grant survived unwire: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(cliFile); strings.Contains(raw, "Shell(rtk)") {
+		t.Fatalf("Tokless-owned CLI RTK grant survived unwire: %s", raw)
+	}
+}
+
+// After the WSL bridge is enabled later, a permission failure during rewire
+// must not remove the native MCP entry that was already working.
+func TestCursorMcpAdapterBridgePermissionFailureKeepsNativeEntry(t *testing.T) {
+	skipOnWindows(t)
+	root := t.TempDir()
+	linuxHome := filepath.Join(root, "linux-home")
+	windowsHome := filepath.Join(root, "windows-home")
+	util.SetHomeOverride(linuxHome)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	t.Setenv("WSL_INTEROP", "1")
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "")
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"cmd.exe": "printf '%s\\n' 'C:\\\\Users\\\\CursorUser'",
+		"wslpath": "printf '%s\\n' '" + windowsHome + "'",
+	} {
+		if err := os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor", "Cursor.exe"), []byte("cursor"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureCursorMcp("codegraph"); !changed || !CursorMcpHas("codegraph") {
+		t.Fatal("native cursor MCP entry not configured")
+	}
+	nativeMcp := filepath.Join(linuxHome, ".cursor", "mcp.json")
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "1")
+	// Malformed native permissions make the permission step fail after the
+	// MCP entry has been written for the new bridged surface set.
+	if err := util.WriteFile(filepath.Join(linuxHome, ".cursor", "permissions.json"), "{"); err != nil {
+		t.Fatal(err)
+	}
+	_ = cursorMcpAdapter.configure(core.McpRequest{ToolID: "codegraph"})
+	raw, _ := util.ReadFileSafe(nativeMcp)
+	if !strings.Contains(raw, "codegraph") {
+		t.Fatalf("native cursor MCP entry removed after permission failure:\n%s", raw)
+	}
+}
+
+func TestCursorPermissionsBridgeEnabledBeforeUnwirePreservesUserGrant(t *testing.T) {
+	skipOnWindows(t)
+	root := t.TempDir()
+	linuxHome := filepath.Join(root, "linux-home")
+	windowsHome := filepath.Join(root, "windows-home")
+	util.SetHomeOverride(linuxHome)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	t.Setenv("WSL_INTEROP", "1")
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "")
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"cmd.exe": "printf '%s\\n' 'C:\\\\Users\\\\CursorUser'",
+		"wslpath": "printf '%s\\n' '" + windowsHome + "'",
+	} {
+		if err := os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(windowsHome, "AppData", "Local", "Programs", "cursor", "Cursor.exe"), []byte("cursor"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	winPerm := filepath.Join(windowsHome, ".cursor", "permissions.json")
+	linuxPerm := filepath.Join(linuxHome, ".cursor", "permissions.json")
+	cliFile := filepath.Join(linuxHome, ".cursor", "cli-config.json")
+	if !InstallCursorRtkHook() {
+		t.Fatal("failed to install RTK hook")
+	}
+	if !ConfigureCursorRtkPermissions() {
+		t.Fatal("fresh RTK permission wire failed")
+	}
+	userGrant := `{"version":1,"terminalAllowlist":["rtk","foreign"]}`
+	if err := util.WriteFile(winPerm, userGrant); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKLESS_CURSOR_WINDOWS_BRIDGE", "1")
+	if !InstallCursorRtkHook() {
+		t.Fatal("failed to install bridged RTK hook")
+	}
+	if !RemoveCursorRtkPermissions() {
+		t.Fatal("WSL RTK permission remove failed")
+	}
+	if raw, _ := util.ReadFileSafe(winPerm); raw != userGrant {
+		t.Fatalf("pre-existing Windows RTK grant changed on unwire: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(linuxPerm); strings.Contains(raw, `"rtk"`) {
+		t.Fatalf("Tokless-owned Linux RTK grant survived unwire: %s", raw)
+	}
+	if raw, _ := util.ReadFileSafe(cliFile); strings.Contains(raw, "Shell(rtk)") {
+		t.Fatalf("Tokless-owned CLI RTK grant survived unwire: %s", raw)
 	}
 }

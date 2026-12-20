@@ -972,15 +972,20 @@ var cursorMcpAdapter = agentMcpAdapter{
 	id:    "cursor",
 	owned: cursorMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
+		hadMcp := CursorMcpHasAny(req.ToolID)
+		hadOwned := cursorMcpOwned(req.ToolID)
 		changed, file := ConfigureCursorMcp(req.ToolID)
-		if ConfigureCursorMcpPermissions(req.ToolID) {
+		if ConfigureCursorMcpPermissionsWithAdoption(req.ToolID, hadMcp) {
 			changed = true
+		} else if !hadOwned {
+			RemoveCursorMcp(req.ToolID)
 		}
 		return core.McpReply{Changed: changed, File: file}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
+		hadMcp := CursorMcpHasAny(req.ToolID)
 		removed := RemoveCursorMcp(req.ToolID)
-		if RemoveCursorMcpPermissions(req.ToolID) {
+		if RemoveCursorMcpPermissionsWithAdoption(req.ToolID, hadMcp) {
 			removed = true
 		}
 		return core.McpReply{Changed: removed, File: CursorMcpConfigPath()}
