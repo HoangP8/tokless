@@ -636,11 +636,14 @@ func TestDoctorAgentRowsSelectedInstructionNotConfiguredShowsNotConfigured(t *te
 		t.Fatal(err)
 	}
 	rows := strings.Join(doctorAgentRows(agentReport{id: "amp", label: "Amp", installed: true}), "\n")
-	if !strings.Contains(rows, "Ponytail (status unavailable)") || !strings.Contains(rows, "Caveman (status unavailable)") {
-		t.Fatalf("instruction-only tools without verification must report unavailable, not false negative: %s", rows)
+	// Amp has VerifyFor for every instruction tool, so an unwired amp is
+	// verifiably not configured; "status unavailable" is only for agents
+	// with no verifier, which amp no longer is.
+	if !strings.Contains(rows, "Ponytail (not configured)") || !strings.Contains(rows, "Caveman (not configured)") {
+		t.Fatalf("verifiable unwired instruction tools must report not configured: %s", rows)
 	}
-	if strings.Contains(rows, "Ponytail (not configured)") || strings.Contains(rows, "Caveman (not configured)") {
-		t.Fatalf("missing VerifyFor must not report not configured: %s", rows)
+	if strings.Contains(rows, "(status unavailable)") {
+		t.Fatalf("amp instruction status is verifiable, must not report unavailable: %s", rows)
 	}
 	if strings.Contains(rows, util.Sym.Check+" instructions") {
 		t.Fatalf("unwired instruction branch should not show success: %s", rows)

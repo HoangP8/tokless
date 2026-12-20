@@ -18,8 +18,9 @@ var ensureUVTimeout = 3 * time.Minute
 // uvInstallCmd runs the official uv standalone installer.
 var uvInstallCmd = func(ctx context.Context, name string, args []string) error {
 	c := exec.CommandContext(ctx, name, args...)
+	HideWindow(c)
 	c.Env = os.Environ() // inherit proxies for corporate networks
-	out, err := c.CombinedOutput()
+	out, err := CappedCombinedOutput(c)
 	if err != nil {
 		if len(out) == 0 {
 			return err

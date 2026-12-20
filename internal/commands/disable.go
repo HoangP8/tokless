@@ -219,12 +219,7 @@ func disableImpl(opts InitOptions, removeTools bool, verb string) int {
 		_ = util.WithSilencedLogs(func() error {
 			for _, tool := range tools {
 				if unwire, ok := tool.UnwireFor[id]; ok && !opts.DryRun {
-					wasWired := false
-					if verify, exists := tool.VerifyFor[id]; exists && tool.ID != "headroom" {
-						if current := verify(); current != nil {
-							wasWired = *current
-						}
-					}
+					wasWired := tool.ID != "headroom" && preWired(tool, id)
 					ok, err := unwire(core.RunOpts{DryRun: opts.DryRun})
 					if err != nil || (!ok && wasWired) {
 						unwireFailed = true
@@ -264,6 +259,13 @@ func disableImpl(opts InitOptions, removeTools bool, verb string) int {
 		toolLabels[i] = t.Label
 	}
 	util.L.Raw("")
+	if opts.DryRun {
+		if opts.Uninstall {
+			verb = "[dry-run] Would uninstall"
+		} else {
+			verb = "[dry-run] Would disable"
+		}
+	}
 	util.L.Raw("  " + util.C.Green(util.Sym.Check) + " " + verb + " " + util.C.Bold(joinComma(toolLabels)) +
 		util.C.Gray(" from ") + util.C.Bold(joinComma(labels)) + ".")
 	util.L.Raw("")

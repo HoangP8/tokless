@@ -124,28 +124,42 @@ func ConfigureOpenCodeMcp(toolID string) (bool, string) {
 }
 
 func ConfigureOpenCodeMcpV1(toolID string) (changed bool, file string) {
+	changed, file, _ = ConfigureOpenCodeMcpV1Safe(toolID)
+	return changed, file
+}
+
+// ConfigureOpenCodeMcpV1Safe is ConfigureOpenCodeMcpV1 with the foreign-entry
+// refusal surfaced as an error, matching Amp/Codex/Grok.
+func ConfigureOpenCodeMcpV1Safe(toolID string) (changed bool, file string, err error) {
 	p := util.OpenCodePathsResolved()
 	return configureOpenCodeMcp(toolID, p.Config, false)
 }
 
 func ConfigureOpenCodeMcpV2(toolID string) (changed bool, file string) {
+	changed, file, _ = ConfigureOpenCodeMcpV2Safe(toolID)
+	return changed, file
+}
+
+// ConfigureOpenCodeMcpV2Safe is ConfigureOpenCodeMcpV2 with the foreign-entry
+// refusal surfaced as an error, matching Amp/Codex/Grok.
+func ConfigureOpenCodeMcpV2Safe(toolID string) (changed bool, file string, err error) {
 	p := util.OpenCodePathsV2()
 	return configureOpenCodeMcp(toolID, p.Config, true)
 }
 
-func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path string) {
+func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path string, err error) {
 	path = file
 	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
-		return false, path
+		return false, path, nil
 	}
 	raw, exists := util.ReadFileSafe(path)
 	if !exists && util.Exists(path) {
-		return false, path
+		return false, path, nil
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
-			return false, path
+			return false, path, nil
 		}
 		cfg = util.NewOrderedMap()
 	}
@@ -155,7 +169,7 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 	mcp, ok := mapChild(cfg, "mcp")
 	if !ok {
 		if _, exists := cfg.Get("mcp"); exists {
-			return false, path
+			return false, path, nil
 		}
 		mcp = util.NewOrderedMap()
 		cfg.Set("mcp", mcp)
@@ -165,7 +179,7 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 		parent, ok = mapChild(mcp, "servers")
 		if !ok {
 			if _, exists := mcp.Get("servers"); exists {
-				return false, path
+				return false, path, nil
 			}
 			parent = util.NewOrderedMap()
 			mcp.Set("servers", parent)
@@ -174,7 +188,10 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 	command := openCodeMcpCommand(openCodeAgentID(v2), toolID)
 	if entry, has := parent.Get(toolID); has {
 		if em, isMap := entry.(*util.OrderedMap); isMap && openCodeMcpEntryEnabled(em) && openCodeMcpEntryCommandMatches(em, command) {
-			return false, path
+			return false, path, nil
+		}
+		if cmd := mcpEntryCommand(entry); !mcpEntryOwnedIn(parent, toolID) && !openCodeOutdatedMcpCommand(toolID, cmd) {
+			return false, path, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 		}
 	}
 	entry := util.NewOrderedMap()
@@ -187,9 +204,24 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 	}
 	parent.Set(toolID, entry)
 	if err := util.WriteJSONC(path, raw, cfg); err != nil {
-		return false, path
+		return false, path, nil
 	}
-	return true, path
+	return true, path, nil
+}
+
+// openCodeOutdatedMcpCommand reports the direct (pre-run-mcp) server command
+// older tokless versions wrote, so configure still heals those entries
+// instead of refusing them as foreign.
+func openCodeOutdatedMcpCommand(toolID string, command []string) bool {
+	switch toolID {
+	case "context-mode":
+		return len(command) == 2 && kiloCommandBase(command[0]) == "context-mode" && command[1] == "serve"
+	case "codegraph":
+		return kiloCodegraphServer(command)
+	case "projectmem":
+		return kiloProjectmemServer(command)
+	}
+	return false
 }
 
 func ensureOpenCodeEnabledProvider(path, provider string) (changed, ok bool) {
@@ -1133,6 +1165,7 @@ func OpenCodeMajorVersion(bin string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), util.BinaryHealthyTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--version")
+	util.HideWindow(cmd)
 	cmd.WaitDelay = time.Second
 	out, err := util.CappedOutput(cmd)
 	if err != nil {

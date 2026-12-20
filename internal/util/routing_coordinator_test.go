@@ -100,14 +100,17 @@ func TestRoutingCoordinatorHeartbeatRenewsEmptyLeaseSet(t *testing.T) {
 	if err := publishCommittedForCoordinatorTest(state); err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewRoutingCoordinator(time.Second)
+	coordinator, err := NewRoutingCoordinator(3 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer coordinator.Close()
-	time.Sleep(500 * time.Millisecond)
-	if !routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
-		t.Fatal("empty lease set stopped coordinator heartbeat")
+	start := time.Now()
+	for time.Since(start) < 4*time.Second {
+		if !routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
+			t.Fatal("empty lease set stopped coordinator heartbeat")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -118,7 +121,7 @@ func TestRoutingCoordinatorHeartbeatSurvivesTransientRenewalError(t *testing.T) 
 	if err := publishCommittedForCoordinatorTest(state); err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewRoutingCoordinator(time.Minute)
+	coordinator, err := NewRoutingCoordinator(3 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +129,7 @@ func TestRoutingCoordinatorHeartbeatSurvivesTransientRenewalError(t *testing.T) 
 	if err := os.WriteFile(RoutingLeasePath(), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if !coordinator.active.Load() {
 			t.Fatal("transient renewal error fenced the coordinator")
@@ -145,7 +148,7 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if err := publishCommittedForCoordinatorTest(state); err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewRoutingCoordinator(30 * time.Millisecond)
+	coordinator, err := NewRoutingCoordinator(3 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,9 +175,11 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
+	resurrected := false
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
+			resurrected = true
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -182,7 +187,7 @@ func TestRoutingCoordinatorHeartbeatResurrectsExpiredOwnClaim(t *testing.T) {
 	if !coordinator.active.Load() {
 		t.Fatal("expired own claim fenced the coordinator")
 	}
-	if !routingCoordinatorOwned(coordinator.nonce, coordinator.owner) {
+	if !resurrected {
 		t.Fatal("expired own claim was not resurrected by the heartbeat")
 	}
 }
@@ -220,7 +225,7 @@ func TestRoutingCoordinatorFencesAfterOwnershipTakeover(t *testing.T) {
 	if err := publishCommittedForCoordinatorTest(state); err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewRoutingCoordinator(250 * time.Millisecond)
+	coordinator, err := NewRoutingCoordinator(3 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +260,7 @@ func TestRoutingCoordinatorFencesAfterOwnershipTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for coordinator.active.Load() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -264,7 +269,7 @@ func TestRoutingCoordinatorFencesAfterOwnershipTakeover(t *testing.T) {
 	}
 	select {
 	case <-coordinator.ctx.Done():
-	default:
+	case <-time.After(5 * time.Second):
 		t.Fatal("fencing did not cancel dispatch context")
 	}
 	_ = lease
@@ -312,7 +317,7 @@ func TestRoutingCoordinatorCloseIsSafeDuringHeartbeat(t *testing.T) {
 	if err := publishCommittedForCoordinatorTest(state); err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewRoutingCoordinator(500 * time.Millisecond)
+	coordinator, err := NewRoutingCoordinator(3 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

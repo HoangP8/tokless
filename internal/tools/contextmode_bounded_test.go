@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/HoangP8/tokless/internal/agents"
@@ -246,7 +247,7 @@ func TestContextModeLooseVsStrictVerify(t *testing.T) {
 	}
 	// ...but sees a stale tokless-owned one.
 	spawn := util.PickMcpSpawn("context-mode")
-	if err := util.WriteFile(path, `{"mcp":{"context-mode":{"type":"local","command":["`+spawn.Command+`","run-mcp","--context-mode"],"enabled":true}}}`); err != nil {
+	if err := util.WriteFile(path, `{"mcp":{"context-mode":{"type":"local","command":[`+strconv.Quote(spawn.Command)+`,"run-mcp","--context-mode"],"enabled":true}}}`); err != nil {
 		t.Fatal(err)
 	}
 	if !ctxWiredAnyOpenCode() {

@@ -44,7 +44,7 @@ func ctxDetectNeedsCLI() bool {
 
 func CtxOpenCodePinStale(latest string) bool {
 	for _, v2 := range []bool{false, true} {
-		if !HasOwner(ctxOpenCodeAgentID(v2), "context-mode") {
+		if !HasOwnerSection(ctxOpenCodeAgentID(v2), "context-mode") {
 			continue
 		}
 		for _, s := range agents.OpenCodePluginSpecs(v2, ctxPluginPkg) {
@@ -70,7 +70,7 @@ func CtxOpenCodeMigrateStale() bool {
 
 func CtxOpenCodeHideStale() bool {
 	for _, v2 := range []bool{false, true} {
-		if HasOwner(ctxOpenCodeAgentID(v2), "context-mode") &&
+		if HasOwnerSection(ctxOpenCodeAgentID(v2), "context-mode") &&
 			len(agents.OpenCodePluginSpecs(v2, ctxPluginPkg)) > 0 &&
 			agents.OpenCodeHidingMissing(v2, agents.OpenCodeHiddenCtxTools) {
 			return true
@@ -82,7 +82,7 @@ func CtxOpenCodeHideStale() bool {
 func CtxToolPermsStale() bool {
 	on := func(id string) bool {
 		a := core.GetAgent(id)
-		return a != nil && a.Detect().Installed && HasOwner(id, "context-mode")
+		return a != nil && a.Detect().Installed && HasOwnerSection(id, "context-mode")
 	}
 	return (on("claude") && ctxWiredAnyClaude() && agents.ClaudeMcpAllowMissing("context-mode")) ||
 		(on("droid") && agents.DroidMcpHas("context-mode") && agents.DroidEnabledToolsMissing("context-mode"))
@@ -97,7 +97,7 @@ var ctxMcpHarnesses = []string{"claude", "codex", "cursor", "antigravity", "copi
 func CtxSpawnStale() bool {
 	for _, id := range ctxMcpHarnesses {
 		a := core.GetAgent(id)
-		if a == nil || !a.Detect().Installed || !HasOwner(id, "context-mode") {
+		if a == nil || !a.Detect().Installed || !HasOwnerSection(id, "context-mode") {
 			continue
 		}
 		if mcpHas(id, "context-mode", true) && !mcpHas(id, "context-mode", false) {
@@ -160,6 +160,11 @@ func ctxGateCLI(wires map[string]core.AgentFn) map[string]core.AgentFn {
 		}
 	}
 	return wires
+}
+
+func ctxUsable() bool {
+	rt, err := util.ResolveContextMode()
+	return err == nil && !rt.Degraded
 }
 
 func ctxEnsureInstalled(opts core.RunOpts) (bool, error) {
@@ -293,7 +298,11 @@ func ctxWireOpenCodeShape(opts core.RunOpts, v2 bool) (bool, error) {
 		util.L.Err("couldn't write context-mode plugin to OpenCode config: " + err.Error())
 		return false, err
 	}
-	WriteOwner(ctxOpenCodeAgentID(v2), "context-mode")
+	if !WriteOwner(ctxOpenCodeAgentID(v2), "context-mode") && !HasOwner(ctxOpenCodeAgentID(v2), "context-mode") {
+		// Ownerless partial wire would be unverifiable and unwirable: roll back.
+		_, _ = agents.RemoveOpenCodePluginHiding(v2, ctxPluginPkg, agents.OpenCodeHiddenCtxTools)
+		return false, nil
+	}
 	return ctxVerifyOpenCodeShape(v2), nil
 }
 
@@ -451,11 +460,16 @@ func cleanupWorkspaceCodexContextModeMcp(activeCodexDir string) {
 
 func cleanupCodexContextModeHooksInDir(dir string) {
 	hooksPath := filepath.Join(dir, "hooks.json")
-	if !util.Exists(hooksPath) {
+	raw, ok := util.ReadFileSafe(hooksPath)
+	if !ok {
 		return
 	}
-	raw, _ := util.ReadFileSafe(hooksPath)
-	next := removeCodexContextModeHooks(loadOrdered(hooksPath))
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		// Invalid or unreadable config is not ours to delete.
+		return
+	}
+	next := removeCodexContextModeHooks(cfg)
 	if next.Len() == 0 {
 		_ = os.Remove(hooksPath)
 		return
@@ -511,7 +525,13 @@ func ctxUnwireOpenCodeShape(opts core.RunOpts, v2 bool) (bool, error) {
 		return true, nil
 	}
 	id := ctxOpenCodeAgentID(v2)
-	if !HasOwner(id, "context-mode") {
+	if !HasOwnerSection(id, "context-mode") {
+		if ctxVerifyOpenCodeShape(v2) && !agents.OpenCodeHidingMissing(v2, agents.OpenCodeHiddenCtxTools) {
+			// Partial wire from before owner-gating: pinned spec + tokless
+			// deny-hiding is our shape; remove it instead of orphaning.
+			_, err := agents.RemoveOpenCodePluginHiding(v2, ctxPluginPkg, agents.OpenCodeHiddenCtxTools)
+			return err == nil, err
+		}
 		_, err := agents.RemoveOpenCodeToklessMcp(v2, ctxPluginPkg)
 		return err == nil, err
 	}
@@ -630,7 +650,7 @@ func ctxWiredAnyClaude() bool {
 }
 
 func ctxWiredAnyOpenCodeShape(v2 bool) bool {
-	owned := HasOwner(ctxOpenCodeAgentID(v2), "context-mode") && len(agents.OpenCodePluginSpecs(v2, ctxPluginPkg)) > 0
+	owned := HasOwnerSection(ctxOpenCodeAgentID(v2), "context-mode") && len(agents.OpenCodePluginSpecs(v2, ctxPluginPkg)) > 0
 	return owned || agents.OpenCodeToklessMcpHas(v2, ctxPluginPkg)
 }
 
@@ -833,6 +853,7 @@ var contextMode = &core.ToolManifest{
 	InstallHint: "npm i -g context-mode",
 	Channel:     core.ChannelNpm,
 	Install:     ctxEnsureInstalled,
+	Usable:      ctxUsable,
 	WireFor: ctxGateCLI(map[string]core.AgentFn{
 		"claude":    ctxWireClaude,
 		"opencode":  ctxWireOpenCode,
@@ -952,6 +973,7 @@ var contextMode = &core.ToolManifest{
 			return core.BoolPtr(mcpHas("zcode", "context-mode", false) && HasOwner("zcode", "context-mode"))
 		},
 	},
+	OwnedFor: mcpOwnedFor("context-mode"),
 	WiredAnyFor: map[string]core.VerifyFn{
 		"claude":    func() *bool { return core.BoolPtr(ctxWiredAnyClaude()) },
 		"opencode":  func() *bool { return core.BoolPtr(ctxWiredAnyOpenCode()) },

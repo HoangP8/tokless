@@ -33,6 +33,7 @@ func ClaudeMcpOwned(toolID string, existing any) bool {
 	if ok && toolID == "codegraph" && util.BunOnlyUnix() {
 		return bareCodegraphEntry(em)
 	}
+	// Codegraph stays exact-only by design (see TestClaudeMcpCodegraphExactOnly).
 	if !ok || (toolID != "context-mode" && toolID != "projectmem") {
 		return false
 	}
@@ -48,39 +49,36 @@ func ClaudeMcpOwned(toolID string, existing any) bool {
 
 // claudeMcpLoad parses ~/.claude.json and returns its mcpServers map (created in
 // memory when absent). A non-empty reason means tokless must not rewrite the file.
-func claudeMcpLoad() (cfg, servers *util.OrderedMap, reason string) {
+func claudeMcpLoad() (raw string, cfg, servers *util.OrderedMap, reason string) {
 	file := util.ClaudeCodePaths().GlobalJSON
 	raw, exists := util.ReadFileSafe(file)
-	switch {
-	case !exists && util.Exists(file):
-		return nil, nil, "~/.claude.json is unreadable"
-	case util.HasJSONCComments(raw):
-		return nil, nil, "~/.claude.json has comments; tokless will not rewrite it"
+	if !exists && util.Exists(file) {
+		return raw, nil, nil, "~/.claude.json is unreadable"
 	}
 	cfg = util.TryParseJsonc(raw)
 	if cfg == nil && strings.TrimSpace(raw) != "" {
-		return nil, nil, "~/.claude.json is not valid JSON"
+		return raw, nil, nil, "~/.claude.json is not valid JSON"
 	}
 	if cfg == nil {
 		cfg = util.NewOrderedMap()
 	} else if strings.TrimSpace(raw) == "null" { // parses to a map with no storage
-		return nil, nil, "~/.claude.json is not a JSON object"
+		return raw, nil, nil, "~/.claude.json is not a JSON object"
 	}
 	servers, ok := mapChild(cfg, "mcpServers")
 	if !ok {
 		if _, has := cfg.Get("mcpServers"); has {
-			return nil, nil, "mcpServers in ~/.claude.json is not an object"
+			return raw, nil, nil, "mcpServers in ~/.claude.json is not an object"
 		}
 		servers = util.NewOrderedMap()
 		cfg.Set("mcpServers", servers)
 	}
-	return cfg, servers, ""
+	return raw, cfg, servers, ""
 }
 
 // ClaudeMcpRefusal returns "" when ConfigureClaudeMcp(toolID) would write or no-op,
 // else a one-line reason it refuses.
 func ClaudeMcpRefusal(toolID string) string {
-	_, servers, reason := claudeMcpLoad()
+	_, _, servers, reason := claudeMcpLoad()
 	if reason != "" {
 		return reason
 	}
@@ -96,7 +94,7 @@ func ClaudeMcpRefusal(toolID string) string {
 		}
 	}
 	what := "is not a tokless-managed entry"
-	if kiloIsToklessCommand(cmd) {
+	if util.IsToklessBinary(cmd) {
 		what = "uses the tokless command with an unrecognised shape"
 	}
 	return "existing mcpServers." + toolID + " " + what + " (command=" + cmd + "); run `claude mcp remove " + toolID + "` (user scope) then `tokless`"
@@ -106,7 +104,7 @@ func ClaudeMcpRefusal(toolID string) string {
 func ConfigureClaudeMcp(toolID string) (changed bool, file string) {
 	p := util.ClaudeCodePaths()
 	_ = util.EnsureDir(p.Dir)
-	cfg, servers, reason := claudeMcpLoad()
+	raw, cfg, servers, reason := claudeMcpLoad()
 	if reason != "" {
 		return false, p.GlobalJSON
 	}
@@ -130,7 +128,7 @@ func ConfigureClaudeMcp(toolID string) (changed bool, file string) {
 	default:
 		return false, p.GlobalJSON
 	}
-	if err := util.WriteFile(p.GlobalJSON, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(p.GlobalJSON, raw, cfg); err != nil {
 		return false, p.GlobalJSON
 	}
 	AllowClaudeMcpTool(toolID)
@@ -175,23 +173,34 @@ func claudeMcpToolNames(toolID string) []string {
 // are no-ops and Copilot IDE checks report the state wiring would leave, so verification skips them.
 var ProjectLocalDisabled bool
 
-func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
+// claudeProjectLocalSettings returns the project-local settings path, refusing
+// symlinked directories or leaves that would escape the project.
+func claudeProjectLocalSettings() (string, bool) {
 	if ProjectLocalDisabled {
-		return
+		return "", false
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
+		return "", false
+	}
+	settingsFile, ok := util.SafeProjectPath(cwd, filepath.Join(".claude", "settings.local.json"))
+	if !ok {
+		return "", false
+	}
+	if err := util.EnsureDir(filepath.Dir(settingsFile)); err != nil {
+		return "", false
+	}
+	return settingsFile, true
+}
+
+func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
+	settingsFile, ok := claudeProjectLocalSettings()
+	if !ok {
 		return
 	}
-	dir := filepath.Join(cwd, ".claude")
-	_ = util.EnsureDir(dir)
-	settingsFile := filepath.Join(dir, "settings.local.json")
 
 	raw, exists := util.ReadFileSafe(settingsFile)
 	if !exists && util.Exists(settingsFile) {
-		return
-	}
-	if util.HasJSONCComments(raw) {
 		return
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -224,7 +233,9 @@ func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
 		}
 	}
 	beforeWildcard := len(allow)
-	allow = removeClaudeContextModeWildcard(allow)
+	if toolID == "context-mode" {
+		allow = removeClaudeContextModeWildcard(allow)
+	}
 	wildcardRemoved := len(allow) != beforeWildcard
 	before := len(allow)
 	allow = removeClaudeMcpToolEntries(allow, toolID)
@@ -249,7 +260,7 @@ func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
 	}
 	perms.Set("allow", allow)
 	cfg.Set("permissions", perms)
-	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(settingsFile, raw, cfg)
 }
 
 // AllowClaudeMcpTool auto-approves managed MCP tools.
@@ -257,9 +268,6 @@ func AllowClaudeMcpTool(toolID string) {
 	p := util.ClaudeCodePaths()
 	raw, exists := util.ReadFileSafe(p.Settings)
 	if !exists && util.Exists(p.Settings) {
-		return
-	}
-	if util.HasJSONCComments(raw) {
 		return
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -286,7 +294,9 @@ func AllowClaudeMcpTool(toolID string) {
 		allow = a
 	}
 	beforeWildcard := len(allow)
-	allow = removeClaudeContextModeWildcard(allow)
+	if toolID == "context-mode" {
+		allow = removeClaudeContextModeWildcard(allow)
+	}
 	wildcardChanged := len(allow) != beforeWildcard
 	before := len(allow)
 	allow = removeClaudeMcpToolEntries(allow, toolID)
@@ -309,13 +319,13 @@ func AllowClaudeMcpTool(toolID string) {
 	}
 	perms.Set("allow", allow)
 	cfg.Set("permissions", perms)
-	_ = util.WriteFile(p.Settings, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(p.Settings, raw, cfg)
 }
 
 // ClaudeMcpAllowMissing reports a managed tool missing from permissions.allow; unparseable settings report false.
 func ClaudeMcpAllowMissing(toolID string) bool {
 	raw, ok := util.ReadFileSafe(util.ClaudeCodePaths().Settings)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -357,12 +367,16 @@ func removeClaudeContextModeWildcard(entries []any) []any {
 	return kept
 }
 
-// removeClaudeMcpToolEntries drops mcp__<toolID>__* so a rewire resets the allow list.
+// removeClaudeMcpToolEntries drops only canonical managed entries; user
+// custom mcp__<tool>__* grants are preserved.
 func removeClaudeMcpToolEntries(entries []any, toolID string) []any {
-	prefix := "mcp__" + toolID + "__"
+	wants := map[string]bool{}
+	for _, e := range claudeMcpPermissionEntries(toolID) {
+		wants[e] = true
+	}
 	kept := entries[:0]
 	for _, entry := range entries {
-		if s, ok := entry.(string); ok && strings.HasPrefix(s, prefix) {
+		if s, ok := entry.(string); ok && wants[s] {
 			continue
 		}
 		kept = append(kept, entry)
@@ -370,13 +384,76 @@ func removeClaudeMcpToolEntries(entries []any, toolID string) []any {
 	return kept
 }
 
+// DisallowClaudeMcpToolProjectLocal removes canonical entries wire added to
+// project-local settings, preserving user entries; prunes empty scaffold.
+func DisallowClaudeMcpToolProjectLocal(toolID string) {
+	if ProjectLocalDisabled {
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	settingsFile := filepath.Join(cwd, ".claude", "settings.local.json")
+	raw, ok := util.ReadFileSafe(settingsFile)
+	if !ok || util.HasJSONCComments(raw) {
+		return
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return
+	}
+	perms, ok := mapChild(cfg, "permissions")
+	if !ok {
+		return
+	}
+	v, ok := perms.Get("allow")
+	if !ok {
+		return
+	}
+	allow, ok := v.([]any)
+	if !ok {
+		return
+	}
+	wants := map[string]bool{}
+	for _, e := range claudeMcpPermissionEntries(toolID) {
+		wants[e] = true
+	}
+	if toolID == "context-mode" {
+		wants["mcp__context-mode__.*"] = true
+	}
+	kept := make([]any, 0, len(allow))
+	changed := false
+	for _, x := range allow {
+		if s, ok := x.(string); ok && wants[s] {
+			changed = true
+			continue
+		}
+		kept = append(kept, x)
+	}
+	if !changed {
+		return
+	}
+	if len(kept) == 0 {
+		perms.Delete("allow")
+	} else {
+		perms.Set("allow", kept)
+	}
+	if perms.Len() == 0 {
+		cfg.Delete("permissions")
+	}
+	if cfg.Len() == 0 {
+		_ = os.Remove(settingsFile)
+		_ = os.Remove(filepath.Join(cwd, ".claude"))
+		return
+	}
+	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))
+}
+
 func DisallowClaudeMcpTool(toolID string) {
 	p := util.ClaudeCodePaths()
 	raw, ok := util.ReadFileSafe(p.Settings)
 	if !ok && util.Exists(p.Settings) {
-		return
-	}
-	if util.HasJSONCComments(raw) {
 		return
 	}
 	if !ok {
@@ -422,27 +499,18 @@ func DisallowClaudeMcpTool(toolID string) {
 		return
 	}
 	pm.Set("allow", kept)
-	_ = util.WriteFile(p.Settings, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(p.Settings, raw, cfg)
 }
 
 // AllowClaudeBashPatternProjectLocal adds a Bash(specifier) entry to project-local settings.
 func AllowClaudeBashPatternProjectLocal(pattern string) {
-	if ProjectLocalDisabled {
+	settingsFile, ok := claudeProjectLocalSettings()
+	if !ok {
 		return
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return
-	}
-	dir := filepath.Join(cwd, ".claude")
-	_ = util.EnsureDir(dir)
-	settingsFile := filepath.Join(dir, "settings.local.json")
 
 	raw, exists := util.ReadFileSafe(settingsFile)
 	if !exists && util.Exists(settingsFile) {
-		return
-	}
-	if util.HasJSONCComments(raw) {
 		return
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -476,7 +544,7 @@ func AllowClaudeBashPatternProjectLocal(pattern string) {
 	allow = append(allow, pattern)
 	perms.Set("allow", allow)
 	cfg.Set("permissions", perms)
-	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(settingsFile, raw, cfg)
 }
 
 // AllowClaudeBashPattern adds a Bash(specifier) entry to permissions.allow.
@@ -484,9 +552,6 @@ func AllowClaudeBashPattern(pattern string) {
 	p := util.ClaudeCodePaths()
 	raw, exists := util.ReadFileSafe(p.Settings)
 	if !exists && util.Exists(p.Settings) {
-		return
-	}
-	if util.HasJSONCComments(raw) {
 		return
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -508,7 +573,7 @@ func AllowClaudeBashPattern(pattern string) {
 	allow = append(allow, pattern)
 	perms.Set("allow", allow)
 	cfg.Set("permissions", perms)
-	_ = util.WriteFile(p.Settings, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(p.Settings, raw, cfg)
 }
 
 // DisallowClaudeBashPattern removes a Bash(specifier) entry from permissions.allow.
@@ -554,16 +619,13 @@ func DisallowClaudeBashPattern(pattern string) {
 	} else {
 		perms.Set("allow", out)
 	}
-	_ = util.WriteFile(p.Settings, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(p.Settings, raw, cfg)
 }
 
 func RemoveClaudeMcp(toolID string) bool {
 	p := util.ClaudeCodePaths()
 	removed := false
 	if raw, ok := util.ReadFileSafe(p.GlobalJSON); ok {
-		if util.HasJSONCComments(raw) {
-			return removed
-		}
 		if cfg := util.TryParseJsonc(raw); cfg != nil {
 			if servers, ok := cfg.Get("mcpServers"); ok {
 				if sm, ok := servers.(*util.OrderedMap); ok {
@@ -572,7 +634,7 @@ func RemoveClaudeMcp(toolID string) bool {
 							return removed
 						}
 						sm.Delete(toolID)
-						_ = util.WriteFile(p.GlobalJSON, util.StringifyJSON(cfg))
+						_ = util.WriteJSONC(p.GlobalJSON, raw, cfg)
 						removed = true
 					}
 				}
@@ -580,6 +642,7 @@ func RemoveClaudeMcp(toolID string) bool {
 		}
 	}
 	DisallowClaudeMcpTool(toolID)
+	DisallowClaudeMcpToolProjectLocal(toolID)
 	return removed
 }
 
@@ -608,9 +671,6 @@ func configureClaudeProxyLocked() (changed bool, file string) {
 	p := util.ClaudeCodePaths()
 	_ = util.EnsureDir(p.Dir)
 	raw, ok := util.ReadFileSafe(p.Settings)
-	if util.HasJSONCComments(raw) {
-		return false, p.Settings
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if ok {
@@ -647,7 +707,10 @@ func configureClaudeProxyLocked() (changed bool, file string) {
 	if !dirty {
 		return false, p.Settings
 	}
-	managed := util.StringifyJSON(cfg)
+	managed, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, p.Settings
+	}
 	stash := loadProxyRouteStashLocked(claudeByokStashAgent)
 	previousStash := cloneProxyRouteStash(stash)
 	entry := proxyRouteStashEntry{
@@ -694,9 +757,6 @@ func removeClaudeProxyLocked() bool {
 		if util.Exists(p.Settings) {
 			return false
 		}
-		return false
-	}
-	if util.HasJSONCComments(raw) {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)

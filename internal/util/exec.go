@@ -3,10 +3,12 @@ package util
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ExecResult mirrors the TS { code, stdout, stderr } shape.
@@ -25,9 +27,64 @@ type RunOptions struct {
 	Ctx     context.Context
 }
 
+// maxCaptureBytes bounds each captured stream. A chatty or hung child
+// (npm install spew, a server printing in a loop) must not OOM the parent;
+// output past the cap is drained and discarded so the child never blocks
+// on a full pipe, and a truncation marker is appended.
+const maxCaptureBytes = 10 << 20 // 10 MiB
+
+// CappedBuffer holds at most maxCaptureBytes of a child's output.
+type CappedBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *CappedBuffer) Write(p []byte) (int, error) {
+	if room := maxCaptureBytes - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			b.buf.Write(p[:room])
+			b.truncated = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil // always consume: draining prevents pipe deadlock
+}
+
+func (b *CappedBuffer) String() string {
+	if b.truncated {
+		return b.buf.String() + fmt.Sprintf("\n[tokless: output truncated at %d MiB]", maxCaptureBytes>>20)
+	}
+	return b.buf.String()
+}
+
+// CappedOutput is exec.Cmd.Output with stdout capped at maxCaptureBytes.
+// Stderr discarded; ExitError.Stderr not set.
+func CappedOutput(c *exec.Cmd) ([]byte, error) {
+	var out CappedBuffer
+	c.Stdout = &out
+	err := c.Run()
+	return []byte(out.String()), err
+}
+
+// CappedCombinedOutput is exec.Cmd.CombinedOutput with output capped at maxCaptureBytes.
+func CappedCombinedOutput(c *exec.Cmd) ([]byte, error) {
+	var out CappedBuffer
+	c.Stdout, c.Stderr = &out, &out
+	err := c.Run()
+	return []byte(out.String()), err
+}
+
 // Run executes a command; Capture pipes stdio, Quiet discards it, else inherit.
 func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	c := exec.Command(cmd, args...)
+	if opts.Capture || opts.Quiet {
+		// Piped/discarded spawn: no console window. Inherit mode is a
+		// foreground command the user watches, so it stays visible.
+		HideWindow(c)
+	}
 	if opts.Ctx != nil {
 		prepareCommandForTreeKill(c)
 	}
@@ -37,7 +94,7 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	if opts.Env != nil {
 		c.Env = append(os.Environ(), opts.Env...)
 	}
-	var outBuf, errBuf bytes.Buffer
+	var outBuf, errBuf CappedBuffer
 	if opts.Capture {
 		c.Stdout = &outBuf
 		c.Stderr = &errBuf
@@ -64,6 +121,13 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	return res
 }
 
+// PrepareCommandForTreeKill puts c in its own process group (unix) so
+// KillProcessTree can reap grandchildren, e.g. behind cmd /c shims.
+func PrepareCommandForTreeKill(c *exec.Cmd) { prepareCommandForTreeKill(c) }
+
+// KillProcessTree force-kills c and its descendants.
+func KillProcessTree(c *exec.Cmd) { killProcessTree(c) }
+
 func runCmd(c *exec.Cmd, ctx context.Context) error {
 	if ctx == nil {
 		return c.Run()
@@ -82,6 +146,11 @@ func runCmd(c *exec.Cmd, ctx context.Context) error {
 	}
 }
 
+// executableExts are the PATHEXT entries exec.Command can actually run.
+// PATHEXT often also lists .PS1/.VBS/.JS etc.; returning those gives a path
+// that cannot be spawned directly.
+var executableExts = map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
+
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
 func Which(bin string) string {
 	pathEnv := os.Getenv("PATH")
@@ -93,12 +162,26 @@ func Which(bin string) string {
 		if pe == "" {
 			pe = ".EXE;.CMD;.BAT"
 		}
-		exts = strings.Split(pe, ";")
-		exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		if executableExts[strings.ToLower(filepath.Ext(bin))] {
+			exts = []string{""} // already has an extension; do not append another
+		} else {
+			for _, e := range strings.Split(pe, ";") {
+				// Lowercase: PATHEXT is usually uppercase (.EXE) but the
+				// file on disk may not be, and case-sensitive filesystems
+				// (and tests simulating Windows on Linux) would miss it.
+				if e = strings.ToLower(strings.TrimSpace(e)); executableExts[e] {
+					exts = append(exts, e)
+				}
+			}
+			exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		}
 	} else {
 		exts = []string{""}
 	}
 	for _, dir := range strings.Split(pathEnv, sep) {
+		if IsWin {
+			dir = strings.Trim(strings.TrimSpace(dir), `"`) // quoted PATH entries are legal on Windows
+		}
 		if dir == "" {
 			continue
 		}
@@ -117,7 +200,7 @@ func FindBinary(bin string, extraDirs []string) string {
 		return p
 	}
 	names := []string{bin}
-	if IsWin {
+	if IsWin && !executableExts[strings.ToLower(filepath.Ext(bin))] {
 		names = []string{bin + ".exe", bin + ".cmd", bin + ".bat", bin}
 	}
 	for _, dir := range extraDirs {
@@ -171,18 +254,39 @@ func RtkInstallDirs() []string {
 	return []string{filepath.Join(Home(), ".local", "bin")}
 }
 
+// binaryHealthyTimeout bounds --version probes so a hung binary cannot hang
+// the caller; generous enough for a first run under AV/Gatekeeper scans.
+var binaryHealthyTimeout = 8 * time.Second
+
+// BinaryHealthyTimeout is the --version probe bound for callers outside util.
+func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
+
+// rtkProbeTimeout bounds the --version probe in ResolveRtkBin.
+var rtkProbeTimeout = 3 * time.Second
+
 // BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
 func BinaryHealthy(p string) bool {
-	r := Run(p, []string{"--version"}, RunOptions{Capture: true})
+	return binaryHealthyWithin(p, binaryHealthyTimeout)
+}
+
+func binaryHealthyWithin(p string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
 	return r.Code == 0 && strings.Contains(r.Stdout, ".")
 }
 
-// ResolveRtkBin finds a working rtk binary, surviving PATH drift.
-func ResolveRtkBin() string {
-	if p := Which("rtk"); p != "" {
-		if BinaryHealthy(p) {
-			return p
-		}
+// ResolveRtkBin finds a working rtk binary, surviving PATH drift. A binary that
+// fails its probe is still returned: a slow first run under AV is not a missing rtk.
+func ResolveRtkBin() string { return resolveRtkBin(true) }
+
+// ResolveRtkBinFast is ResolveRtkBin without the --version probe, for the
+// per-command rewrite hook: the rewrite call itself stays bounded.
+func ResolveRtkBinFast() string { return resolveRtkBin(false) }
+
+func resolveRtkBin(probe bool) string {
+	if p := Which("rtk"); p != "" && (!probe || binaryHealthyWithin(p, rtkProbeTimeout)) {
+		return p
 	}
 	sep := ":"
 	if IsWin {

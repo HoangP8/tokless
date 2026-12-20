@@ -3,13 +3,17 @@
 package headroom
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 	"unsafe"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
 type processIdentityInfo struct {
@@ -35,7 +39,12 @@ func identifyProcess(pid int) (processIdentityInfo, error) {
 		if _, lookErr := exec.LookPath(shell); lookErr != nil {
 			continue
 		}
-		out, err = exec.Command(shell, "-NoProfile", "-Command", script).Output()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-Command", script)
+		util.HideWindow(cmd) // PowerShell CIM probe
+		cmd.WaitDelay = time.Second
+		out, err = cmd.Output()
+		cancel()
 		if err == nil {
 			break
 		}

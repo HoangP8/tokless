@@ -637,6 +637,27 @@ func TestStartBYOKGatewayFailsClosedOnCorruptedRegistry(t *testing.T) {
 	}
 }
 
+func TestStartBYOKGatewayFailsWhenLogUnavailable(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	port := 18799 + (os.Getpid() % 1000)
+	t.Setenv("TOKLESS_BYOK_PROXY_PORT", strconv.Itoa(port))
+	t.Cleanup(func() { activeBYOKRoutes.Store(nil) })
+	if err := SaveBYOKRoutes([]BYOKRoute{
+		{ID: "opencode:test", Token: "test-token", Protocol: "openai-chat", Upstream: "https://api.example.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(byokGatewayLogPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := StartBYOKGateway()
+	if err == nil || !strings.Contains(err.Error(), "start BYOK gateway") || !strings.Contains(err.Error(), "byok.gateway.log") {
+		t.Fatalf("StartBYOKGateway with unavailable log = %v, want start error", err)
+	}
+}
+
 func TestBYOKGatewayCoordinatorAuthorizationFailsClosed(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
@@ -700,28 +721,30 @@ func TestBYOKGatewayVirtualPathPrefixRouting(t *testing.T) {
 
 	handler := byokGatewayHandlerForTest()
 
-	// 1. /byok/custom-prov/v1/chat/completions without headers succeeds
+	// 1. /byok/custom-prov/v1/chat/completions without the route header
+	// fails closed: knowing a provider name is not a credential.
 	upstreamHit = false
 	req := httptest.NewRequest(http.MethodPost, "http://gateway/byok/custom-prov/v1/chat/completions", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 without route header; body: %s", rec.Code, rec.Body.String())
 	}
-	if !upstreamHit {
-		t.Fatal("upstream not reached via /byok/ prefix")
+	if upstreamHit {
+		t.Fatal("upstream reached via /byok/ prefix without route header")
 	}
 
-	// 2. /tokless/byok/custom-prov/v1/chat/completions without headers succeeds
+	// 2. /tokless/byok/custom-prov/v1/chat/completions without the route
+	// header fails closed the same way.
 	upstreamHit = false
 	req = httptest.NewRequest(http.MethodPost, "http://gateway/tokless/byok/custom-prov/v1/chat/completions", strings.NewReader(`{}`))
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 without route header; body: %s", rec.Code, rec.Body.String())
 	}
-	if !upstreamHit {
-		t.Fatal("upstream not reached via /tokless/byok/ prefix")
+	if upstreamHit {
+		t.Fatal("upstream reached via /tokless/byok/ prefix without route header")
 	}
 
 	// 3. /byok/custom-prov/v1/chat/completions with matching X-Tokless-Route succeeds
@@ -732,6 +755,9 @@ func TestBYOKGatewayVirtualPathPrefixRouting(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if !upstreamHit {
+		t.Fatal("upstream not reached via /byok/ prefix with route header")
 	}
 
 	// 4. /byok/custom-prov/v1/chat/completions with MISMATCHING route token fails closed

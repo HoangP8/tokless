@@ -1,8 +1,10 @@
 package agents
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,12 +37,68 @@ var grok = &core.AgentManifest{
 	},
 }
 
+// grokMcpStash records, per tool, whether wiring removed the tool from the
+// user's root disabled_mcp_servers list, so unwire can restore that entry
+// instead of silently leaving the server enabled-by-absence.
+type grokMcpStash struct {
+	DisabledRemoved map[string]bool `json:"disabled_removed"`
+}
+
+func grokMcpStashPath() string {
+	return filepath.Join(util.ToklessDataDir(), "grok.mcp.stash.json")
+}
+
+func loadGrokMcpStash() (grokMcpStash, bool) {
+	stash := grokMcpStash{DisabledRemoved: map[string]bool{}}
+	raw, ok := util.ReadFileSafe(grokMcpStashPath())
+	if !ok {
+		if util.Exists(grokMcpStashPath()) {
+			return stash, false
+		}
+		return stash, true
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&stash); err != nil {
+		return stash, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return stash, false
+	}
+	if stash.DisabledRemoved == nil {
+		stash.DisabledRemoved = map[string]bool{}
+	}
+	return stash, true
+}
+
+func saveGrokMcpStash(stash grokMcpStash) error {
+	if len(stash.DisabledRemoved) == 0 {
+		if err := os.Remove(grokMcpStashPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.Marshal(stash)
+	if err != nil {
+		return err
+	}
+	return util.WriteFileMode(grokMcpStashPath(), string(raw)+"\n", 0o600)
+}
+
 // ConfigureGrokMcp upserts a native Grok MCP server block in config.toml.
 func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 	if toolID == "headroom" {
 		return false, grokConfigFile(), fmt.Errorf("Headroom is HTTP proxy-only; MCP wiring is disabled")
 	}
+	stash, ok := loadGrokMcpStash()
+	if !ok {
+		return false, grokConfigFile(), fmt.Errorf("malformed Grok MCP stash %s; refusing to wire", grokMcpStashPath())
+	}
 	raw, _ := util.ReadFileSafe(grokConfigFile())
+	if grokMcpTablePresent(raw, toolID) && !grokMcpTableOwned(raw, toolID) {
+		return false, grokConfigFile(), fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
+	}
 	var spawn util.McpSpawn
 	if toolID == "codegraph" {
 		spawn = util.WrapAutoIndex("grok", util.PickMcpSpawn("codegraph", "serve", "--mcp"))
@@ -51,36 +109,149 @@ func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 	block.Set("command", spawn.Command)
 	block.Set("args", spawn.Args)
 	block.Set("enabled", true)
-	next := util.UpsertBlock(raw, block, false)
-	next = grokEnableMcp(next, toolID)
+	next := util.UpsertBlock(raw, block, true)
+	enabled := grokEnableMcp(next, toolID)
+	removedFromDisabled := enabled != next
+	next = enabled
 	if next == raw {
 		return false, grokConfigFile(), nil
 	}
+	// Record the disabled-list removal before touching the config: a crash
+	// after this point leaves a stash unwire can still honour, whereas the
+	// reverse order would lose the user's disabled entry unrecorded. An
+	// existing record is kept, so idempotent re-wires (tool no longer in
+	// the list) never clear it.
+	stashWritten := false
+	if removedFromDisabled && !stash.DisabledRemoved[toolID] {
+		stash.DisabledRemoved[toolID] = true
+		if err := saveGrokMcpStash(stash); err != nil {
+			return false, grokConfigFile(), err
+		}
+		stashWritten = true
+	}
 	if err := util.WriteFile(grokConfigFile(), next); err != nil {
+		if stashWritten {
+			delete(stash.DisabledRemoved, toolID)
+			_ = saveGrokMcpStash(stash)
+		}
 		return false, grokConfigFile(), err
 	}
 	return true, grokConfigFile(), nil
 }
 
 func RemoveGrokMcp(toolID string) (bool, error) {
+	stash, ok := loadGrokMcpStash()
+	if !ok {
+		return false, fmt.Errorf("malformed Grok MCP stash %s; refusing to unwire", grokMcpStashPath())
+	}
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	if !ok {
+		// The config itself is gone; there is no disabled list left to
+		// restore into, so the record is moot and must not resurrect the
+		// entry into a future config.
+		if stash.DisabledRemoved[toolID] {
+			delete(stash.DisabledRemoved, toolID)
+			if err := saveGrokMcpStash(stash); err != nil {
+				return false, err
+			}
+		}
 		return false, nil
+	}
+	if grokMcpTablePresent(raw, toolID) && !grokMcpTableOwned(raw, toolID) {
+		return false, fmt.Errorf("mcp %s: foreign entry present; refusing to remove", toolID)
 	}
 	next := util.RemoveBlock(raw, "mcp_servers."+toolID)
-	if next == raw {
+	if stash.DisabledRemoved[toolID] {
+		restored, ok := grokDisableMcp(next, toolID)
+		if !ok {
+			return false, fmt.Errorf("cannot restore disabled_mcp_servers in %s; leaving Grok MCP wiring untouched", grokConfigFile())
+		}
+		next = restored
+	}
+	if next == raw && !stash.DisabledRemoved[toolID] {
 		return false, nil
 	}
-	if err := util.WriteFile(grokConfigFile(), next); err != nil {
-		return false, err
+	if next != raw {
+		if err := util.WriteFile(grokConfigFile(), next); err != nil {
+			return false, err
+		}
 	}
-	return true, nil
+	hadRecord := stash.DisabledRemoved[toolID]
+	if hadRecord {
+		delete(stash.DisabledRemoved, toolID)
+		if err := saveGrokMcpStash(stash); err != nil {
+			// Config is already restored; a repeated unwire is idempotent
+			// and retries clearing the record.
+			return true, err
+		}
+	}
+	return next != raw || hadRecord, nil
+}
+
+// grokDisableMcp re-adds toolID to the root disabled_mcp_servers list,
+// creating the key when absent. It reports false when an existing root
+// disabled_mcp_servers value cannot be parsed, so callers refuse rather
+// than clobber it.
+func grokDisableMcp(raw, toolID string) (string, bool) {
+	start, end, servers, ok := grokDisabledServers(raw)
+	if ok {
+		for _, server := range servers {
+			if server == toolID {
+				return raw, true
+			}
+		}
+		encoded, _ := json.Marshal(append(servers, toolID))
+		return raw[:start] + "disabled_mcp_servers = " + string(encoded) + "\n" + raw[end:], true
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		if key, _, found := strings.Cut(trimmed, "="); found && strings.TrimSpace(key) == "disabled_mcp_servers" {
+			return "", false
+		}
+	}
+	encoded, _ := json.Marshal([]string{toolID})
+	line := "disabled_mcp_servers = " + string(encoded) + "\n"
+	if raw == "" {
+		return line, true
+	}
+	return line + raw, true
+}
+
+// grokMcpTableOwned ignores enabled/disabled-list state: shape only. A present
+// but unparseable table is foreign (fail closed).
+func grokMcpTableOwned(raw, toolID string) bool {
+	command, args, _, ok := grokMcpFields(raw, toolID)
+	if !ok || !util.IsToklessBinary(command) {
+		return false
+	}
+	switch toolID {
+	case "codegraph":
+		return grokCodegraphArgs(args)
+	case "context-mode":
+		return grokContextModeArgs(args)
+	case "projectmem":
+		return grokProjectmemArgs(args)
+	}
+	return false
+}
+
+func grokMcpTablePresent(raw, toolID string) bool {
+	header := "mcp_servers." + toolID
+	for _, line := range strings.Split(raw, "\n") {
+		if table, ok := grokTomlTable(strings.TrimSpace(line)); ok && table == header {
+			return true
+		}
+	}
+	return false
 }
 
 func GrokMcpHas(toolID string) bool {
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	command, args, enabled, ok := grokMcpFields(raw, toolID)
-	return ok && enabled && !grokMcpDisabled(raw, toolID) && grokToklessCommand(command) && toolID == "codegraph" &&
+	return ok && enabled && !grokMcpDisabled(raw, toolID) && util.IsToklessBinary(command) && toolID == "codegraph" &&
 		grokCodegraphArgs(args)
 }
 
@@ -88,14 +259,14 @@ func GrokMcpHas(toolID string) bool {
 func GrokContextModeMcpHas() bool {
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	command, args, enabled, ok := grokMcpFields(raw, "context-mode")
-	return ok && enabled && !grokMcpDisabled(raw, "context-mode") && grokToklessCommand(command) && grokContextModeArgs(args) && util.ContextModeFlagsCurrent("grok", args)
+	return ok && enabled && !grokMcpDisabled(raw, "context-mode") && util.IsToklessBinary(command) && grokContextModeArgs(args) && util.ContextModeFlagsCurrent("grok", args)
 }
 
 // GrokProjectmemMcpHas reports whether projectmem uses Tokless's bounded MCP proxy.
 func GrokProjectmemMcpHas() bool {
 	raw, ok := util.ReadFileSafe(grokConfigFile())
 	command, args, enabled, ok := grokMcpFields(raw, "projectmem")
-	return ok && enabled && !grokMcpDisabled(raw, "projectmem") && grokToklessCommand(command) && grokProjectmemArgs(args)
+	return ok && enabled && !grokMcpDisabled(raw, "projectmem") && util.IsToklessBinary(command) && grokProjectmemArgs(args)
 }
 
 func grokProjectmemArgs(args []string) bool {
@@ -114,11 +285,6 @@ func grokMcpDisabled(raw, toolID string) bool {
 		}
 	}
 	return false
-}
-
-func grokToklessCommand(command string) bool {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
-	return base == "tokless" || base == "tokless.exe"
 }
 
 func grokCodegraphArgs(args []string) bool {
@@ -364,6 +530,58 @@ func grokCodegraphSessionHookPath() string {
 	return filepath.Join(grokDir(), "hooks", grokCodegraphSessionHookFile)
 }
 
+// grokHookFileOwned reports whether raw is exactly the managed hook shape:
+// one event, one group, one command hook invoking tokless with args, and no
+// extra fields anywhere. Anything else at the managed path is foreign user
+// content and must be neither overwritten nor deleted. A stale tokless
+// executable path still counts as owned so installs can refresh it.
+func grokHookFileOwned(raw, event string, timeout int, args ...string) bool {
+	var payload struct {
+		Hooks map[string][]grokRtkPreToolUse `json:"hooks"`
+	}
+	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&payload); err != nil {
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return false
+	}
+	if len(payload.Hooks) != 1 {
+		return false
+	}
+	groups, ok := payload.Hooks[event]
+	if !ok || len(groups) != 1 || len(groups[0].Hooks) != 1 {
+		return false
+	}
+	hook := groups[0].Hooks[0]
+	return hook.Type == "command" && hook.Timeout == timeout &&
+		toklessManagedCommand(hook.Command, args...)
+}
+
+func writeGrokHookFile(path, content, event string, timeout int, args ...string) error {
+	if raw, ok := util.ReadFileSafe(path); ok {
+		if raw == content {
+			return nil
+		}
+		if !grokHookFileOwned(raw, event, timeout, args...) {
+			return fmt.Errorf("refusing to overwrite foreign Grok hook file %s", path)
+		}
+	} else if util.Exists(path) {
+		return fmt.Errorf("refusing to overwrite unreadable Grok hook file %s", path)
+	}
+	return util.WriteFile(path, content)
+}
+
+func removeGrokHookFile(path, event string, timeout int, args ...string) {
+	raw, ok := util.ReadFileSafe(path)
+	if !ok || !grokHookFileOwned(raw, event, timeout, args...) {
+		return
+	}
+	_ = os.Remove(path)
+}
+
 // InstallGrokRtkHook writes ~/.grok/hooks/tokless-rtk.json.
 func InstallGrokRtkHook() error {
 	command := toklessCommand("rtk-hook", "grok")
@@ -378,16 +596,22 @@ func InstallGrokRtkHook() error {
 	if err != nil {
 		return err
 	}
-	return util.WriteFile(grokRtkHookPath(), string(raw)+"\n")
+	return writeGrokHookFile(grokRtkHookPath(), string(raw)+"\n", "PreToolUse", 10, "rtk-hook", "grok")
 }
 
-// RemoveGrokRtkHook removes ~/.grok/hooks/tokless-rtk.json.
+// RemoveGrokRtkHook removes ~/.grok/hooks/tokless-rtk.json when it still
+// holds the managed hook; foreign content at that path is preserved.
 func RemoveGrokRtkHook() {
-	_ = os.Remove(grokRtkHookPath())
+	removeGrokHookFile(grokRtkHookPath(), "PreToolUse", 10, "rtk-hook", "grok")
 }
 
 // HasGrokRtkHook reports whether the managed rtk hook file is present.
-func HasGrokRtkHook() bool {
+func HasGrokRtkHook() bool { return grokRtkHookHas(false) }
+
+// HasGrokRtkHookCanonical reports whether the managed rtk hook runs the command install writes now.
+func HasGrokRtkHookCanonical() bool { return grokRtkHookHas(true) }
+
+func grokRtkHookHas(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(grokRtkHookPath())
 	if !ok {
 		return false
@@ -398,7 +622,7 @@ func HasGrokRtkHook() bool {
 	}
 	hooks := payload.Hooks.PreToolUse[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		hooks[0].Command == toklessCommand("rtk-hook", "grok") && hooks[0].Timeout == 10
+		toklessHookMatches(hooks[0].Command, canonical, "rtk-hook", "grok") && hooks[0].Timeout == 10
 }
 
 type grokSessionStartHook struct {
@@ -421,7 +645,7 @@ func InstallGrokCodegraphSessionHook() error {
 	if err != nil {
 		return err
 	}
-	return util.WriteFile(grokCodegraphSessionHookPath(), string(raw)+"\n")
+	return writeGrokHookFile(grokCodegraphSessionHookPath(), string(raw)+"\n", "SessionStart", 120, "grok-hook", "session-start")
 }
 
 // HasGrokCodegraphSessionHook validates the managed Grok SessionStart hook.
@@ -436,10 +660,11 @@ func HasGrokCodegraphSessionHook() bool {
 	}
 	hooks := payload.Hooks.SessionStart[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		hooks[0].Command == toklessCommand("grok-hook", "session-start") && hooks[0].Timeout == 120
+		toklessManagedCommand(hooks[0].Command, "grok-hook", "session-start") && hooks[0].Timeout == 120
 }
 
-// RemoveGrokCodegraphSessionHook removes the managed Grok SessionStart hook.
+// RemoveGrokCodegraphSessionHook removes the managed Grok SessionStart hook;
+// foreign content at that path is preserved.
 func RemoveGrokCodegraphSessionHook() {
-	_ = os.Remove(grokCodegraphSessionHookPath())
+	removeGrokHookFile(grokCodegraphSessionHookPath(), "SessionStart", 120, "grok-hook", "session-start")
 }
