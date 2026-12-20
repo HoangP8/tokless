@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -129,6 +130,322 @@ func antigravityHooksFile() string {
 
 func AntigravityRtkHooksFile() string { return antigravityHooksFile() }
 
+// --- managed hook-group shapes ---
+//
+// A hooks.json group name alone ("rtk", "context-mode", ...) is not proof
+// tokless wrote it: a user group with the same name must survive install
+// (no overwrite) and unwire (no delete). Overwrite/delete therefore require
+// the exact shape tokless writes, tolerating only known legacy variance
+// (empty matcher, a numeric timeout, a stale tokless executable path, a
+// grouped instead of flat handler, or a subset of the group's events from
+// an older install). Any extra event, entry, hook, or key is foreign.
+
+type antigravityHookSpec struct {
+	matcher string
+	flat    bool // handler objects directly, not {matcher, hooks:[...]}
+	command func(string) bool
+	// exact is the verify form: every event present, matcher and timeout
+	// exactly as written today. timeout "" with exact means no timeout key.
+	exact   bool
+	timeout string
+	// allowMissingType is for legacy cleanup only: older hook objects may
+	// omit "type". A present-but-different type is still foreign.
+	allowMissingType bool
+}
+
+func antigravityExactCommand(want string) func(string) bool {
+	return func(command string) bool { return want != "" && command == want }
+}
+
+func antigravityToklessCommand(args ...string) func(string) bool {
+	return func(command string) bool { return toklessManagedCommand(command, args...) }
+}
+
+func antigravityKeysSubset(m *util.OrderedMap, allowed ...string) bool {
+	for _, key := range m.Keys() {
+		found := false
+		for _, a := range allowed {
+			if key == a {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func antigravityHookObjectManaged(value any, spec antigravityHookSpec) bool {
+	hook, ok := value.(*util.OrderedMap)
+	if !ok || !antigravityKeysSubset(hook, "type", "command", "timeout") {
+		return false
+	}
+	if typ, hasType := hook.Get("type"); typ != "command" && (hasType || !spec.allowMissingType) {
+		return false
+	}
+	command, _ := hook.Get("command")
+	commandText, ok := command.(string)
+	if !ok || spec.command == nil || !spec.command(commandText) {
+		return false
+	}
+	timeout, hasTimeout := hook.Get("timeout")
+	if spec.exact {
+		if spec.timeout == "" {
+			return !hasTimeout
+		}
+		return hasTimeout && antigravityTimeoutText(timeout) == spec.timeout
+	}
+	return !hasTimeout || antigravityTimeoutText(timeout) != ""
+}
+
+func antigravityTimeoutText(value any) string {
+	// TryParseJsonc decodes numbers as json.Number.
+	if v, ok := value.(json.Number); ok {
+		return v.String()
+	}
+	return ""
+}
+
+func antigravityGroupedEntryManaged(value any, spec antigravityHookSpec) bool {
+	entry, ok := value.(*util.OrderedMap)
+	if !ok || !antigravityKeysSubset(entry, "matcher", "hooks") {
+		return false
+	}
+	matcher, hasMatcher := entry.Get("matcher")
+	if spec.exact {
+		if !hasMatcher || matcher != spec.matcher {
+			return false
+		}
+	} else if hasMatcher && matcher != spec.matcher && matcher != "" {
+		return false
+	}
+	hooks, hasHooks := entry.Get("hooks")
+	if !hasHooks {
+		return false
+	}
+	arr, ok := hooks.([]interface{})
+	return ok && len(arr) == 1 && antigravityHookObjectManaged(arr[0], spec)
+}
+
+func antigravityEventManaged(value any, spec antigravityHookSpec) bool {
+	arr, ok := value.([]interface{})
+	if !ok || len(arr) != 1 {
+		return false
+	}
+	if spec.flat {
+		if antigravityHookObjectManaged(arr[0], spec) {
+			return true
+		}
+		// Legacy installs wrote flat events grouped; verify (exact) must not.
+		return !spec.exact && antigravityGroupedEntryManaged(arr[0], spec)
+	}
+	return antigravityGroupedEntryManaged(arr[0], spec)
+}
+
+func antigravityGroupManaged(value any, events map[string]antigravityHookSpec, exact bool) bool {
+	group, ok := value.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	eventCount := 0
+	for _, key := range group.Keys() {
+		v, _ := group.Get(key)
+		if key == "enabled" {
+			if _, ok := v.(bool); !ok {
+				return false
+			}
+			continue
+		}
+		if v == nil {
+			// Older installs wrote null placeholders for unused events.
+			continue
+		}
+		spec, ok := events[key]
+		if !ok {
+			return false
+		}
+		eventCount++
+		if !antigravityEventManaged(v, spec) {
+			return false
+		}
+	}
+	if eventCount == 0 || (exact && eventCount != len(events)) {
+		return false
+	}
+	return true
+}
+
+func antigravityGroupEnabled(value any) (any, bool) {
+	group, ok := value.(*util.OrderedMap)
+	if !ok {
+		return nil, false
+	}
+	enabled, ok := group.Get("enabled")
+	if !ok {
+		return nil, false
+	}
+	if _, ok := enabled.(bool); !ok {
+		return nil, false
+	}
+	return enabled, true
+}
+
+func antigravityCopyEnabled(dst *util.OrderedMap, existing ...any) {
+	for _, v := range existing {
+		if enabled, ok := antigravityGroupEnabled(v); ok {
+			dst.Set("enabled", enabled)
+			return
+		}
+	}
+}
+
+// antigravityGroupEmpty reports whether a group has nothing left except an
+// optional boolean enabled key and legacy null event placeholders.
+func antigravityGroupEmpty(group *util.OrderedMap) bool {
+	for _, key := range group.Keys() {
+		v, _ := group.Get(key)
+		if v == nil {
+			continue
+		}
+		if key == "enabled" {
+			if _, ok := v.(bool); ok {
+				continue
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// filterAntigravityGroupEvents surgically strips managed hooks from every
+// event in group, deleting emptied events. It reports whether anything changed.
+func filterAntigravityGroupEvents(group *util.OrderedMap, dropCommand func(string) bool) bool {
+	changed := false
+	for _, event := range append([]string(nil), group.Keys()...) {
+		if event == "enabled" {
+			continue
+		}
+		v, ok := group.Get(event)
+		if !ok || v == nil {
+			continue
+		}
+		entries, ok := v.([]interface{})
+		if !ok {
+			continue
+		}
+		kept, entriesChanged := filterAntigravityHookEntries(entries, dropCommand)
+		if !entriesChanged {
+			continue
+		}
+		changed = true
+		if len(kept) == 0 {
+			group.Delete(event)
+		} else {
+			group.Set(event, kept)
+		}
+	}
+	return changed
+}
+
+// removeAntigravityHookGroup strips only hooks matching dropCommand from the
+// named group. Foreign hooks and events survive; the group itself is removed
+// only when nothing but enabled/null placeholders would remain.
+func removeAntigravityHookGroup(cfg *util.OrderedMap, name string, dropCommand func(string) bool) bool {
+	value, ok := cfg.Get(name)
+	if !ok {
+		return false
+	}
+	group, ok := value.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	if !filterAntigravityGroupEvents(group, dropCommand) {
+		return false
+	}
+	if antigravityGroupEmpty(group) {
+		cfg.Delete(name)
+	}
+	return true
+}
+
+const antigravityContextModeMatcher = "run_command|view_file|grep_search|web_fetch|read_url_content"
+
+func antigravityContextModeGroupManaged(value any) bool {
+	return antigravityGroupManaged(value, map[string]antigravityHookSpec{
+		"PreToolUse": {matcher: antigravityContextModeMatcher, command: antigravityExactCommand(antigravityContextModeHookCommand)},
+	}, false)
+}
+
+func antigravityRtkCommandManaged(command string) bool {
+	if toklessManagedCommand(command, "rtk-hook", "agy") {
+		return true
+	}
+	// Legacy rewrite-script hook, only at the tokless-owned paths.
+	fields := util.SplitCommand(strings.TrimSpace(command))
+	if len(fields) != 1 {
+		return false
+	}
+	path := strings.ReplaceAll(strings.Trim(fields[0], `"'`), "\\", "/")
+	return strings.HasSuffix(path, "/.gemini/config/tokless/rtk-rewrite.sh") ||
+		strings.HasSuffix(path, "/.gemini/config/tokless-rtk-rewrite.sh")
+}
+
+func antigravityRtkGroupManaged(value any) bool {
+	return antigravityGroupManaged(value, map[string]antigravityHookSpec{
+		"PreToolUse": {matcher: "run_command", command: antigravityRtkCommandManaged},
+	}, false)
+}
+
+func antigravityCodegraphCommandManaged(command string) bool {
+	return toklessManagedCommand(command, "agy-hook", "codegraph-index") ||
+		toklessManagedCommand(command, "agy-hook", "codegraph-index", "--sync")
+}
+
+func antigravityCodegraphGroupManaged(value any) bool {
+	spec := antigravityHookSpec{command: antigravityCodegraphCommandManaged}
+	flat := spec
+	flat.flat = true
+	return antigravityGroupManaged(value, map[string]antigravityHookSpec{
+		"PostToolUse":   spec,
+		"PreInvocation": flat,
+	}, false)
+}
+
+func antigravityProjectmemCommandManaged(command string) bool {
+	return toklessManagedCommand(command, "projectmem-hook", "agy")
+}
+
+func antigravityProjectmemGroupManaged(value any) bool {
+	return antigravityGroupManaged(value, map[string]antigravityHookSpec{
+		"SessionStart": {flat: true, command: antigravityProjectmemCommandManaged},
+	}, false)
+}
+
+// antigravityLegacyContextModeCommand matches only the exact legacy
+// context-mode hook invocations tokless used to write for Antigravity, not
+// any command merely mentioning context-mode.
+func antigravityLegacyContextModeCommand(command string) bool {
+	if i := strings.Index(command, " --script "); i > 0 {
+		if strings.TrimSpace(command[i+len(" --script "):]) == "" {
+			return false
+		}
+		command = command[:i]
+	}
+	fields := util.SplitCommand(strings.TrimSpace(command))
+	platforms := map[string]bool{
+		"antigravity-cli": true, "antigravity": true, "agy": true, "gemini-cli": true,
+	}
+	if len(fields) == 4 && fields[0] == "context-mode" && fields[1] == "hook" {
+		return platforms[fields[2]]
+	}
+	if len(fields) == 4 && fields[1] == "context-mode-hook" && platforms[fields[2]] {
+		return util.IsToklessBinary(strings.Trim(fields[0], `"'`))
+	}
+	return false
+}
+
 // HasAntigravityContextModeHook checks the minimal PreToolUse hook.
 func HasAntigravityContextModeHook() bool {
 	raw, ok := util.ReadFileSafe(antigravityHooksFile())
@@ -139,54 +456,14 @@ func HasAntigravityContextModeHook() bool {
 	if cfg == nil {
 		return false
 	}
-	groupObj, ok := cfg.Get("context-mode")
-	if !ok {
-		return false
-	}
-	group, ok := groupObj.(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	pre, ok := group.Get("PreToolUse")
-	if !ok {
-		return false
-	}
-	arr, ok := pre.([]interface{})
-	if !ok || len(arr) == 0 {
-		return false
-	}
-	entry, ok := arr[0].(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	matcher, ok := entry.Get("matcher")
-	if !ok || matcher != "run_command|view_file|grep_search|web_fetch|read_url_content" {
-		return false
-	}
-	hooksObj, ok := entry.Get("hooks")
-	if !ok {
-		return false
-	}
-	hooksArr, ok := hooksObj.([]interface{})
-	if !ok || len(hooksArr) == 0 {
-		return false
-	}
-	hook, ok := hooksArr[0].(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	cmd, ok := hook.Get("command")
-	if !ok {
-		return false
-	}
-	cmdStr, ok := cmd.(string)
-	if !ok {
-		return false
-	}
-	return cmdStr == "context-mode hook antigravity-cli pretooluse"
+	group, ok := cfg.Get("context-mode")
+	return ok && antigravityGroupManaged(group, map[string]antigravityHookSpec{
+		"PreToolUse": {matcher: antigravityContextModeMatcher, command: antigravityExactCommand(antigravityContextModeHookCommand), exact: true, timeout: "10"},
+	}, true)
 }
 
-// InstallAntigravityContextModeHook installs a minimal PreToolUse hook.
+// InstallAntigravityContextModeHook installs a minimal PreToolUse hook. A
+// foreign group already named "context-mode" is preserved, not overwritten.
 func InstallAntigravityContextModeHook() {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -200,17 +477,28 @@ func InstallAntigravityContextModeHook() {
 		}
 		cfg = util.NewOrderedMap()
 	}
+	var enabled any
+	hasEnabled := false
+	if existing, exists := cfg.Get("context-mode"); exists {
+		if !antigravityContextModeGroupManaged(existing) {
+			return
+		}
+		enabled, hasEnabled = antigravityGroupEnabled(existing)
+	}
 
 	hookCfg := util.NewOrderedMap()
 	hookCfg.Set("type", "command")
-	hookCfg.Set("command", "context-mode hook antigravity-cli pretooluse")
+	hookCfg.Set("command", antigravityContextModeHookCommand)
 	hookCfg.Set("timeout", 10)
 
 	entry := util.NewOrderedMap()
-	entry.Set("matcher", "run_command|view_file|grep_search|web_fetch|read_url_content")
+	entry.Set("matcher", antigravityContextModeMatcher)
 	entry.Set("hooks", []interface{}{hookCfg})
 
 	group := util.NewOrderedMap()
+	if hasEnabled {
+		group.Set("enabled", enabled)
+	}
 	group.Set("PreToolUse", []interface{}{entry})
 
 	cfg.Set("context-mode", group)
@@ -220,7 +508,8 @@ func InstallAntigravityContextModeHook() {
 	}
 }
 
-// RemoveAntigravityContextModeHook removes the context-mode hook group.
+// RemoveAntigravityContextModeHook removes the context-mode hook group only
+// when it still has the managed shape; a foreign group is preserved.
 func RemoveAntigravityContextModeHook() {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -231,7 +520,7 @@ func RemoveAntigravityContextModeHook() {
 	if cfg == nil {
 		return
 	}
-	if _, ok := cfg.Get("context-mode"); ok {
+	if group, ok := cfg.Get("context-mode"); ok && antigravityContextModeGroupManaged(group) {
 		cfg.Delete("context-mode")
 		if cfg.Len() == 0 {
 			_ = os.Remove(hooksFile)
@@ -241,10 +530,131 @@ func RemoveAntigravityContextModeHook() {
 	}
 }
 
-// CleanupLegacyAntigravityContextMode removes legacy context-mode hook surfaces,
-// keeping the exact new minimal PreToolUse command intact.
+// removeLegacyAntigravityContextModePluginDir removes the legacy plugin dir
+// only when it holds nothing but a hooks.json whose commands are all legacy
+// context-mode invocations; a user plugin of the same name is preserved.
+func removeLegacyAntigravityContextModePluginDir() {
+	dir := filepath.Join(util.Home(), ".gemini", "config", "plugins", "context-mode")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "hooks.json" || entries[0].IsDir() {
+		return
+	}
+	raw, ok := util.ReadFileSafe(filepath.Join(dir, "hooks.json"))
+	if !ok {
+		return
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return
+	}
+	commands := antigravityCollectCommands(cfg)
+	if len(commands) == 0 {
+		return
+	}
+	for _, command := range commands {
+		if !antigravityLegacyContextModeCommand(command) {
+			return
+		}
+	}
+	_ = os.RemoveAll(dir)
+}
+
+// antigravityCollectCommands returns every "command" string in a parsed
+// hooks structure, at any nesting depth.
+func antigravityCollectCommands(value any) []string {
+	var commands []string
+	switch v := value.(type) {
+	case *util.OrderedMap:
+		for _, key := range v.Keys() {
+			child, _ := v.Get(key)
+			if key == "command" {
+				if s, ok := child.(string); ok {
+					commands = append(commands, s)
+				}
+				continue
+			}
+			commands = append(commands, antigravityCollectCommands(child)...)
+		}
+	case []interface{}:
+		for _, item := range v {
+			commands = append(commands, antigravityCollectCommands(item)...)
+		}
+	}
+	return commands
+}
+
+// antigravityLegacyContextModeGroupManaged reports whether a legacy-named
+// group ("ctx", "tokless-context-mode") consists solely of legacy
+// context-mode hooks, including the empty-hooks shape older installs left.
+func antigravityLegacyContextModeGroupManaged(name string, value any) bool {
+	group, ok := value.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	eventCount := 0
+	for _, event := range group.Keys() {
+		v, _ := group.Get(event)
+		if event == "enabled" {
+			if _, ok := v.(bool); !ok {
+				return false
+			}
+			continue
+		}
+		if v == nil {
+			// Older installs wrote null placeholders for unused events.
+			continue
+		}
+		eventCount++
+		entries, ok := v.([]interface{})
+		if !ok || len(entries) == 0 {
+			return false
+		}
+		for _, item := range entries {
+			entry, ok := item.(*util.OrderedMap)
+			if !ok {
+				return false
+			}
+			if hooksValue, hasHooks := entry.Get("hooks"); hasHooks {
+				if !antigravityKeysSubset(entry, "matcher", "hooks") {
+					return false
+				}
+				hooks, ok := hooksValue.([]interface{})
+				if !ok {
+					return false
+				}
+				if len(hooks) == 0 {
+					matcher, _ := entry.Get("matcher")
+					if name != "tokless-context-mode" || event != "PreToolUse" || matcher != "" || len(entries) != 1 || eventCount != 1 {
+						return false
+					}
+					continue
+				}
+				for _, hook := range hooks {
+					if !antigravityHookObjectManaged(hook, antigravityHookSpec{command: antigravityLegacyContextModeCommand, allowMissingType: true}) {
+						return false
+					}
+				}
+				continue
+			}
+			if !antigravityHookObjectManaged(entry, antigravityHookSpec{command: antigravityLegacyContextModeCommand, allowMissingType: true}) {
+				return false
+			}
+		}
+	}
+	return eventCount > 0
+}
+
+// CleanupLegacyAntigravityContextMode removes legacy context-mode hook
+// surfaces. Only exact legacy invocations are removed, surgically: foreign
+// hooks sharing an entry or group, and commands merely mentioning
+// context-mode, are preserved.
+//
+// It intentionally scans every group, not only legacy group names: old tokless
+// releases wrote context-mode hooks under "ctx", "tokless-context-mode", and
+// "context-mode", and users sometimes copied them elsewhere. Only exact legacy
+// context-mode invocations are removed, so unrelated foreign hooks survive.
 func CleanupLegacyAntigravityContextMode() {
-	_ = os.RemoveAll(filepath.Join(util.Home(), ".gemini", "config", "plugins", "context-mode"))
+	removeLegacyAntigravityContextModePluginDir()
 
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -256,23 +666,22 @@ func CleanupLegacyAntigravityContextMode() {
 		return
 	}
 	changed := false
-	if _, ok := cfg.Get("ctx"); ok {
-		cfg.Delete("ctx")
-		changed = true
-	}
-	if _, ok := cfg.Get("tokless-context-mode"); ok {
-		cfg.Delete("tokless-context-mode")
-		changed = true
-	}
 	for _, groupName := range append([]string(nil), cfg.Keys()...) {
 		groupObj, ok := cfg.Get(groupName)
 		if !ok {
+			continue
+		}
+		if (groupName == "ctx" || groupName == "tokless-context-mode") &&
+			antigravityLegacyContextModeGroupManaged(groupName, groupObj) {
+			cfg.Delete(groupName)
+			changed = true
 			continue
 		}
 		group, ok := groupObj.(*util.OrderedMap)
 		if !ok {
 			continue
 		}
+		groupChanged := false
 		for _, event := range append([]string(nil), group.Keys()...) {
 			v, ok := group.Get(event)
 			if !ok {
@@ -282,9 +691,10 @@ func CleanupLegacyAntigravityContextMode() {
 			if !ok {
 				continue
 			}
-			kept := filterContextModeHookEntries(entries)
-			if len(kept) != len(entries) {
+			kept, entriesChanged := filterContextModeHookEntries(entries)
+			if entriesChanged {
 				changed = true
+				groupChanged = true
 				if len(kept) == 0 {
 					group.Delete(event)
 				} else {
@@ -292,9 +702,8 @@ func CleanupLegacyAntigravityContextMode() {
 				}
 			}
 		}
-		if group.Len() == 0 {
+		if groupChanged && antigravityGroupEmpty(group) {
 			cfg.Delete(groupName)
-			changed = true
 		}
 	}
 	if !changed {
@@ -388,7 +797,17 @@ func InstallAntigravityRtkHook() bool {
 		}
 	}
 
+	var existingRtk any
+	if existing, exists := cfg.Get("rtk"); exists {
+		if !antigravityRtkGroupManaged(existing) {
+			util.L.Warn("Antigravity " + hooksFile + `: group "rtk" is not managed by tokless; leaving it unchanged`)
+			return false
+		}
+		existingRtk = existing
+	}
+
 	rtkGroup := util.NewOrderedMap()
+	antigravityCopyEnabled(rtkGroup, existingRtk)
 
 	hookCfg := util.NewOrderedMap()
 	hookCfg.Set("type", "command")
@@ -418,6 +837,7 @@ func InstallAntigravityRtkHook() bool {
 }
 
 func RemoveAntigravityRtkHook() {
+	// Legacy script cleanup is independent of hooks.json parseability.
 	_ = os.Remove(antigravityRewriteScript())
 	_ = os.Remove(antigravityLegacyRewriteScript())
 	hooksFile := antigravityHooksFile()
@@ -429,52 +849,34 @@ func RemoveAntigravityRtkHook() {
 	if cfg == nil {
 		return
 	}
-	if group, ok := cfg.Get("rtk"); ok && antigravityRtkGroupManaged(group) {
-		cfg.Delete("rtk")
+	if removeAntigravityHookGroup(cfg, "rtk", antigravityRtkCommandManaged) {
 		_ = saveJSONC(hooksFile, cfg)
 	}
 }
 
-func antigravityRtkGroupManaged(value any) bool {
-	group, ok := value.(*util.OrderedMap)
+// HasAntigravityRtkHook reports loose presence: the rtk group holds any
+// tokless rtk handler, even if mixed with foreign hooks or events.
+func HasAntigravityRtkHook() bool {
+	raw, ok := util.ReadFileSafe(antigravityHooksFile())
 	if !ok {
 		return false
 	}
-	pre, ok := group.Get("PreToolUse")
-	if !ok {
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
 		return false
 	}
-	entries, ok := pre.([]interface{})
-	if !ok {
-		return false
-	}
-	for _, item := range entries {
-		entry, ok := item.(*util.OrderedMap)
-		if !ok {
-			continue
-		}
-		hooks, ok := entry.Get("hooks")
-		if !ok {
-			continue
-		}
-		arr, ok := hooks.([]interface{})
-		if !ok {
-			continue
-		}
-		for _, hook := range arr {
-			hm, ok := hook.(*util.OrderedMap)
-			if ok {
-				v, _ := hm.Get("command")
-				if command, _ := v.(string); toklessManagedCommand(command, "rtk-hook", "agy") {
-					return true
-				}
-			}
+	group, ok := cfg.Get("rtk")
+	return ok && antigravityRtkGroupHasCommand(group)
+}
+
+func antigravityRtkGroupHasCommand(value any) bool {
+	for _, command := range antigravityCollectCommands(value) {
+		if antigravityRtkCommandManaged(command) {
+			return true
 		}
 	}
 	return false
 }
-
-func HasAntigravityRtkHook() bool { return antigravityRtkHookHas(false) }
 
 // HasAntigravityRtkHookCanonical reports whether the rtk hook runs the command install writes now.
 func HasAntigravityRtkHookCanonical() bool { return antigravityRtkHookHas(true) }
@@ -492,60 +894,42 @@ func antigravityRtkHookHas(canonical bool) bool {
 	if !ok {
 		return false
 	}
-	rtkGroup, ok := rtkObj.(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	pre, ok := rtkGroup.Get("PreToolUse")
-	if !ok {
-		return false
-	}
-	preArr, ok := pre.([]interface{})
-	if !ok {
-		return false
-	}
-	for _, value := range preArr {
-		entry, ok := value.(*util.OrderedMap)
+	command := antigravityRtkCommandManaged
+	if canonical {
+		want, ok := toklessCommandOK("rtk-hook", "agy")
 		if !ok {
-			continue
+			return false
 		}
-		if matcher, _ := entry.Get("matcher"); matcher != "run_command" {
-			continue
-		}
-		hooksObj, _ := entry.Get("hooks")
-		hooksArr, ok := hooksObj.([]interface{})
-		if !ok {
-			continue
-		}
-		for _, hookValue := range hooksArr {
-			hook, ok := hookValue.(*util.OrderedMap)
-			if !ok {
-				continue
-			}
-			if typ, _ := hook.Get("type"); typ != "command" {
-				continue
-			}
-			v, _ := hook.Get("command")
-			if command, _ := v.(string); toklessHookMatches(command, canonical, "rtk-hook", "agy") {
-				return true
-			}
-		}
+		command = antigravityExactCommand(want)
 	}
-	return false
+	return antigravityGroupManaged(rtkObj, map[string]antigravityHookSpec{
+		"PreToolUse": {matcher: "run_command", command: command, exact: true},
+	}, true)
 }
 
 const antigravityContextModeHookCommand = "context-mode hook antigravity-cli pretooluse"
 
-func filterContextModeHookEntries(arr []interface{}) []interface{} {
+// filterAntigravityHookEntries surgically removes only hooks whose command
+// matches dropCommand, preserving foreign hooks sharing an entry and
+// foreign entries sharing an event. An entry is dropped only when it held
+// nothing but removed hooks; a flat handler is dropped only when it has no
+// keys beyond the managed hook shape.
+func filterAntigravityHookEntries(arr []interface{}, dropCommand func(string) bool) ([]interface{}, bool) {
 	var kept []interface{}
+	changed := false
 	for _, e := range arr {
 		em, ok := e.(*util.OrderedMap)
 		if !ok {
 			kept = append(kept, e)
 			continue
 		}
-		hv, ok := em.Get("hooks")
-		if !ok {
+		hv, hasHooks := em.Get("hooks")
+		if !hasHooks {
+			// Flat handler object.
+			if antigravityHookObjectManaged(em, antigravityHookSpec{command: dropCommand, allowMissingType: true}) {
+				changed = true
+				continue
+			}
 			kept = append(kept, e)
 			continue
 		}
@@ -554,24 +938,34 @@ func filterContextModeHookEntries(arr []interface{}) []interface{} {
 			kept = append(kept, e)
 			continue
 		}
-		drop := false
+		var keptHooks []interface{}
+		removed := false
 		for _, h := range ha {
-			hm, ok := h.(*util.OrderedMap)
-			if !ok {
+			if antigravityHookObjectManaged(h, antigravityHookSpec{command: dropCommand, allowMissingType: true}) {
+				removed = true
 				continue
 			}
-			if c, ok := hm.Get("command"); ok {
-				if s, ok := c.(string); ok && strings.Contains(s, "context-mode") {
-					drop = true
-					break
-				}
-			}
+			keptHooks = append(keptHooks, h)
 		}
-		if !drop {
+		if !removed {
 			kept = append(kept, e)
+			continue
 		}
+		changed = true
+		if len(keptHooks) == 0 && antigravityKeysSubset(em, "matcher", "hooks") {
+			continue
+		}
+		if keptHooks == nil {
+			keptHooks = []interface{}{}
+		}
+		em.Set("hooks", keptHooks)
+		kept = append(kept, e)
 	}
-	return kept
+	return kept, changed
+}
+
+func filterContextModeHookEntries(arr []interface{}) ([]interface{}, bool) {
+	return filterAntigravityHookEntries(arr, antigravityLegacyContextModeCommand)
 }
 
 var codegraphToolDefFiles = []string{
@@ -594,7 +988,8 @@ func RemoveAntigravityCodegraphToolDefs() {
 	}
 }
 
-// HasAntigravityCodegraphIndexHook reports whether the codegraph index hook is installed.
+// HasAntigravityCodegraphIndexHook reports whether the codegraph index hook
+// is installed exactly as written: both events, current command.
 func HasAntigravityCodegraphIndexHook() bool {
 	raw, ok := util.ReadFileSafe(antigravityHooksFile())
 	if !ok {
@@ -604,65 +999,19 @@ func HasAntigravityCodegraphIndexHook() bool {
 	if cfg == nil {
 		return false
 	}
-	groupObj, ok := cfg.Get("tokless-codegraph-index")
+	group, ok := cfg.Get("tokless-codegraph-index")
 	if !ok {
 		return false
 	}
-	group, ok := groupObj.(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	for _, ev := range []string{"PostToolUse", "PreInvocation"} {
-		if hasCodegraphIndexEntry(group, ev) {
-			return true
-		}
-	}
-	return false
+	command := antigravityExactCommand(toklessCommand("agy-hook", "codegraph-index"))
+	return antigravityGroupManaged(group, map[string]antigravityHookSpec{
+		"PostToolUse":   {matcher: "", command: command, exact: true, timeout: "120"},
+		"PreInvocation": {flat: true, command: command, exact: true, timeout: "120"},
+	}, true)
 }
 
-func hasCodegraphIndexEntry(group *util.OrderedMap, event string) bool {
-	v, ok := group.Get(event)
-	if !ok {
-		return false
-	}
-	arr, ok := v.([]interface{})
-	if !ok || len(arr) == 0 {
-		return false
-	}
-	entry, ok := arr[0].(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	// Flat events (PreInvocation/PostInvocation/Stop): handler objects directly.
-	if cmd, ok := entry.Get("command"); ok {
-		cmdStr, ok := cmd.(string)
-		return ok && strings.Contains(cmdStr, "agy-hook codegraph-index")
-	}
-	// Grouped events (PreToolUse/PostToolUse): {matcher, hooks:[{command}]}.
-	hooksObj, ok := entry.Get("hooks")
-	if !ok {
-		return false
-	}
-	hooksArr, ok := hooksObj.([]interface{})
-	if !ok || len(hooksArr) == 0 {
-		return false
-	}
-	hook, ok := hooksArr[0].(*util.OrderedMap)
-	if !ok {
-		return false
-	}
-	cmd, ok := hook.Get("command")
-	if !ok {
-		return false
-	}
-	cmdStr, ok := cmd.(string)
-	if !ok {
-		return false
-	}
-	return strings.Contains(cmdStr, "agy-hook codegraph-index")
-}
-
-// RemoveAntigravityCodegraphIndexHook removes the codegraph index hook group from hooks.json.
+// RemoveAntigravityCodegraphIndexHook surgically removes codegraph index
+// hooks from hooks.json, preserving foreign hooks and events in the group.
 func RemoveAntigravityCodegraphIndexHook() {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -673,8 +1022,7 @@ func RemoveAntigravityCodegraphIndexHook() {
 	if cfg == nil {
 		return
 	}
-	if _, ok := cfg.Get("tokless-codegraph-index"); ok {
-		cfg.Delete("tokless-codegraph-index")
+	if removeAntigravityHookGroup(cfg, "tokless-codegraph-index", antigravityCodegraphCommandManaged) {
 		_ = saveJSONC(hooksFile, cfg)
 	}
 }
@@ -698,7 +1046,17 @@ func InstallAntigravityCodegraphIndexHook() {
 		cfg = util.NewOrderedMap()
 	}
 
+	var existingGroup any
+	if existing, exists := cfg.Get("tokless-codegraph-index"); exists {
+		if !antigravityCodegraphGroupManaged(existing) {
+			util.L.Warn("Antigravity " + hooksFile + `: group "tokless-codegraph-index" is not managed by tokless; leaving it unchanged`)
+			return
+		}
+		existingGroup = existing
+	}
+
 	group := util.NewOrderedMap()
+	antigravityCopyEnabled(group, existingGroup)
 
 	hookCfg := util.NewOrderedMap()
 	hookCfg.Set("type", "command")
@@ -869,7 +1227,7 @@ func antigravityPermissionManaged(entry, settingsFile string) bool {
 			return false
 		}
 		group, _ := cfg.Get("rtk")
-		return antigravityRtkGroupManaged(group)
+		return antigravityRtkGroupHasCommand(group)
 	}
 	if strings.HasPrefix(entry, "mcp(") {
 		toolID := strings.TrimSuffix(strings.TrimPrefix(entry, "mcp("), "/*)")
@@ -1070,6 +1428,9 @@ func antigravityDesktopPaths() []string {
 	}
 }
 
+// cleanAntigravityDeadHookGroups removes dead flat PreToolUse groups only
+// when every command in the group is a tokless-managed invocation; a
+// foreign group that merely carries hook_event_name is preserved.
 func cleanAntigravityDeadHookGroups() {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -1090,7 +1451,21 @@ func cleanAntigravityDeadHookGroups() {
 		if !ok {
 			continue
 		}
-		if hookEvent, has := gm.Get("hook_event_name"); has && hookEvent == "PreToolUse" {
+		if hookEvent, has := gm.Get("hook_event_name"); !has || hookEvent != "PreToolUse" {
+			continue
+		}
+		commands := antigravityCollectCommands(gm)
+		if len(commands) == 0 {
+			continue
+		}
+		managed := true
+		for _, command := range commands {
+			if !antigravityDeadHookCommand(command) {
+				managed = false
+				break
+			}
+		}
+		if managed {
 			cfg.Delete(name)
 			changed = true
 		}
@@ -1100,12 +1475,24 @@ func cleanAntigravityDeadHookGroups() {
 	}
 }
 
+func antigravityDeadHookCommand(command string) bool {
+	return antigravityRtkCommandManaged(command) ||
+		antigravityLegacyContextModeCommand(command) ||
+		antigravityCodegraphCommandManaged(command) ||
+		antigravityProjectmemCommandManaged(command)
+}
+
 // CleanupDeadIdeHooks removes stale codegraph-index hooks from flat settings.json files
 // and the grouped hooks.json.
 func CleanupDeadIdeHooks() {
 	gemini := filepath.Join(util.Home(), ".gemini")
+	// ~/.gemini/settings.json is shared with Gemini CLI; only remove tokless
+	// codegraph residue there so upstream context-mode hooks survive. The
+	// antigravity-specific settings files are ours to scrub of legacy
+	// context-mode hooks tokless used to write.
+	sharedGemini := filepath.Join(gemini, "settings.json")
 	for _, p := range []string{
-		filepath.Join(gemini, "settings.json"),
+		sharedGemini,
 		filepath.Join(gemini, "antigravity", "settings.json"),
 		filepath.Join(gemini, "antigravity-ide", "settings.json"),
 		filepath.Join(gemini, "antigravity-cli", "settings.json"),
@@ -1136,8 +1523,12 @@ func CleanupDeadIdeHooks() {
 			if !ok {
 				continue
 			}
-			kept := filterCodegraphIndexEntries(entries)
-			if len(kept) != len(entries) {
+			filter := filterAntigravityDeadEntries
+			if p == sharedGemini {
+				filter = filterCodegraphIndexEntries
+			}
+			kept, entriesChanged := filter(entries)
+			if entriesChanged {
 				changed = true
 				if len(kept) == 0 {
 					hooks.Delete(event)
@@ -1158,44 +1549,19 @@ func CleanupDeadIdeHooks() {
 	}
 }
 
-func filterCodegraphIndexEntries(arr []interface{}) []interface{} {
-	var kept []interface{}
-	for _, e := range arr {
-		em, ok := e.(*util.OrderedMap)
-		if !ok {
-			kept = append(kept, e)
-			continue
-		}
-		hv, ok := em.Get("hooks")
-		if !ok {
-			kept = append(kept, e)
-			continue
-		}
-		ha, ok := hv.([]interface{})
-		if !ok {
-			kept = append(kept, e)
-			continue
-		}
-		drop := false
-		for _, h := range ha {
-			hm, ok := h.(*util.OrderedMap)
-			if !ok {
-				continue
-			}
-			if c, ok := hm.Get("command"); ok {
-				if s, ok := c.(string); ok {
-					if strings.Contains(s, "agy-hook codegraph-index") || strings.Contains(s, "context-mode hook gemini-cli") {
-						drop = true
-						break
-					}
-				}
-			}
-		}
-		if !drop {
-			kept = append(kept, e)
-		}
-	}
-	return kept
+// filterCodegraphIndexEntries removes only exact stale codegraph invocations,
+// not any command mentioning them, and preserves foreign hooks sharing an entry.
+func filterCodegraphIndexEntries(arr []interface{}) ([]interface{}, bool) {
+	return filterAntigravityHookEntries(arr, antigravityCodegraphCommandManaged)
+}
+
+// filterAntigravityDeadEntries removes exact stale codegraph and legacy
+// context-mode invocations from antigravity-owned settings files.
+func filterAntigravityDeadEntries(arr []interface{}) ([]interface{}, bool) {
+	return filterAntigravityHookEntries(arr, func(command string) bool {
+		return antigravityCodegraphCommandManaged(command) ||
+			antigravityLegacyContextModeCommand(command)
+	})
 }
 
 var antigravity = &core.AgentManifest{
@@ -1335,7 +1701,9 @@ func antigravityMcpMatches(toolID string, existing any, legacyOK bool) bool {
 
 const antigravityProjectmemGroup = "projectmem-context"
 
-// InstallAntigravityProjectmemHook pushes project memory into each agy session.
+// InstallAntigravityProjectmemHook pushes project memory into each agy
+// session. Foreign groups under either the current or legacy name are
+// preserved and refuse the install rather than being overwritten/deleted.
 func InstallAntigravityProjectmemHook() bool {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -1346,6 +1714,16 @@ func InstallAntigravityProjectmemHook() bool {
 		}
 		cfg = util.NewOrderedMap()
 	}
+	var existingGroups []any
+	for _, name := range []string{antigravityProjectmemGroup, "tokless-projectmem"} {
+		if existing, exists := cfg.Get(name); exists {
+			if !antigravityProjectmemGroupManaged(existing) {
+				util.L.Warn("Antigravity " + hooksFile + `: group "` + name + `" is not managed by tokless; leaving it unchanged`)
+				return false
+			}
+			existingGroups = append(existingGroups, existing)
+		}
+	}
 	command, _ := toklessCommandOK("projectmem-hook", "agy")
 	if command == "" {
 		return false
@@ -1355,6 +1733,7 @@ func InstallAntigravityProjectmemHook() bool {
 	hook.Set("command", command)
 	hook.Set("timeout", 15)
 	group := util.NewOrderedMap()
+	antigravityCopyEnabled(group, existingGroups...)
 	group.Set("SessionStart", []interface{}{hook})
 	cfg.Delete("tokless-projectmem")
 	cfg.Set(antigravityProjectmemGroup, group)
@@ -1371,9 +1750,21 @@ func InstallAntigravityProjectmemHook() bool {
 
 func HasAntigravityProjectmemHook() bool {
 	raw, ok := util.ReadFileSafe(antigravityHooksFile())
-	return ok && strings.Contains(raw, `"`+antigravityProjectmemGroup+`"`) && strings.Contains(raw, "projectmem-hook agy")
+	if !ok {
+		return false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	group, ok := cfg.Get(antigravityProjectmemGroup)
+	return ok && antigravityGroupManaged(group, map[string]antigravityHookSpec{
+		"SessionStart": {flat: true, command: antigravityExactCommand(toklessCommand("projectmem-hook", "agy")), exact: true, timeout: "15"},
+	}, true)
 }
 
+// RemoveAntigravityProjectmemHook surgically removes projectmem hooks from
+// the current and legacy groups, preserving foreign hooks and events.
 func RemoveAntigravityProjectmemHook() {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
@@ -1384,12 +1775,13 @@ func RemoveAntigravityProjectmemHook() {
 	if cfg == nil {
 		return
 	}
-	if _, ok := cfg.Get(antigravityProjectmemGroup); ok {
-		cfg.Delete(antigravityProjectmemGroup)
-		_ = saveJSONC(hooksFile, cfg)
+	changed := false
+	for _, name := range []string{antigravityProjectmemGroup, "tokless-projectmem"} {
+		if removeAntigravityHookGroup(cfg, name, antigravityProjectmemCommandManaged) {
+			changed = true
+		}
 	}
-	if _, ok := cfg.Get("tokless-projectmem"); ok {
-		cfg.Delete("tokless-projectmem")
+	if changed {
 		_ = saveJSONC(hooksFile, cfg)
 	}
 }
