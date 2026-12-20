@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode/utf16"
 )
@@ -54,7 +55,13 @@ func (m *OrderedMap) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if d, ok := t.(json.Delim); !ok || d != '{' {
-		return json.Unmarshal(data, &m.values)
+		if err := json.Unmarshal(data, &m.values); err != nil {
+			return err
+		}
+		if m.values == nil { // top-level null: an empty object, so Set does not panic
+			m.values = map[string]any{}
+		}
+		return nil
 	}
 	for dec.More() {
 		keyTok, err := dec.Token()
@@ -109,6 +116,18 @@ func decodeOrdered(raw json.RawMessage) (any, error) {
 	return v, nil
 }
 
+// marshalNoEscape is json.Marshal without HTML escaping, so hook commands
+// containing && or < > survive byte-stable instead of churning to \u0026.
+func marshalNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
 // MarshalJSON writes object keys in preserved order.
 func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
@@ -117,13 +136,13 @@ func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		kb, err := json.Marshal(k)
+		kb, err := marshalNoEscape(k)
 		if err != nil {
 			return nil, err
 		}
 		buf.Write(kb)
 		buf.WriteByte(':')
-		vb, err := json.Marshal(m.values[k])
+		vb, err := marshalNoEscape(m.values[k])
 		if err != nil {
 			return nil, err
 		}
@@ -133,57 +152,65 @@ func (m *OrderedMap) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// stripComments removes // and /* */ comments and trailing commas.
-func stripComments(s string) string {
-	out := make([]byte, 0, len(s))
+// maskJSONC blanks // and /* */ comments with spaces, so every byte offset still matches the raw text.
+// blankTrailing also blanks trailing commas before } or ].
+// ok=false on a comma with no preceding value (leading or doubled comma):
+// blanking a trailing comma must not turn "[,]" or "[1,,]" into valid JSON.
+func maskJSONC(s string, blankTrailing bool) (string, bool) {
+	out := []byte(s)
 	i, n := 0, len(s)
 	inStr, esc := false, false
 	var strCh byte
+	prev, sig := byte(0), -1 // last significant byte outside strings/comments, and its offset
 	for i < n {
 		ch := s[i]
 		if inStr {
-			out = append(out, ch)
 			if esc {
 				esc = false
 			} else if ch == '\\' {
 				esc = true
 			} else if ch == strCh {
 				inStr = false
+				prev, sig = '"', i
 			}
 			i++
 			continue
 		}
 		if ch == '"' || ch == '\'' {
-			inStr = true
-			strCh = ch
-			out = append(out, ch)
+			inStr, strCh = true, ch
 			i++
 			continue
 		}
 		if ch == '/' && i+1 < n && s[i+1] == '/' {
 			for i < n && s[i] != '\n' {
+				out[i] = ' '
 				i++
 			}
 			continue
 		}
 		if ch == '/' && i+1 < n && s[i+1] == '*' {
-			i += 2
-			for i+1 < n && !(s[i] == '*' && s[i+1] == '/') {
-				i++
+			end := i + 2
+			for end+1 < n && !(s[end] == '*' && s[end+1] == '/') {
+				end++
 			}
-			i += 2
+			end = min(end+2, n)
+			for ; i < end; i++ {
+				out[i] = ' '
+			}
 			continue
 		}
-		if ch == '}' || ch == ']' {
-			last := len(bytes.TrimRight(out, " \t\r\n")) - 1
-			if last >= 0 && out[last] == ',' {
-				out[last] = ' '
-			}
+		if ch == ',' && (prev == 0 || prev == ',' || prev == '{' || prev == '[' || prev == ':') {
+			return "", false
 		}
-		out = append(out, ch)
+		if blankTrailing && (ch == '}' || ch == ']') && prev == ',' {
+			out[sig] = ' '
+		}
+		if ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+			prev, sig = ch, i
+		}
 		i++
 	}
-	return string(out)
+	return string(out), true
 }
 
 // NormalizeJSONText strips a UTF-8 BOM and decodes UTF-16 text from Windows editors.
@@ -214,7 +241,10 @@ func decodeUTF16(b []byte, order binary.ByteOrder) string {
 
 // ParseJsonc parses JSON-with-comments into an ordered map.
 func ParseJsonc(text string) (*OrderedMap, error) {
-	stripped := stripComments(NormalizeJSONText(text))
+	stripped, ok := maskJSONC(NormalizeJSONText(text), true)
+	if !ok {
+		return nil, errors.New("invalid comma in JSONC")
+	}
 	m := NewOrderedMap()
 	if strings.TrimSpace(stripped) == "" {
 		return m, nil

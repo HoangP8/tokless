@@ -372,7 +372,7 @@ func TestOpenCodeBYOKRoutesUseNamespaceAndCleanup(t *testing.T) {
 		t.Fatal("OpenCode route was not namespaced")
 	}
 	raw, ok := util.ReadFileSafe(util.OpenCodePathsResolved().Config)
-	if !ok || !strings.Contains(raw, `"routes"`) || !strings.Contains(raw, `"shared": "opencode:shared.`) {
+	if !ok || !strings.Contains(raw, `"routes"`) || !strings.Contains(raw, `"shared":"opencode:shared.`) {
 		t.Fatalf("custom BYOK route missing from plugin options: %s", raw)
 	}
 	if _, ok := util.ReadBYOKRoute("shared"); ok {
@@ -403,7 +403,7 @@ func TestOpenCodeRetrieveSettingRestoresUserValue(t *testing.T) {
 		t.Fatal("remove no change")
 	}
 	raw, _ := util.ReadFileSafe(path)
-	if !strings.Contains(raw, `"headroom_retrieve": true`) {
+	if !strings.Contains(raw, `"headroom_retrieve":true`) {
 		t.Fatalf("retrieve setting not restored: %s", raw)
 	}
 }
@@ -732,7 +732,7 @@ func TestRemoveOpenCodeProxyUnwiresStalePluginAfterPortChange(t *testing.T) {
 	if strings.Contains(raw, openCodeTransportPluginURL()) {
 		t.Fatalf("stale plugin left behind:\n%s", raw)
 	}
-	if !strings.Contains(raw, "file://user-plugin.js") || !strings.Contains(raw, `"theme": "dark"`) {
+	if !strings.Contains(raw, "file://user-plugin.js") || !strings.Contains(raw, `"theme":"dark"`) {
 		t.Fatalf("user config lost:\n%s", raw)
 	}
 	if OpenCodeProxyWired() {

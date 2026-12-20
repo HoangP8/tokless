@@ -113,7 +113,6 @@ func TestIsToklessManagedHook(t *testing.T) {
 		{"tokless", "rtk-hook", "claude"},
 		{"C:/bin/tokless.exe", "rtk-hook", "codex"},
 		{"tokless", "codex-perm", "codex"},
-		{"tokless", "index", "--auto", "droid"},
 		{"tokless", "agy-hook", "codegraph-index"},
 		{"tokless", "copilot-hook", "codegraph-index"},
 	}
@@ -125,6 +124,7 @@ func TestIsToklessManagedHook(t *testing.T) {
 	no := [][]string{
 		{"custom-wrapper", "rtk-hook", "claude"},
 		{"tokless", "doctor"},
+		{"tokless", "index", "--auto", "droid"},
 		{"rtk", "hook", "claude"},
 		{"tokless"},
 	}
@@ -601,6 +601,14 @@ func TestManagedHookCommandsCline(t *testing.T) {
 	}
 }
 
+func TestExtractClineHookCommandQuotedPath(t *testing.T) {
+	// ShQuote writes ' as '\''; the extracted command must split back to the path.
+	cmd := extractClineHookCommand("exec '/tmp/o'\\''brien/tokless' rtk-hook cline\n")
+	if got := util.SplitCommand(cmd); !reflect.DeepEqual(got, []string{"/tmp/o'brien/tokless", "rtk-hook", "cline"}) {
+		t.Fatalf("cmd %q split to %q", cmd, got)
+	}
+}
+
 func TestProbeAgentRuntimeClaudeBashHostile(t *testing.T) {
 	orig := util.IsWin
 	defer func() { util.IsWin = orig }()
@@ -730,6 +738,26 @@ func TestLiveHookEmptyStdinExit0(t *testing.T) {
 	writeExit0(t, fake)
 	if detail := liveHook([]string{fake, "rtk-hook", "claude"}); detail != "" {
 		t.Fatalf("liveHook: %q", detail)
+	}
+}
+
+// A probed hook may be an older tokless with no probe gate. It must not write the real HOME.
+func TestLiveHookRunsUnderScratchHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake hook")
+	}
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	fake := filepath.Join(t.TempDir(), "tokless")
+	script := "#!/bin/sh\nmkdir -p \"$HOME/.local/share/tokless/headroom\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if detail := liveHook([]string{fake, "rtk-hook", "claude"}); detail != "" {
+		t.Fatalf("liveHook: %q", detail)
+	}
+	if _, err := os.Stat(filepath.Join(realHome, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("live hook probe wrote under real HOME: %v", err)
 	}
 }
 

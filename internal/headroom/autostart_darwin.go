@@ -24,7 +24,7 @@ const proxyAutostartLabel = "com.tokless.headroom.proxy"
 const proxyAutostartMechanism = `LaunchAgent "` + proxyAutostartLabel + `"`
 
 var runLaunchctl = func(args ...string) ([]byte, error) {
-	return exec.Command("launchctl", args...).CombinedOutput()
+	return util.CappedCombinedOutput(exec.Command("launchctl", args...))
 }
 
 func proxyAutostartPlistPath() string {
@@ -98,7 +98,7 @@ func enableProxyAutostartOS() (err error) {
 	oldLoaded := false
 	oldEnabled := true
 	if oldPlistExists {
-		output, printErr := exec.Command("launchctl", "print", domain()+"/"+proxyAutostartLabel).CombinedOutput()
+		output, printErr := util.CappedCombinedOutput(exec.Command("launchctl", "print", domain()+"/"+proxyAutostartLabel))
 		if printErr == nil {
 			oldLoaded = true
 		} else if !launchctlServiceNotFound(output) {
@@ -189,7 +189,7 @@ func enableProxyAutostartOS() (err error) {
 }
 
 func launchctlServiceEnabled() (bool, error) {
-	out, err := exec.Command("launchctl", "print-disabled", domain()).CombinedOutput()
+	out, err := util.CappedCombinedOutput(exec.Command("launchctl", "print-disabled", domain()))
 	if err != nil {
 		return false, fmt.Errorf("query disabled launch agents: %w", err)
 	}
@@ -263,7 +263,7 @@ func ProxyAutostartEnabled() bool {
 		return false
 	}
 	macUID := macCurrentUID()
-	out, err := exec.Command("launchctl", "print", "gui/"+macUID+"/"+proxyAutostartLabel).Output()
+	out, err := util.CappedOutput(exec.Command("launchctl", "print", "gui/"+macUID+"/"+proxyAutostartLabel))
 	if err != nil {
 		return false
 	}

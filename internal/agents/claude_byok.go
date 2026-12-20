@@ -182,7 +182,13 @@ func claudeTakeoverBYOK(cfg *util.OrderedMap, env *util.OrderedMap, upstream str
 	kept, _ := claudeCustomHeadersDrop(lines)
 	kept = append(kept, claudeProxyHeaderLine+normalizedUpstream)
 	claudeCustomHeadersSet(env, kept)
-	managed := util.StringifyJSON(cfg)
+	managed, err := util.EditJSONC(original, cfg)
+	if err != nil {
+		if routeRegistered {
+			rollbackBYOKRouteLogged("claude", claudeByokStashProvider, previousRoute)
+		}
+		return false
+	}
 	entry.Managed = []byte(managed)
 	if err := saveClaudeBYOKStashLocked(entry, stash); err != nil {
 		if routeRegistered {
@@ -248,11 +254,15 @@ func claudeRestoreBYOK(_ *util.OrderedMap, _ *util.OrderedMap) bool {
 		if env.Len() == 0 {
 			cfg.Delete("env")
 		}
+		next, err := util.EditJSONC(current, cfg)
+		if err != nil {
+			return false
+		}
 		prevRoute, hasPrev := util.ReadBYOKRoute("claude:" + claudeByokStashProvider)
 		if err := deleteBYOKRoute("claude", claudeByokStashProvider); err != nil {
 			return false
 		}
-		if err := util.WriteFileAtomic(util.ClaudeCodePaths().Settings, util.StringifyJSON(cfg), 0o644); err != nil {
+		if err := util.WriteFileAtomic(util.ClaudeCodePaths().Settings, next, 0o644); err != nil {
 			if hasPrev {
 				restoreDeletedBYOKRoutes([]BYOKRoute{prevRoute})
 			}
@@ -305,11 +315,15 @@ func claudeRestoreBYOK(_ *util.OrderedMap, _ *util.OrderedMap) bool {
 			}
 		}
 	}
+	next, err := util.EditJSONC(current, cfg)
+	if err != nil {
+		return false
+	}
 	prevRoute, hasPrev := util.ReadBYOKRoute("claude:" + claudeByokStashProvider)
 	if err := deleteBYOKRoute("claude", claudeByokStashProvider); err != nil {
 		return false
 	}
-	if err := util.WriteFileAtomic(util.ClaudeCodePaths().Settings, util.StringifyJSON(cfg), 0o644); err != nil {
+	if err := util.WriteFileAtomic(util.ClaudeCodePaths().Settings, next, 0o644); err != nil {
 		if hasPrev {
 			restoreDeletedBYOKRoutes([]BYOKRoute{prevRoute})
 		}

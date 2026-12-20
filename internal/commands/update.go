@@ -44,6 +44,8 @@ func updateScope(opts InitOptions) ([]*core.ToolManifest, error) {
 }
 
 func RunUpdate(opts InitOptions) int {
+	util.VersionCacheReadOnly = opts.DryRun
+	defer func() { util.VersionCacheReadOnly = false }()
 	scope, err := updateScope(opts)
 	if err != nil {
 		util.L.Err(err.Error())
@@ -164,25 +166,36 @@ func RunUpdate(opts InitOptions) int {
 		return 0
 	}
 
-	if ctxWiringStale {
-		if ctx := core.GetTool("context-mode"); ctx != nil {
-			for id, e := range resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{}) {
-				util.L.Debug(id + " wiring refresh failed: " + firstLine(e.Error()))
+	// Mutations are deferred until after the selection prompt below, so
+	// cancelling / selecting nothing applies no wiring or plugin changes.
+	refreshWiring := func() {
+		if ctxWiringStale {
+			if ctx := core.GetTool("context-mode"); ctx != nil {
+				_, errs := resyncWiringOpts([]*core.ToolManifest{ctx}, core.RunOpts{}, false)
+				for id, e := range errs {
+					util.L.Debug(id + " wiring refresh failed: " + firstLine(e.Error()))
+				}
 			}
 		}
-	}
-	if !scoped {
-		toolsPkg.RefreshManagedPlugins()
+		if !scoped {
+			toolsPkg.RefreshManagedPlugins()
+		}
 	}
 
 	if len(changed) == 0 {
+		refreshWiring()
 		toolsPkg.ConfigureInstructionConflicts(true)
-		resyncInstructionWiring(opts.Tools...)
+		repaired := resyncStaleWiring(scope, changed)
+		if resyncInstructionWiring(opts.Tools...) {
+			repaired = true
+		}
 		toolsPkg.ConfigureInstructionConflicts(false)
 		if !scoped {
 			agents.PiUpdatePackages()
 		}
-		treeStatus(statusOK("Everything up to date."))
+		if !repaired {
+			treeStatus(statusOK("Everything up to date."))
+		}
 		printRepoFooter(true)
 		util.L.Raw("")
 		return 0
@@ -216,6 +229,7 @@ func RunUpdate(opts InitOptions) int {
 			return 0
 		}
 	}
+	refreshWiring()
 
 	nodeOK := true
 	if !opts.DryRun {
@@ -309,13 +323,15 @@ func RunUpdate(opts InitOptions) int {
 	// Re-pin upgraded tools' per-agent config to the freshly installed version.
 	if !opts.DryRun {
 		toolsPkg.ConfigureInstructionConflicts(true)
-		for id, e := range resyncWiringOpts(tools, core.RunOpts{Upgrade: true}) {
+		_, errs := resyncWiringOpts(tools, core.RunOpts{Upgrade: true}, false)
+		for id, e := range errs {
 			treeStatus(statusWarn(id + " re-pin failed: " + firstLine(e.Error())))
 			updated = removeString(updated, id)
 			if !contains(failed, id) {
 				failed = append(failed, id)
 			}
 		}
+		resyncStaleWiring(scope, changed)
 		resyncInstructionWiring(opts.Tools...)
 		toolsPkg.ConfigureInstructionConflicts(false)
 		if !scoped {
@@ -346,19 +362,57 @@ func RunUpdate(opts InitOptions) int {
 // resyncWiring re-runs WireFor for each upgraded tool only on agents where it is
 // already wired (gated by VerifyFor), syncing version pins without newly wiring.
 func resyncWiring(tools []*core.ToolManifest) {
-	resyncWiringOpts(tools, core.RunOpts{Upgrade: true})
+	resyncWiringOpts(tools, core.RunOpts{Upgrade: true}, false)
 }
 
-func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts) map[string]error {
+// resyncStaleWiring rewrites owned but non-canonical wiring of selected tools that
+// were not upgraded this run. It reports whether any wiring was rewritten.
+func resyncStaleWiring(scope []*core.ToolManifest, changed []string) bool {
+	var tools []*core.ToolManifest
+	for _, t := range scope {
+		if !t.InstructionOnly && !contains(changed, t.ID) {
+			tools = append(tools, t)
+		}
+	}
+	rewritten, errs := resyncWiringOpts(tools, core.RunOpts{Repair: true}, true)
+	for id, e := range errs {
+		treeStatus(statusWarn(id + " wiring repair failed: " + firstLine(e.Error())))
+	}
+	if len(rewritten) > 0 {
+		treeStatus(statusOK("Repaired " + joinComma(rewritten) + " wiring."))
+	}
+	return len(rewritten) > 0
+}
+
+// staleWiring reports tokless-owned wiring that VerifyFor rejects. Foreign entries never match.
+func staleWiring(tool *core.ToolManifest, agentID string) bool {
+	canonical, ok := tool.VerifyFor[agentID]
+	if !ok || tool.OwnedFor == nil || !tool.OwnedFor(agentID) {
+		return false
+	}
+	r := canonical()
+	return r == nil || !*r
+}
+
+// resyncWiringOpts re-runs wiring on detected agents. staleOnly narrows it to stale owned
+// wiring. It returns the tools rewritten without error and the first error per tool.
+func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts, staleOnly bool) ([]string, map[string]error) {
 	errs := map[string]error{}
-	agents := core.ListAgents()
+	var rewritten []string
+	list := core.ListAgents()
 	for _, tool := range tools {
-		for _, agent := range agents {
+		for _, agent := range list {
 			wire, ok := tool.WireFor[agent.ID]
-			if !ok || !agent.Detect().Installed {
+			if !ok {
 				continue
 			}
-			if verify, vok := tool.WiredAnyFor[agent.ID]; vok {
+			// No verifier means we cannot tell whether it is already wired;
+			// resync must never newly wire (or resurrect) such agents.
+			if staleOnly {
+				if !staleWiring(tool, agent.ID) {
+					continue
+				}
+			} else if verify, vok := tool.WiredAnyFor[agent.ID]; vok {
 				if r := verify(); r == nil || !*r {
 					continue
 				}
@@ -366,17 +420,33 @@ func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts) map[string]er
 				if r := verify(); r == nil || !*r {
 					continue
 				}
+			} else {
+				continue
 			}
+			if !agent.Detect().Installed {
+				continue
+			}
+			var e error
+			var done bool
 			_ = util.WithSilencedLogs(func() error {
-				_, e := wire(ro)
-				if e != nil && errs[tool.ID] == nil {
-					errs[tool.ID] = e
-				}
+				done, e = wire(ro)
 				return nil
 			})
+			if e == nil && staleOnly && (!done || staleWiring(tool, agent.ID)) {
+				e = fmt.Errorf("repair did not take effect")
+			}
+			if e != nil {
+				if errs[tool.ID] == nil {
+					errs[tool.ID] = e
+				}
+				continue
+			}
+			if !contains(rewritten, tool.ID) {
+				rewritten = append(rewritten, tool.ID)
+			}
 		}
 	}
-	return errs
+	return rewritten, errs
 }
 
 func removeString(ss []string, s string) []string {
@@ -390,7 +460,7 @@ func removeString(ss []string, s string) []string {
 }
 
 // resyncInstructionWiring refreshes already-wired static instructions on update.
-func resyncInstructionWiring(ids ...string) {
+func resyncInstructionWiring(ids ...string) bool {
 	var tools []*core.ToolManifest
 	for _, tool := range core.ListTools() {
 		if tool.InstructionOnly && (len(ids) == 0 || contains(ids, tool.ID)) {
@@ -398,6 +468,14 @@ func resyncInstructionWiring(ids ...string) {
 		}
 	}
 	resyncWiring(tools)
+	if len(ids) > 0 || !agents.HasCursorProjectRulesHookOwned() || agents.HasCursorProjectRulesHook() {
+		return false
+	}
+	if agents.InstallCursorProjectRulesHook() {
+		return true
+	}
+	util.L.Warn("cursor project-rules hook repair failed")
+	return false
 }
 
 func openCodeResyncNote(pin, hide, migrate bool) string {
