@@ -456,11 +456,16 @@ func cleanupWorkspaceCodexContextModeMcp(activeCodexDir string) {
 
 func cleanupCodexContextModeHooksInDir(dir string) {
 	hooksPath := filepath.Join(dir, "hooks.json")
-	if !util.Exists(hooksPath) {
+	raw, ok := util.ReadFileSafe(hooksPath)
+	if !ok {
 		return
 	}
-	raw, _ := util.ReadFileSafe(hooksPath)
-	next := removeCodexContextModeHooks(loadOrdered(hooksPath))
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		// Invalid or unreadable config is not ours to delete.
+		return
+	}
+	next := removeCodexContextModeHooks(cfg)
 	if next.Len() == 0 {
 		_ = os.Remove(hooksPath)
 		return
