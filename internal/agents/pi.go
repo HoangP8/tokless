@@ -96,21 +96,30 @@ func piPurge(sources []string) int {
 	return n
 }
 
-func piPackagesLoad() *util.OrderedMap {
-	raw, ok := util.ReadFileSafe(piSettingsFile())
-	if !ok {
-		return util.NewOrderedMap()
+// piPackagesLoad reads the Pi settings. ok is false when the file exists but does not parse; writers must then leave it alone.
+func piPackagesLoad() (*util.OrderedMap, bool) {
+	raw, exists := util.ReadFileSafe(piSettingsFile())
+	if !exists {
+		return util.NewOrderedMap(), true
 	}
 	if cfg := util.TryParseJsonc(raw); cfg != nil {
-		return cfg
+		return cfg, true
 	}
-	return util.NewOrderedMap()
+	return util.NewOrderedMap(), false
+}
+
+// piWriteSettings writes cfg over the Pi settings text, keeping its comments.
+func piWriteSettings(cfg *util.OrderedMap) bool {
+	raw, _ := util.ReadFileSafe(piSettingsFile())
+	return util.WriteJSONC(piSettingsFile(), raw, cfg) == nil
 }
 
 // piSettingsLoadWritable loads settings.json for a rewrite. It refuses when
-// the file exists but cannot be read or parsed, or carries JSONC comments a
-// rewrite would drop, so a broken user file is preserved instead of being
-// replaced by a packages-only stub. A missing or empty file is safe.
+// the file exists but cannot be read or parsed, so a broken user file is
+// preserved instead of being replaced by a packages-only stub. JSONC
+// comments are safe: piWriteSettings edits in place via WriteJSONC and
+// preserves them (main #93), so they are not a refusal reason.
+// A missing or empty file is safe.
 func piSettingsLoadWritable() (*util.OrderedMap, bool) {
 	f := piSettingsFile()
 	raw, ok := util.ReadFileSafe(f)
@@ -119,9 +128,6 @@ func piSettingsLoadWritable() (*util.OrderedMap, bool) {
 			return nil, false
 		}
 		return util.NewOrderedMap(), true
-	}
-	if util.HasJSONCComments(raw) {
-		return nil, false
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
@@ -219,7 +225,8 @@ func PiSourceHas(source string) bool {
 	if want == "" {
 		return false
 	}
-	v, ok := piPackagesLoad().Get("packages")
+	pkgs, _ := piPackagesLoad()
+	v, ok := pkgs.Get("packages")
 	if !ok {
 		return false
 	}
@@ -240,7 +247,8 @@ func PiPackageSettingsSource(source string) string {
 	if want == "" {
 		return ""
 	}
-	v, ok := piPackagesLoad().Get("packages")
+	pkgs, _ := piPackagesLoad()
+	v, ok := pkgs.Get("packages")
 	if !ok {
 		return ""
 	}
@@ -286,7 +294,7 @@ func piPackagesAdd(source string) bool {
 		}
 	}
 	cfg.Set("packages", append(arr, source))
-	return util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg)) == nil
+	return piWriteSettings(cfg)
 }
 
 func piPackagesRemove(source string) bool {
@@ -324,7 +332,7 @@ func piPackagesRemove(source string) bool {
 	} else {
 		cfg.Set("packages", kept)
 	}
-	return util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg)) == nil
+	return piWriteSettings(cfg)
 }
 
 func piIsPinned(src string) bool {
@@ -510,9 +518,6 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 	if !ok && util.Exists(f) {
 		return false, f
 	}
-	if util.HasJSONCComments(raw) {
-		return false, f
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -558,16 +563,11 @@ func ConfigurePiMcp(toolID string) (changed bool, file string) {
 		entry.Set("exposure", "direct")
 		servers.Set(toolID, entry)
 	}
-	next := util.StringifyJSON(cfg)
-	if next == raw {
+	next, err := util.EditJSONC(raw, cfg)
+	if err != nil || next == raw {
 		return false, f
 	}
 	if err := util.WriteFile(f, next); err != nil {
-		return false, f
-	}
-	// Verify the written entry really is the bounded one before
-	// reporting a change callers treat as a successful wire.
-	if !PiMcpBounded(toolID) {
 		return false, f
 	}
 	return true, f
@@ -603,7 +603,7 @@ func RemovePiMcp(toolID string) bool {
 		return false
 	}
 	sm.Delete(toolID)
-	return util.WriteFile(piMcpFile(), util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(piMcpFile(), raw, cfg) == nil
 }
 
 // PiMcpBounded reports whether the MCP entry for toolID spawns through tokless.

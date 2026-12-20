@@ -84,7 +84,7 @@ func TestPiInstallSource_TestMode(t *testing.T) {
 		t.Fatal("missing after install")
 	}
 	// unpin
-	cfg := piPackagesLoad()
+	cfg, _ := piPackagesLoad()
 	cfg.Set("packages", []any{"npm:pi-mcp-adapter@2.5.4"})
 	_ = util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg))
 	if !PiInstallSource(PiSrcMcpAdapter) {
@@ -224,7 +224,7 @@ func TestPiRemoveMcpAdapter(t *testing.T) {
 func TestPiUpdatePackages_Unpins(t *testing.T) {
 	setPiTestHome(t)
 	t.Setenv("TOKLESS_TEST", "1")
-	cfg := piPackagesLoad()
+	cfg, _ := piPackagesLoad()
 	cfg.Set("packages", []any{"npm:pi-mcp-adapter@2.5.4", "npm:user-pkg@1.0.0"})
 	_ = util.WriteFile(piSettingsFile(), util.StringifyJSON(cfg))
 	PiUpdatePackages()
@@ -261,18 +261,9 @@ func TestPiSettingsUnparseablePreserved(t *testing.T) {
 	}
 }
 
-func TestPiSettingsCommentsAndNonArrayPackagesPreserved(t *testing.T) {
+func TestPiSettingsNonArrayPackagesPreserved(t *testing.T) {
 	setPiTestHome(t)
 	_ = util.EnsureDir(piAgentDir())
-	commented := "{\n  // my packages\n  \"packages\": [\"npm:user-pkg\"]\n}\n"
-	_ = util.WriteFile(piSettingsFile(), commented)
-	if piPackagesAdd(PiSrcMcpAdapter) {
-		t.Fatal("add must refuse to drop JSONC comments")
-	}
-	if got, _ := util.ReadFileSafe(piSettingsFile()); got != commented {
-		t.Fatalf("commented settings.json was rewritten:\n%s", got)
-	}
-
 	nonArray := `{"theme":"dark","packages":"npm:user-pkg"}`
 	_ = util.WriteFile(piSettingsFile(), nonArray)
 	if piPackagesAdd(PiSrcMcpAdapter) {
