@@ -145,7 +145,7 @@ func TestConfigureOpenCodeProxyRoutesBYOKThroughHeadroom(t *testing.T) {
 		t.Fatalf("provider route header present: %s", raw)
 	}
 	raw, _ = util.ReadFileSafe(cfgPath)
-	if !strings.Contains(raw, `"plugin"`) || !strings.Contains(raw, `"proxyUrl": "http://127.0.0.1:8787"`) {
+	if !strings.Contains(raw, `"plugin"`) || !strings.Contains(raw, `"proxyUrl":"http://127.0.0.1:8787"`) {
 		t.Fatalf("transport plugin missing: %s", raw)
 	}
 }
@@ -197,7 +197,7 @@ func TestConfigureOpenCodeProxyNoBYOKNoOp(t *testing.T) {
 		t.Fatal("transport plugin was not installed")
 	}
 	raw, _ := util.ReadFileSafe(cfgPath)
-	if !strings.Contains(raw, `"theme": "dark"`) || !strings.Contains(raw, `"plugin"`) {
+	if !strings.Contains(raw, `"theme":"dark"`) || !strings.Contains(raw, `"plugin"`) {
 		t.Fatalf("config missing original content or transport plugin: %s", raw)
 	}
 }

@@ -109,6 +109,32 @@ func TestToklessPersistedAbsUsesTestCommandWhenNoInstallExists(t *testing.T) {
 	}
 }
 
+// A home override must keep the real %LOCALAPPDATA% install out of reach.
+func TestToklessPersistedAbsWindowsHonorsHomeOverride(t *testing.T) {
+	oldWin := IsWin
+	IsWin = true
+	defer func() { IsWin = oldWin }()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PATHEXT", ".EXE")
+	machine := filepath.Join(t.TempDir(), "Programs", "tokless", "tokless.exe")
+	t.Setenv("LOCALAPPDATA", filepath.Dir(filepath.Dir(filepath.Dir(machine))))
+	home := t.TempDir()
+	SetHomeOverride(home)
+	t.Cleanup(func() { SetHomeOverride("") })
+	sandboxed := filepath.Join(home, "AppData", "Local", "Programs", "tokless", "tokless.exe")
+	for _, p := range []string{machine, sandboxed} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ToklessPersistedAbs(); got != sandboxed {
+		t.Fatalf("ToklessPersistedAbs() = %q, want sandboxed %q", got, sandboxed)
+	}
+}
+
 func TestWriteFileAtomicNeverLeavesPartialPayload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
 	if err := WriteFileAtomic(path, strings.Repeat("new", 1000), 0o600); err != nil {
