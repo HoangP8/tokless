@@ -775,7 +775,7 @@ async function apply(ctx) {
     }
     try {
       const { spawnSync } = await import("node:child_process")
-      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", args.command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const r = spawnSync(TOKLESS_BIN, ["rtk-rewrite", "--", args.command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 10000 })
       if (r.status === 0 && typeof r.stdout === "string") {
         const rewritten = r.stdout.trim()
         if (rewritten && rewritten !== args.command) {
@@ -903,12 +903,8 @@ func RemoveDshBridgeRow() bool {
 		rowStart++
 	}
 	lineEnd := idx + len(marker)
-	end := strings.Index(raw[lineEnd:], "\n- ")
-	if end < 0 {
-		end = len(raw)
-	} else {
-		end += lineEnd
-	}
+	end := dshBlockEnd(raw, lineEnd)
+	rowStart = dshRemovalStart(raw, rowStart, idx, end)
 	block := raw[rowStart:end]
 	if !strings.Contains(block, yamlQuote(dshHooksFile())) {
 		return false

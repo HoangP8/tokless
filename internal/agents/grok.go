@@ -96,7 +96,7 @@ func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 		return false, grokConfigFile(), fmt.Errorf("malformed Grok MCP stash %s; refusing to wire", grokMcpStashPath())
 	}
 	raw, _ := util.ReadFileSafe(grokConfigFile())
-	if grokMcpTablePresent(raw, toolID) && !grokMcpOwned(raw, toolID) {
+	if grokMcpTablePresent(raw, toolID) && !grokMcpTableOwned(raw, toolID) {
 		return false, grokConfigFile(), fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 	}
 	var spawn util.McpSpawn
@@ -157,7 +157,7 @@ func RemoveGrokMcp(toolID string) (bool, error) {
 		}
 		return false, nil
 	}
-	if grokMcpTablePresent(raw, toolID) && !grokMcpOwned(raw, toolID) {
+	if grokMcpTablePresent(raw, toolID) && !grokMcpTableOwned(raw, toolID) {
 		return false, fmt.Errorf("mcp %s: foreign entry present; refusing to remove", toolID)
 	}
 	next := util.RemoveBlock(raw, "mcp_servers."+toolID)
@@ -220,9 +220,9 @@ func grokDisableMcp(raw, toolID string) (string, bool) {
 	return line + raw, true
 }
 
-// grokMcpOwned ignores enabled/disabled-list state: shape only. A present
+// grokMcpTableOwned ignores enabled/disabled-list state: shape only. A present
 // but unparseable table is foreign (fail closed).
-func grokMcpOwned(raw, toolID string) bool {
+func grokMcpTableOwned(raw, toolID string) bool {
 	command, args, _, ok := grokMcpFields(raw, toolID)
 	if !ok || !util.IsToklessBinary(command) {
 		return false
@@ -606,7 +606,12 @@ func RemoveGrokRtkHook() {
 }
 
 // HasGrokRtkHook reports whether the managed rtk hook file is present.
-func HasGrokRtkHook() bool {
+func HasGrokRtkHook() bool { return grokRtkHookHas(false) }
+
+// HasGrokRtkHookCanonical reports whether the managed rtk hook runs the command install writes now.
+func HasGrokRtkHookCanonical() bool { return grokRtkHookHas(true) }
+
+func grokRtkHookHas(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(grokRtkHookPath())
 	if !ok {
 		return false
@@ -617,7 +622,7 @@ func HasGrokRtkHook() bool {
 	}
 	hooks := payload.Hooks.PreToolUse[0].Hooks
 	return len(hooks) == 1 && hooks[0].Type == "command" &&
-		toklessManagedCommand(hooks[0].Command, "rtk-hook", "grok") && hooks[0].Timeout == 10
+		toklessHookMatches(hooks[0].Command, canonical, "rtk-hook", "grok") && hooks[0].Timeout == 10
 }
 
 type grokSessionStartHook struct {

@@ -20,39 +20,95 @@ func McpCommand(agentID, toolID string) []string {
 	return append([]string{spawn.Command}, spawn.Args...)
 }
 
-func ConfigureAmpMcp(toolID string) (bool, string) {
+// mcpEntryCommand extracts command+args from a JSON MCP entry.
+func mcpEntryCommand(v any) []string {
+	m, ok := v.(*util.OrderedMap)
+	if !ok {
+		return nil
+	}
+	cmd, _ := m.Get("command")
+	args, _ := m.Get("args")
+	var out []string
+	switch c := cmd.(type) {
+	case string:
+		out = []string{c}
+	case []any:
+		for _, x := range c {
+			s, ok := x.(string)
+			if !ok {
+				return nil
+			}
+			out = append(out, s)
+		}
+	default:
+		return nil
+	}
+	if list, ok := args.([]any); ok {
+		for _, x := range list {
+			s, ok := x.(string)
+			if !ok {
+				return nil
+			}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func ConfigureAmpMcp(toolID string) (bool, string, error) {
 	p := util.AmpPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
-			return false, p.Config
+			return false, p.Config, fmt.Errorf("mcp %s: unparseable config %s", toolID, p.Config)
 		}
 		cfg = util.NewOrderedMap()
 	}
 	servers, ok := mapChild(cfg, "amp.mcpServers")
 	if !ok {
 		if _, exists := cfg.Get("amp.mcpServers"); exists {
-			return false, p.Config
+			return false, p.Config, fmt.Errorf("mcp %s: amp.mcpServers is not an object", toolID)
 		}
 		servers = util.NewOrderedMap()
 		cfg.Set("amp.mcpServers", servers)
 	}
 	cmd := McpCommand("amp", toolID)
-	entry := util.NewOrderedMap()
-	entry.Set("type", "stdio")
-	entry.Set("command", cmd[0])
-	entry.Set("args", cmd[1:])
-	entry.Set("disabled", false)
-	if old, ok := servers.Get(toolID); ok && util.StringifyJSON(old) == util.StringifyJSON(entry) {
-		return false, p.Config
+	if old, ok := servers.Get(toolID); ok {
+		if !ampMcpOwned(toolID) {
+			return false, p.Config, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
+		}
+		// Owned: update managed keys only, preserve env/extra user keys.
+		em, isMap := old.(*util.OrderedMap)
+		if !isMap {
+			return false, p.Config, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
+		}
+		em.Set("type", "stdio")
+		em.Set("command", cmd[0])
+		em.Set("args", cmd[1:])
+		em.Set("disabled", false)
+	} else {
+		entry := util.NewOrderedMap()
+		entry.Set("type", "stdio")
+		entry.Set("command", cmd[0])
+		entry.Set("args", cmd[1:])
+		entry.Set("disabled", false)
+		servers.Set(toolID, entry)
 	}
-	servers.Set(toolID, entry)
-	if util.StringifyJSON(cfg) == raw {
-		return false, p.Config
+	out, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, p.Config, err
 	}
-	return util.WriteFile(p.Config, util.StringifyJSON(cfg)) == nil, p.Config
+	if out == raw {
+		return false, p.Config, nil
+	}
+	return util.WriteFile(p.Config, out) == nil, p.Config, nil
+}
+
+// ConfigureAmpMcpSafe is ConfigureAmpMcp: it already surfaces errors.
+func ConfigureAmpMcpSafe(toolID string) (bool, string, error) {
+	return ConfigureAmpMcp(toolID)
 }
 
 func ampMcpHas(toolID string, command []string) bool {
@@ -84,24 +140,33 @@ func ampMcpHas(toolID string, command []string) bool {
 }
 
 func removeAmpMcp(toolID string) bool {
+	changed, _ := removeAmpMcpSafe(toolID)
+	return changed
+}
+
+func removeAmpMcpSafe(toolID string) (bool, error) {
 	f := util.AmpPathsResolved().Config
 	raw, ok := util.ReadFileSafe(f)
 	if !ok {
-		return false
+		return false, nil
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
-		return false
+		return false, fmt.Errorf("mcp %s: unparseable config %s", toolID, f)
 	}
 	servers, ok := mapChild(cfg, "amp.mcpServers")
 	if !ok {
-		return false
+		return false, nil
 	}
-	if _, ok = servers.Get(toolID); !ok {
-		return false
+	if _, ok := servers.Get(toolID); !ok {
+		return false, nil
+	}
+	if !ampMcpOwned(toolID) {
+		return false, fmt.Errorf("mcp %s: foreign entry present; refusing to remove", toolID)
 	}
 	servers.Delete(toolID)
-	return util.WriteFile(f, util.StringifyJSON(cfg)) == nil
+	err := util.WriteJSONC(f, raw, cfg)
+	return err == nil, err
 }
 
 // newMcpRequest applies options and defaults the command to the agent's canonical spawn.
@@ -118,6 +183,7 @@ func newMcpRequest(agentID, toolID string, opts ...core.McpOption) core.McpReque
 
 func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdapter {
 	return agentMcpAdapter{id: id,
+		owned: jsonMcpOwned(pathFn, nested),
 		configure: func(req core.McpRequest) core.McpReply {
 			path := pathFn()
 			_ = util.EnsureDir(filepath.Dir(path))
@@ -142,7 +208,7 @@ func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdap
 			entry.Set("type", "stdio")
 			entry.Set("enable", true)
 			servers.Set(req.ToolID, entry)
-			return core.McpReply{Changed: util.WriteFile(path, util.StringifyJSON(cfg)) == nil, File: path}
+			return core.McpReply{Changed: util.WriteJSONC(path, raw, cfg) == nil, File: path}
 		},
 		remove: func(req core.McpRequest) core.McpReply {
 			path := pathFn()
@@ -166,7 +232,7 @@ func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdap
 				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: foreign entry present; refusing to remove", req.ToolID)}
 			}
 			servers.Delete(req.ToolID)
-			err := util.WriteFile(path, util.StringifyJSON(cfg))
+			err := util.WriteJSONC(path, raw, cfg)
 			return core.McpReply{Changed: err == nil, File: path, Err: err}
 		},
 		has: func(req core.McpRequest) bool {
@@ -246,8 +312,7 @@ func toklessMcpEntry(v any) bool {
 	default:
 		return false
 	}
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(first, `\`, `/`)), ".exe"))
-	return base == "tokless"
+	return util.IsToklessBinary(first)
 }
 
 func loadMcpJson(path string) *util.OrderedMap {
@@ -275,13 +340,41 @@ func dshBlock(raw, toolID string) (start, end int, ok bool) {
 		start++
 	}
 	lineEnd := idx + len(id)
-	end = strings.Index(raw[lineEnd:], "\n- ")
-	if end < 0 {
-		end = len(raw)
-	} else {
-		end += lineEnd
-	}
+	end = dshBlockEnd(raw, lineEnd)
 	return start, end, true
+}
+
+// dshBlockEnd ends a - insert: item at the next sibling entry or dedent,
+// so sibling plugins under the same insert list are never deleted.
+func dshBlockEnd(raw string, from int) int {
+	rest := raw[from:]
+	for off := 0; off < len(rest); {
+		nl := strings.IndexByte(rest[off:], '\n')
+		lineEnd := len(rest)
+		if nl >= 0 {
+			lineEnd = off + nl
+		}
+		line := rest[off:lineEnd]
+		if off > 0 && (strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "    - id:")) {
+			return from + off
+		}
+		if nl < 0 {
+			break
+		}
+		off = lineEnd + 1
+	}
+	return len(raw)
+}
+
+// dshRemovalStart keeps the "- insert:" header when a sibling entry follows
+// the removed item, so siblings stay under a valid insert list.
+func dshRemovalStart(raw string, start, itemIdx, end int) int {
+	if end < len(raw) && strings.HasPrefix(raw[end:], "    - id:") {
+		if ls := strings.LastIndex(raw[:itemIdx], "\n"); ls >= start {
+			return ls + 1
+		}
+	}
+	return start
 }
 
 // dshUpstreamBlock reports whether the mcp-codegraph block is exactly what
@@ -324,7 +417,7 @@ func dshUpstreamBlock(raw, toolID string) bool {
 func dshMcpAdapter() agentMcpAdapter {
 	return agentMcpAdapter{id: "dsh",
 		configure: func(req core.McpRequest) core.McpReply {
-			path := filepath.Join(util.Home(), ".dsh", "cordis.patch.yml")
+			path := dshPatchFile()
 			cmd := req.Command
 			entry := fmt.Sprintf("\n- insert:\n    - id: mcp-%s\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: %s\n        transport: stdio\n        command: %s\n        args: %s\n", req.ToolID, req.ToolID, yamlQuote(cmd[0]), yamlStringList(cmd[1:]))
 			raw, _ := util.ReadFileSafe(path)
@@ -348,7 +441,7 @@ func dshMcpAdapter() agentMcpAdapter {
 			return core.McpReply{Changed: err == nil, File: path, Err: err}
 		},
 		remove: func(req core.McpRequest) core.McpReply {
-			path := filepath.Join(util.Home(), ".dsh", "cordis.patch.yml")
+			path := dshPatchFile()
 			raw, _ := util.ReadFileSafe(path)
 			id := "    - id: mcp-" + req.ToolID + "\n"
 			idx := strings.Index(raw, id)
@@ -366,12 +459,8 @@ func dshMcpAdapter() agentMcpAdapter {
 				start++
 			}
 			lineEnd := idx + len(id)
-			end := strings.Index(raw[lineEnd:], "\n- ")
-			if end < 0 {
-				end = len(raw)
-			} else {
-				end += lineEnd
-			}
+			end := dshBlockEnd(raw, lineEnd)
+			start = dshRemovalStart(raw, start, idx, end)
 			block := raw[start:end]
 			if !strings.Contains(block, "id: mcp-"+req.ToolID) || !strings.Contains(block, "serverName: "+req.ToolID) || !strings.Contains(block, "dsh-mcp-client") || !strings.Contains(block, "tokless") {
 				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: refusing to remove foreign block", req.ToolID)}
@@ -384,7 +473,7 @@ func dshMcpAdapter() agentMcpAdapter {
 			return core.McpReply{Changed: err == nil, File: path, Err: err}
 		},
 		has: func(req core.McpRequest) bool {
-			path := filepath.Join(util.Home(), ".dsh", "cordis.patch.yml")
+			path := dshPatchFile()
 			raw, _ := util.ReadFileSafe(path)
 			return strings.Contains(raw, "serverName: "+req.ToolID) && !dshUpstreamBlock(raw, req.ToolID)
 		},
@@ -400,6 +489,7 @@ type agentMcpAdapter struct {
 	configure func(core.McpRequest) core.McpReply
 	remove    func(core.McpRequest) core.McpReply
 	has       func(core.McpRequest) bool
+	owned     func(toolID string) bool
 }
 
 func (a agentMcpAdapter) ConfigureMcp(toolID string, opts ...core.McpOption) core.McpReply {
@@ -412,6 +502,133 @@ func (a agentMcpAdapter) RemoveMcp(toolID string, opts ...core.McpOption) core.M
 
 func (a agentMcpAdapter) HasMcp(toolID string, opts ...core.McpOption) bool {
 	return a.has(newMcpRequest(a.id, toolID, opts...))
+}
+
+// mcpRunArgv reports whether argv is a tokless binary that runs run-mcp.
+func mcpRunArgv(argv []string) bool {
+	return len(argv) >= 2 && util.IsToklessBinary(argv[0]) && argv[1] == "run-mcp"
+}
+
+// mcpRunEntry reports whether v is a stdio entry that runs tokless run-mcp.
+// command is a string with args, or one argv array.
+func mcpRunEntry(v any) bool {
+	m, ok := v.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	command, _ := m.Get("command")
+	switch c := command.(type) {
+	case string:
+		args, _ := m.Get("args")
+		list, _ := args.([]any)
+		return mcpRunArgv(append([]string{c}, stringArgs(list)...))
+	case []any:
+		return mcpRunArgv(stringArgs(c))
+	}
+	return false
+}
+
+// mcpEntryOwnedIn reports whether toolID under servers is a tokless run-mcp entry.
+func mcpEntryOwnedIn(servers *util.OrderedMap, toolID string) bool {
+	if servers == nil {
+		return false
+	}
+	v, ok := servers.Get(toolID)
+	return ok && mcpRunEntry(v)
+}
+
+// jsonMcpOwned reports whether the JSON config at pathFn holds a tokless-owned entry under child.
+func jsonMcpOwned(pathFn func() string, child string) func(string) bool {
+	return func(toolID string) bool {
+		raw, ok := util.ReadFileSafe(pathFn())
+		if !ok {
+			return false
+		}
+		cfg := util.TryParseJsonc(raw)
+		if cfg == nil {
+			return false
+		}
+		servers, ok := nestedChild(cfg, child, false)
+		return ok && mcpEntryOwnedIn(servers, toolID)
+	}
+}
+
+func openCodeMcpOwned(cfg *util.OrderedMap, toolID string) bool {
+	if cfg == nil {
+		return false
+	}
+	servers, ok := mapChild(cfg, "mcp")
+	return ok && mcpEntryOwnedIn(servers, toolID)
+}
+
+// ampMcpOwned reads the flat "amp.mcpServers" key, which nestedChild would split.
+func ampMcpOwned(toolID string) bool {
+	raw, ok := util.ReadFileSafe(util.AmpPathsResolved().Config)
+	if !ok {
+		return false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	servers, ok := mapChild(cfg, "amp.mcpServers")
+	return ok && mcpEntryOwnedIn(servers, toolID)
+}
+
+func codexMcpOwned(toolID string) bool {
+	raw, ok := util.ReadFileSafe(util.CodexPathsResolved().Config)
+	if !ok {
+		return false
+	}
+	block, ok := codexMcpBlock(raw, toolID)
+	if !ok {
+		return false
+	}
+	command, args := parseCodexMcpBlock(block)
+	return mcpRunArgv(append([]string{command}, args...))
+}
+
+func grokMcpOwned(toolID string) bool {
+	raw, ok := util.ReadFileSafe(grokConfigFile())
+	if !ok {
+		return false
+	}
+	command, args, _, found := grokMcpFields(raw, toolID)
+	return found && mcpRunArgv(append([]string{command}, args...))
+}
+
+// cursorMcpOwned fails on any foreign entry under toolID in any target.
+func cursorMcpOwned(toolID string) bool {
+	found := false
+	for _, target := range cursorMcpTargets() {
+		raw, ok := util.ReadFileSafe(target.path)
+		if !ok {
+			continue
+		}
+		cfg := util.TryParseJsonc(raw)
+		if cfg == nil {
+			return false
+		}
+		servers, ok := cursorMcpMapRead(cfg)
+		if !ok {
+			continue
+		}
+		v, has := servers.Get(toolID)
+		if !has {
+			continue
+		}
+		if !mcpRunEntry(v) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func copilotMcpOwned(toolID string) bool {
+	cli := jsonMcpOwned(func() string { return util.CopilotPathsResolved().McpConfig }, "mcpServers")
+	ide := jsonMcpOwned(copilotIdeMcpFile, "servers")
+	return cli(toolID) || ide(toolID)
 }
 
 // --- claude ---
@@ -506,6 +723,25 @@ func codexMcpHas(toolID string, command []string) bool {
 	}
 	cmd, args := parseCodexMcpBlock(text)
 	return cmd == command[0] && argsEq(toAnySlice(args), command[1:])
+}
+
+// codexMcpRawOwned: every present block for toolID in raw is a tokless run-mcp shape.
+func codexMcpRawOwned(raw, toolID string) bool {
+	sections := []string{codexMcpSection(toolID)}
+	if toolID == "context-mode" {
+		sections = append(sections, "mcp_servers.context-mode")
+	}
+	for _, sec := range sections {
+		text, ok := util.BlockText(raw, sec)
+		if !ok {
+			continue
+		}
+		cmd, args := parseCodexMcpBlock(text)
+		if !mcpRunArgv(append([]string{cmd}, args...)) {
+			return false
+		}
+	}
+	return true
 }
 
 func removeCodexMcpBlocks(raw, toolID string) string {
@@ -625,6 +861,10 @@ func grokMcpPresent(toolID string) bool {
 
 var claudeMcpAdapter = agentMcpAdapter{
 	id: "claude",
+	owned: func(toolID string) bool {
+		servers, ok := claudeMcpServers()
+		return ok && mcpEntryOwnedIn(servers, toolID)
+	},
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file := ConfigureClaudeMcp(req.ToolID)
 		return core.McpReply{Changed: changed, File: file}
@@ -642,9 +882,12 @@ var claudeMcpAdapter = agentMcpAdapter{
 
 var opencodeMcpAdapter = agentMcpAdapter{
 	id: "opencode",
+	owned: func(toolID string) bool {
+		return openCodeMcpOwned(openCodeMcpConfig(), toolID)
+	},
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureOpenCodeMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureOpenCodeMcpV1Safe(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: RemoveOpenCodeMcp(req.ToolID), File: util.OpenCodePathsResolved().Config}
@@ -663,9 +906,12 @@ var opencodeMcpAdapter = agentMcpAdapter{
 
 var opencode2McpAdapter = agentMcpAdapter{
 	id: "opencode2",
+	owned: func(toolID string) bool {
+		return openCodeMcpOwned(openCodeMcpConfigV2(), toolID)
+	},
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureOpenCodeMcpV2(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureOpenCodeMcpV2Safe(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: RemoveOpenCodeMcpV2(req.ToolID), File: util.OpenCodePathsV2().Config}
@@ -683,16 +929,20 @@ var opencode2McpAdapter = agentMcpAdapter{
 }
 
 var codexMcpAdapter = agentMcpAdapter{
-	id: "codex",
+	id:    "codex",
+	owned: codexMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureCodexMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureCodexMcpSafe(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		p := util.CodexPathsResolved()
 		raw, ok := util.ReadFileSafe(p.Config)
 		if !ok {
 			return core.McpReply{File: p.Config}
+		}
+		if codexMcpPresent(req.ToolID) && !codexMcpRawOwned(raw, req.ToolID) {
+			return core.McpReply{File: p.Config, Err: fmt.Errorf("mcp %s: foreign entry present; refusing to remove", req.ToolID)}
 		}
 		next := removeCodexMcpBlocks(raw, req.ToolID)
 		if next == raw {
@@ -714,7 +964,8 @@ var codexMcpAdapter = agentMcpAdapter{
 }
 
 var cursorMcpAdapter = agentMcpAdapter{
-	id: "cursor",
+	id:    "cursor",
+	owned: cursorMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file := ConfigureCursorMcp(req.ToolID)
 		if ConfigureCursorMcpPermissions(req.ToolID) {
@@ -739,13 +990,18 @@ var cursorMcpAdapter = agentMcpAdapter{
 
 var antigravityMcpAdapter = agentMcpAdapter{
 	id: "antigravity",
+	owned: func(toolID string) bool {
+		servers, ok := antigravityMcpServers()
+		return ok && mcpEntryOwnedIn(servers, toolID)
+	},
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file := ConfigureAntigravityMcp(req.ToolID)
 		return core.McpReply{Changed: changed, File: file}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
-		RemoveAntigravityMcp(req.ToolID)
-		return core.McpReply{Changed: true}
+		had := AntigravityMcpHas(req.ToolID)
+		err := RemoveAntigravityMcp(req.ToolID)
+		return core.McpReply{Changed: had && err == nil, Err: err}
 	},
 	has: func(req core.McpRequest) bool {
 		if req.AnyShape {
@@ -756,7 +1012,8 @@ var antigravityMcpAdapter = agentMcpAdapter{
 }
 
 var copilotMcpAdapter = agentMcpAdapter{
-	id: "copilot",
+	id:    "copilot",
+	owned: copilotMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
 		if req.Ide {
 			changed, file, err := ConfigureCopilotIdeMcpSafe(req.ToolID)
@@ -790,7 +1047,8 @@ var copilotMcpAdapter = agentMcpAdapter{
 }
 
 var droidMcpAdapter = agentMcpAdapter{
-	id: "droid",
+	id:    "droid",
+	owned: jsonMcpOwned(droidMcpFile, "mcpServers"),
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file := ConfigureDroidMcp(req.ToolID)
 		return core.McpReply{Changed: changed, File: file}
@@ -807,7 +1065,8 @@ var droidMcpAdapter = agentMcpAdapter{
 }
 
 var grokMcpAdapter = agentMcpAdapter{
-	id: "grok",
+	id:    "grok",
+	owned: grokMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file, err := ConfigureGrokMcp(req.ToolID)
 		return core.McpReply{Changed: changed, File: file, Err: err}
@@ -825,7 +1084,8 @@ var grokMcpAdapter = agentMcpAdapter{
 }
 
 var piMcpAdapter = agentMcpAdapter{
-	id: "pi",
+	id:    "pi",
+	owned: jsonMcpOwned(piMcpFile, "mcpServers"),
 	configure: func(req core.McpRequest) core.McpReply {
 		if !PiRemoveMcpAdapter() {
 			return core.McpReply{File: piMcpFile(), Err: errors.New("failed to remove pi-mcp-adapter")}
@@ -845,10 +1105,11 @@ var piMcpAdapter = agentMcpAdapter{
 }
 
 var ompMcpAdapter = agentMcpAdapter{
-	id: "omp",
+	id:    "omp",
+	owned: jsonMcpOwned(ompMcpFile, "mcpServers"),
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureOmpMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureOmpMcp(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
 		return core.McpReply{Changed: RemoveOmpMcp(req.ToolID), File: ompMcpFile()}
@@ -859,7 +1120,8 @@ var ompMcpAdapter = agentMcpAdapter{
 }
 
 var kiloMcpAdapter = agentMcpAdapter{
-	id: "kilo",
+	id:    "kilo",
+	owned: jsonMcpOwned(func() string { return util.KiloPathsResolved().Config }, "mcp"),
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file, err := ConfigureKiloMcpSafe(req.ToolID, req.Command)
 		return core.McpReply{Changed: changed, File: file, Err: err}
@@ -876,7 +1138,8 @@ var kiloMcpAdapter = agentMcpAdapter{
 }
 
 var clineMcpAdapter = agentMcpAdapter{
-	id: "cline",
+	id:    "cline",
+	owned: jsonMcpOwned(func() string { return util.ClinePathsResolved().McpConfig }, "mcpServers"),
 	configure: func(req core.McpRequest) core.McpReply {
 		changed, file, err := ConfigureClineMcpSafe(req.ToolID, req.Command)
 		return core.McpReply{Changed: changed, File: file, Err: err}
@@ -893,13 +1156,15 @@ var clineMcpAdapter = agentMcpAdapter{
 }
 
 var ampMcpAdapter = agentMcpAdapter{
-	id: "amp",
+	id:    "amp",
+	owned: ampMcpOwned,
 	configure: func(req core.McpRequest) core.McpReply {
-		changed, file := ConfigureAmpMcp(req.ToolID)
-		return core.McpReply{Changed: changed, File: file}
+		changed, file, err := ConfigureAmpMcp(req.ToolID)
+		return core.McpReply{Changed: changed, File: file, Err: err}
 	},
 	remove: func(req core.McpRequest) core.McpReply {
-		return core.McpReply{Changed: removeAmpMcp(req.ToolID), File: util.AmpPathsResolved().Config}
+		changed, err := removeAmpMcpSafe(req.ToolID)
+		return core.McpReply{Changed: changed, File: util.AmpPathsResolved().Config, Err: err}
 	},
 	has: func(req core.McpRequest) bool {
 		if req.AnyShape {
@@ -947,6 +1212,12 @@ var agentMcpAdapters = map[string]core.McpAdapter{
 
 // McpAdapterFor returns the MCP adapter for an agent ID, or nil when unknown.
 func McpAdapterFor(id string) core.McpAdapter { return agentMcpAdapters[id] }
+
+// McpOwned reports whether agentID holds a tokless-owned toolID MCP entry. Foreign entries never match.
+func McpOwned(agentID, toolID string) bool {
+	a, ok := agentMcpAdapters[agentID].(agentMcpAdapter)
+	return ok && a.owned != nil && a.owned(toolID)
+}
 
 func init() {
 	amp.Mcp = ampMcpAdapter
