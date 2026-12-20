@@ -261,12 +261,12 @@ func TestRunProxyDownPreferenceMatrix(t *testing.T) {
 			oldStop, oldDisable, oldEnable := stopProxy, disableProxyAutostart, enableProxyAutostart
 			oldRunning, oldAuto := proxyRunning, proxyAutostartEnabled
 			oldGrokRunning, oldCopilotRunning := grokProxyRunning, copilotProxyRunning
-			oldRemove, oldWired := removeProxyAgent, proxyAgentWired
+			oldRemove, oldWired, oldPresent := removeProxyAgent, proxyAgentWired, proxyAgentPresent
 			t.Cleanup(func() {
 				stopProxy, disableProxyAutostart, enableProxyAutostart = oldStop, oldDisable, oldEnable
 				proxyRunning, proxyAutostartEnabled = oldRunning, oldAuto
 				grokProxyRunning, copilotProxyRunning = oldGrokRunning, oldCopilotRunning
-				removeProxyAgent, proxyAgentWired = oldRemove, oldWired
+				removeProxyAgent, proxyAgentWired, proxyAgentPresent = oldRemove, oldWired, oldPresent
 			})
 			stopProxy = func() error { return nil }
 			disableProxyAutostart = func() error { return nil }
@@ -290,6 +290,7 @@ func TestRunProxyDownPreferenceMatrix(t *testing.T) {
 			if tc.unwireFail {
 				removeProxyAgent = func(string) bool { return false }
 				proxyAgentWired = func(string) bool { return true }
+				proxyAgentPresent = func(string) bool { return true }
 			}
 
 			opts := InitOptions{}
@@ -320,14 +321,99 @@ func TestRunProxyDownRetainsDaemonWhenUnwireFails(t *testing.T) {
 	oldRemove := removeProxyAgent
 	removeProxyAgent = func(string) bool { return false }
 	t.Cleanup(func() { removeProxyAgent = oldRemove })
-	oldWired := proxyAgentWired
+	oldWired, oldPresent := proxyAgentWired, proxyAgentPresent
 	proxyAgentWired = func(string) bool { return true }
-	t.Cleanup(func() { proxyAgentWired = oldWired })
+	proxyAgentPresent = func(string) bool { return true }
+	t.Cleanup(func() { proxyAgentWired, proxyAgentPresent = oldWired, oldPresent })
 	if got := RunProxyDown(InitOptions{}); got == 0 {
 		t.Fatal("proxy down must report failed unwire")
 	}
 	if stops != 0 {
 		t.Fatalf("stop proxy call count = %d, want 0", stops)
+	}
+}
+
+func setupOmpExactConfig(t *testing.T, preexistingState bool) (modelsPath, configPath, statePath string) {
+	t.Helper()
+	ompDir := agents.OmpAgentDirResolved()
+	if err := util.EnsureDir(ompDir); err != nil {
+		t.Fatal(err)
+	}
+	modelsPath = filepath.Join(ompDir, "models.yml")
+	configPath = filepath.Join(ompDir, "config.yml")
+	if err := util.WriteFile(modelsPath, "models:\n  x: y\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFile(configPath, ""); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := agents.ConfigureOmpProxy(); !changed {
+		t.Fatal("omp configure failed")
+	}
+	statePath = filepath.Join(util.ToklessDataDir(), "omp-role-prev")
+	if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if preexistingState {
+		if changed, _ := agents.ConfigureOmpProxy(); changed {
+			t.Fatal("preexisting exact configure should be a no-op")
+		}
+		if _, err := os.Stat(statePath); err != nil {
+			t.Fatalf("preexisting ownership state not recorded: %v", err)
+		}
+	}
+	return modelsPath, configPath, statePath
+}
+
+func TestProxyUnwireOmpPreexistingAndNoStateExactConfig(t *testing.T) {
+	cases := []struct {
+		name             string
+		preexistingState bool
+	}{
+		{name: "preexisting ownership record", preexistingState: true},
+		{name: "no ownership state", preexistingState: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/checked remove", func(t *testing.T) {
+			proxyCmdTestHome(t)
+			modelsPath, configPath, statePath := setupOmpExactConfig(t, tc.preexistingState)
+			modelsBefore, _ := util.ReadFileSafe(modelsPath)
+			configBefore, _ := util.ReadFileSafe(configPath)
+			removed, err := removeProxyAgentChecked("omp")
+			if err != nil {
+				t.Fatalf("checked remove error: %v", err)
+			}
+			if removed != tc.preexistingState {
+				t.Fatalf("checked remove = %v, want %v", removed, tc.preexistingState)
+			}
+			if got, _ := util.ReadFileSafe(modelsPath); got != modelsBefore {
+				t.Fatalf("models.yml changed:\n%s", got)
+			}
+			if got, _ := util.ReadFileSafe(configPath); got != configBefore {
+				t.Fatalf("config.yml changed:\n%s", got)
+			}
+			if util.Exists(statePath) {
+				t.Fatal("ownership state left after remove")
+			}
+		})
+		t.Run(tc.name+"/proxy down", func(t *testing.T) {
+			proxyCmdTestHome(t)
+			modelsPath, configPath, statePath := setupOmpExactConfig(t, tc.preexistingState)
+			modelsBefore, _ := util.ReadFileSafe(modelsPath)
+			configBefore, _ := util.ReadFileSafe(configPath)
+			if got := RunProxyDown(InitOptions{Agents: []string{"omp"}}); got != 0 {
+				t.Fatalf("proxy down exit = %d, want 0", got)
+			}
+			if got, _ := util.ReadFileSafe(modelsPath); got != modelsBefore {
+				t.Fatalf("models.yml changed:\n%s", got)
+			}
+			if got, _ := util.ReadFileSafe(configPath); got != configBefore {
+				t.Fatalf("config.yml changed:\n%s", got)
+			}
+			if util.Exists(statePath) {
+				t.Fatal("ownership state left after proxy down")
+			}
+		})
 	}
 }
 

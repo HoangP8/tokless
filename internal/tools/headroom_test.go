@@ -184,6 +184,63 @@ func TestHeadroomRefusesDirectUserServer(t *testing.T) {
 	}
 }
 
+func TestHeadroomUnwireOmpPreexistingAndNoStateExactConfig(t *testing.T) {
+	cases := []struct {
+		name             string
+		preexistingState bool
+	}{
+		{name: "preexisting ownership record", preexistingState: true},
+		{name: "no ownership state", preexistingState: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupHeadroomHome(t)
+			ompDir := agents.OmpAgentDirResolved()
+			if err := util.EnsureDir(ompDir); err != nil {
+				t.Fatal(err)
+			}
+			modelsPath := filepath.Join(ompDir, "models.yml")
+			configPath := filepath.Join(ompDir, "config.yml")
+			if err := util.WriteFile(modelsPath, "models:\n  x: y\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := util.WriteFile(configPath, ""); err != nil {
+				t.Fatal(err)
+			}
+			if changed, _ := agents.ConfigureOmpProxy(); !changed {
+				t.Fatal("omp configure failed")
+			}
+			statePath := filepath.Join(util.ToklessDataDir(), "omp-role-prev")
+			if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if tc.preexistingState {
+				if changed, _ := agents.ConfigureOmpProxy(); changed {
+					t.Fatal("preexisting exact configure should be a no-op")
+				}
+				if _, err := os.Stat(statePath); err != nil {
+					t.Fatalf("preexisting ownership state not recorded: %v", err)
+				}
+			}
+			modelsBefore, _ := util.ReadFileSafe(modelsPath)
+			configBefore, _ := util.ReadFileSafe(configPath)
+			ok, err := headroom.UnwireFor["omp"](core.RunOpts{})
+			if err != nil {
+				t.Fatalf("unwire error: %v", err)
+			}
+			if ok {
+				t.Fatal("unwire should report no change when nothing is tokless-owned")
+			}
+			if got, _ := util.ReadFileSafe(modelsPath); got != modelsBefore {
+				t.Fatalf("models.yml changed:\n%s", got)
+			}
+			if got, _ := util.ReadFileSafe(configPath); got != configBefore {
+				t.Fatalf("config.yml changed:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestHeadroomWireRollsBackWhenPreferencePersistenceFails(t *testing.T) {
 	setupHeadroomHome(t)
 	oldSetPreference := setProxyRoutingEnabled

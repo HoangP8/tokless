@@ -18,10 +18,10 @@ func stubAutostart(t *testing.T, running, configured, wired bool) *autostartCall
 	proxyCmdTestHome(t)
 	c := &autostartCalls{}
 	oldStart, oldDisable, oldEnable := startProxy, disableProxyAutostart, enableProxyAutostart
-	oldRunning, oldWired := proxyRunning, proxyAgentWired
+	oldRunning, oldWired, oldPresent := proxyRunning, proxyAgentWired, proxyAgentPresent
 	t.Cleanup(func() {
 		startProxy, disableProxyAutostart, enableProxyAutostart = oldStart, oldDisable, oldEnable
-		proxyRunning, proxyAgentWired = oldRunning, oldWired
+		proxyRunning, proxyAgentWired, proxyAgentPresent = oldRunning, oldWired, oldPresent
 	})
 	startProxy = func() error { c.start++; return nil }
 	disableProxyAutostart = func() error { c.disable++; return nil }
@@ -29,6 +29,7 @@ func stubAutostart(t *testing.T, running, configured, wired bool) *autostartCall
 	proxyRunning = func() bool { return running }
 	proxyAutostartConfigured = func() bool { return configured }
 	proxyAgentWired = func(id string) bool { return wired && id == "claude" }
+	proxyAgentPresent = func(id string) bool { return wired && id == "claude" }
 	return c
 }
 

@@ -128,6 +128,8 @@ func ProxyAgentPresent(id string) bool {
 		return openCodeProxyPresent()
 	case id == "kilo":
 		return kiloTransportPluginPresent()
+	case id == "omp":
+		return OmpProxyPresent()
 	}
 	return ProxyAgentWired(id)
 }

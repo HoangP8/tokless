@@ -142,7 +142,7 @@ var removeProxyAgentChecked = removeProxyAgentCheckedImpl
 
 func removeProxyAgentImpl(id string) bool {
 	removed := agents.RemoveProxyAgent(id)
-	if removed && proxyAgentWired(id) {
+	if removed && proxyAgentPresent(id) {
 		return false
 	}
 	return removed
@@ -150,7 +150,7 @@ func removeProxyAgentImpl(id string) bool {
 
 func removeProxyAgentCheckedImpl(id string) (bool, error) {
 	removed, err := agents.RemoveProxyAgentChecked(id)
-	if err == nil && removed && proxyAgentWired(id) {
+	if err == nil && removed && proxyAgentPresent(id) {
 		return false, nil
 	}
 	return removed, err
@@ -160,6 +160,12 @@ var proxyAgentWired = proxyAgentWiredImpl
 
 func proxyAgentWiredImpl(id string) bool {
 	return agents.ProxyAgentWired(id)
+}
+
+var proxyAgentPresent = proxyAgentPresentImpl
+
+func proxyAgentPresentImpl(id string) bool {
+	return agents.ProxyAgentPresent(id)
 }
 
 var stopProxy = headroompkg.StopProxy
@@ -530,7 +536,7 @@ func RunProxyDown(opts InitOptions) int {
 		if id == "copilot" {
 			wiredBefore[id] = copilotBefore
 		} else {
-			wiredBefore[id] = proxyAgentWired(id)
+			wiredBefore[id] = proxyAgentPresent(id)
 		}
 	}
 	for _, id := range proxyAgents {
@@ -606,7 +612,7 @@ func RunProxyDown(opts InitOptions) int {
 			}
 			continue
 		}
-		if proxyAgentWired(id) {
+		if proxyAgentPresent(id) {
 			failed++
 		}
 	}
@@ -683,7 +689,7 @@ func headroomAgentsWired() bool {
 			if agents.CopilotProxyWired() {
 				return true
 			}
-		} else if proxyAgentWired(id) {
+		} else if proxyAgentPresent(id) {
 			return true
 		}
 	}

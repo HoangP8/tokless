@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -156,6 +157,9 @@ func TestConfigurePiMcpBuiltinFormatAndMigration(t *testing.T) {
 	legacy.Set("args", append(append([]string{}, spawn.Args...), "serve", "--mcp"))
 	legacy.Set("lifecycle", "lazy")
 	legacy.Set("directTools", true)
+	env := util.NewOrderedMap()
+	env.Set("KEEP_ME", "1")
+	legacy.Set("env", env)
 	user := util.NewOrderedMap()
 	user.Set("command", "npx")
 	user.Set("lifecycle", "lazy")
@@ -186,16 +190,19 @@ func TestConfigurePiMcpBuiltinFormatAndMigration(t *testing.T) {
 	if strings.Contains(util.StringifyJSON(em), "serve") {
 		t.Fatalf("pjm-mcp must not get serve --mcp: %s", raw)
 	}
+	if !strings.Contains(util.StringifyJSON(em), "KEEP_ME") {
+		t.Fatalf("extra keys on the migrated entry were dropped: %s", raw)
+	}
 	mine, _ := sv.(*util.OrderedMap).Get("mine")
 	mm := mine.(*util.OrderedMap)
 	if mc, _ := mm.Get("command"); mc != "npx" {
 		t.Fatalf("user-owned entry lost its command: %s", util.StringifyJSON(mm))
 	}
-	if _, ok := mm.Get("lifecycle"); ok {
-		t.Fatal("adapter lifecycle key not stripped from user entry")
+	if _, ok := mm.Get("lifecycle"); !ok {
+		t.Fatal("adapter lifecycle key stripped from a foreign server; strip must hit only the migrated entry")
 	}
-	if _, ok := got.Get("settings"); ok {
-		t.Fatal("adapter top-level settings block not stripped")
+	if _, ok := got.Get("settings"); !ok {
+		t.Fatal("adapter top-level settings block stripped; foreign settings must be preserved")
 	}
 	if changed, _ := ConfigurePiMcp("projectmem"); changed {
 		t.Fatal("not idempotent")
@@ -227,5 +234,141 @@ func TestPiUpdatePackages_Unpins(t *testing.T) {
 	}
 	if !PiSourceHas("npm:user-pkg") {
 		t.Fatal("user package lost")
+	}
+}
+
+func TestPiSettingsUnparseablePreserved(t *testing.T) {
+	setPiTestHome(t)
+	_ = util.EnsureDir(piAgentDir())
+	broken := "{\n  \"theme\": \"dark\",\n  \"packages\": [\"npm:user-pkg\"],\n  \"defaultModel\": \"user/model\"\n"
+	_ = util.WriteFile(piSettingsFile(), broken)
+	if piPackagesAdd(PiSrcMcpAdapter) {
+		t.Fatal("add must refuse an unparseable settings.json")
+	}
+	if PiInstallSource(PiSrcMcpAdapter) {
+		t.Fatal("install must refuse an unparseable settings.json")
+	}
+	if piPackagesRemove("npm:user-pkg") {
+		t.Fatal("remove must refuse an unparseable settings.json")
+	}
+	if PiRemoveSource("npm:user-pkg") {
+		t.Fatal("remove source must not claim success when absence cannot be proven")
+	}
+	if !PiRemoveMcpAdapter() {
+		t.Fatal("adapter removal must succeed without touching an unparseable settings.json")
+	}
+	if got, _ := util.ReadFileSafe(piSettingsFile()); got != broken {
+		t.Fatalf("unparseable settings.json was overwritten:\n%s", got)
+	}
+}
+
+func TestPiSettingsNonArrayPackagesPreserved(t *testing.T) {
+	setPiTestHome(t)
+	_ = util.EnsureDir(piAgentDir())
+	nonArray := `{"theme":"dark","packages":"npm:user-pkg"}`
+	_ = util.WriteFile(piSettingsFile(), nonArray)
+	if piPackagesAdd(PiSrcMcpAdapter) {
+		t.Fatal("add must not replace a non-array packages value")
+	}
+	if piPackagesRemove("npm:user-pkg") {
+		t.Fatal("remove must not replace a non-array packages value")
+	}
+	if PiInstallSource(PiSrcMcpAdapter) {
+		t.Fatal("install must refuse a non-array packages value")
+	}
+	if !PiRemoveMcpAdapter() {
+		t.Fatal("adapter removal must succeed when packages is non-array")
+	}
+	if got, _ := util.ReadFileSafe(piSettingsFile()); got != nonArray {
+		t.Fatalf("non-array packages settings were overwritten:\n%s", got)
+	}
+}
+
+func TestPiSettingsUnreadablePreserved(t *testing.T) {
+	setPiTestHome(t)
+	_ = util.EnsureDir(piSettingsFile())
+	if piPackagesAdd(PiSrcMcpAdapter) {
+		t.Fatal("add must refuse when settings.json exists but cannot be read")
+	}
+	if PiInstallSource(PiSrcMcpAdapter) {
+		t.Fatal("install must refuse when settings.json exists but cannot be read")
+	}
+	if PiRemoveSource(PiSrcMcpAdapter) {
+		t.Fatal("remove source must refuse when settings.json cannot be read")
+	}
+	if !PiRemoveMcpAdapter() {
+		t.Fatal("adapter removal must succeed when settings.json cannot be read")
+	}
+}
+
+func TestConfigurePiMcpUnreadableFileNoWrite(t *testing.T) {
+	setPiTestHome(t)
+	if err := util.EnsureDir(piMcpFile()); err != nil {
+		t.Fatal(err)
+	}
+	changed, file := ConfigurePiMcp("codegraph")
+	if changed || file != piMcpFile() {
+		t.Fatalf("ConfigurePiMcp = %v, %q; want false, %q", changed, file, piMcpFile())
+	}
+	if info, err := os.Stat(piMcpFile()); err != nil || !info.IsDir() {
+		t.Fatalf("unreadable mcp.json was replaced: %v", err)
+	}
+}
+
+func TestPiMcpAdapterConfigureIgnoresUnparseableSettings(t *testing.T) {
+	setPiTestHome(t)
+	if err := util.EnsureDir(piAgentDir()); err != nil {
+		t.Fatal(err)
+	}
+	broken := "{\n  \"theme\": \"dark\",\n  \"packages\": [\"npm:user-pkg\"]\n"
+	if err := util.WriteFile(piSettingsFile(), broken); err != nil {
+		t.Fatal(err)
+	}
+	adapter := McpAdapterFor("pi")
+	if adapter == nil {
+		t.Fatal("pi mcp adapter missing")
+	}
+	reply := adapter.ConfigureMcp("codegraph")
+	if reply.Err != nil || !reply.Changed || reply.File != piMcpFile() {
+		t.Fatalf("ConfigureMcp = %+v; want changed pi mcp config", reply)
+	}
+	if got, _ := util.ReadFileSafe(piSettingsFile()); got != broken {
+		t.Fatalf("unparseable settings.json was overwritten:\n%s", got)
+	}
+	if !PiMcpBounded("codegraph") {
+		t.Fatal("codegraph was not wired into mcp.json")
+	}
+}
+
+func TestPiRemoveSourceAbsentIsSuccess(t *testing.T) {
+	setPiTestHome(t)
+	if !PiRemoveSource(PiSrcMcpAdapter) {
+		t.Fatal("removing an absent source from a readable settings.json is a no-op success")
+	}
+}
+
+func TestConfigurePiMcpForeignEntryRefusedNoWrite(t *testing.T) {
+	setPiTestHome(t)
+	_ = util.EnsureDir(filepath.Dir(piMcpFile()))
+	raw := `{"settings":{"toolPrefix":"server"},"mcpServers":{"codegraph":{"command":"user-server","args":["x"],"lifecycle":"lazy"},"mine":{"command":"npx","lifecycle":"lazy","directTools":true}}}`
+	_ = util.WriteFile(piMcpFile(), raw)
+	changed, _ := ConfigurePiMcp("codegraph")
+	if changed {
+		t.Fatal("foreign entry must not report a successful wire")
+	}
+	if PiMcpBounded("codegraph") {
+		t.Fatal("foreign entry must not verify as bounded")
+	}
+	if got, _ := util.ReadFileSafe(piMcpFile()); got != raw {
+		t.Fatalf("foreign mcp.json was rewritten (strip must not hit other servers):\n%s", got)
+	}
+
+	nonMap := `{"mcpServers":{"codegraph":"user-server","mine":{"command":"npx","lifecycle":"lazy"}}}`
+	_ = util.WriteFile(piMcpFile(), nonMap)
+	if changed, _ := ConfigurePiMcp("codegraph"); changed {
+		t.Fatal("non-map entry must not report a successful wire")
+	}
+	if got, _ := util.ReadFileSafe(piMcpFile()); got != nonMap {
+		t.Fatalf("non-map mcp.json was rewritten:\n%s", got)
 	}
 }
