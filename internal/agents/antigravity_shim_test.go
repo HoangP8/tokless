@@ -246,6 +246,40 @@ func TestAntigravityIDESettingsCandidatesAllOS(t *testing.T) {
 	}
 }
 
+func TestAntigravityWindowsLegacyPercentUpgrades(t *testing.T) {
+	setTestHome(t)
+	oldWin, oldGOOS := util.IsWin, goosForDetect
+	util.IsWin, goosForDetect = true, "windows"
+	t.Cleanup(func() { util.IsWin, goosForDetect = oldWin, oldGOOS })
+	t.Setenv("LOCALAPPDATA", filepath.Join(util.Home(), "50%off", "AppData", "Local"))
+	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "agy", "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agy.exe"), []byte("MZfake-agy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := installAntigravityShim(); err != nil || !changed {
+		t.Fatalf("install: changed=%v err=%v", changed, err)
+	}
+	bin := antigravityBinFile()
+	raw, _ := util.ReadFileSafe(bin)
+	// Legacy launchers wrote the REAL path raw; undo the %% escape for that line.
+	legacy := strings.ReplaceAll(raw, util.BatchEscape(antigravityRealBinFile()), antigravityRealBinFile())
+	if legacy == raw {
+		t.Fatal("REAL path has no % to exercise")
+	}
+	if err := os.WriteFile(bin, []byte(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := installAntigravityShim(); err != nil || !changed {
+		t.Fatalf("legacy launcher not upgraded: changed=%v err=%v", changed, err)
+	}
+	if got, _ := util.ReadFileSafe(bin); got != renderAntigravityShim() {
+		t.Fatalf("launcher not rewritten: %s", got)
+	}
+}
+
 func TestAntigravityWindowsShimLifecycle(t *testing.T) {
 	setTestHome(t)
 	oldWin, oldGOOS := util.IsWin, goosForDetect

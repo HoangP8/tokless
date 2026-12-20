@@ -19,7 +19,18 @@ func copilotTestHome(t *testing.T) string {
 	t.Setenv("TOKLESS_HOME", home)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	tokless := filepath.Join(home, ".local", "bin", "tokless")
+	// Keep the install-dir fallthrough inside the temp home: a real
+	// tokless install must never receive test shim files.
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	name := "tokless"
+	if util.IsWin {
+		// stableExecutable requires a PATHEXT extension on Windows;
+		// without it the marker is rejected and resolution falls
+		// through to the real install directory.
+		name = "tokless.exe"
+	}
+	tokless := filepath.Join(home, ".local", "bin", name)
 	if err := os.MkdirAll(filepath.Dir(tokless), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -493,4 +504,58 @@ func fileModeCopilot(t *testing.T, path string) os.FileMode {
 		t.Fatal(err)
 	}
 	return info.Mode()
+}
+
+func TestCopilotShimQuotesPinnedExecutable(t *testing.T) {
+	oldWin := util.IsWin
+	defer func() { util.IsWin = oldWin }()
+	defer util.PinToklessPersisted("")
+
+	util.IsWin = false
+	util.PinToklessPersisted("/opt/a b&(c)'d/tokless")
+	if got := copilotShimText(); !strings.Contains(got, `exec '/opt/a b&(c)'\''d/tokless' __copilot`) {
+		t.Fatalf("POSIX shim not quoted: %s", got)
+	}
+	util.IsWin = true
+	util.PinToklessPersisted(`C:\a%b&(c)^d\tokless.exe`)
+	if got := copilotShimText(); !strings.Contains(got, `"C:\a%%b&(c)^d\tokless.exe" __copilot %*`) {
+		t.Fatalf("batch shim did not escape %%: %s", got)
+	}
+}
+
+// Shims written before the %% escape hold the raw path. The digest sidecar must
+// still mark them owned so a re-install upgrades them instead of refusing.
+func TestCopilotLegacyShimUpgrades(t *testing.T) {
+	copilotTestHome(t)
+	oldWin := util.IsWin
+	defer func() { util.IsWin = oldWin }()
+	defer util.PinToklessPersisted("")
+
+	util.IsWin = false
+	util.PinToklessPersisted("/opt/a b&(c)'d/tokless")
+	legacyPOSIX := "#!/bin/sh\n# tokless:copilot-shim\nexec '/opt/a b&(c)'\\''d/tokless' __copilot \"$@\"\n"
+	if got := copilotShimText(); got != legacyPOSIX {
+		t.Fatalf("POSIX bytes changed:\n got %q\nwant %q", got, legacyPOSIX)
+	}
+
+	util.IsWin = true
+	tokless := filepath.Join(t.TempDir(), "50%off", "tokless.exe")
+	util.PinToklessPersisted(tokless)
+	legacy := "@echo off\r\nrem tokless:copilot-shim\r\nsetlocal\r\n\"" + tokless + "\" __copilot %*\r\nexit /b %ERRORLEVEL%\r\n"
+	if err := os.MkdirAll(filepath.Dir(copilotShimPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copilotShimPath(), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copilotShimDigestPath(), []byte(copilotStashMarker(legacy)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := installCopilotShim()
+	if err != nil || !changed {
+		t.Fatalf("legacy shim not upgraded: changed=%v err=%v", changed, err)
+	}
+	if raw, _ := util.ReadFileSafe(copilotShimPath()); raw != copilotShimText() {
+		t.Fatalf("shim not rewritten: %s", raw)
+	}
 }

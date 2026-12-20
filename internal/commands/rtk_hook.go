@@ -1,12 +1,11 @@
 package commands
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -115,26 +114,29 @@ func RunRtkHookCursor() int {
 	return 0
 }
 
+// rtkRewriteTimeout bounds the rewrite hook: a hung rtk must fail open to
+// the original command instead of hanging every shell command.
+// rtkRewriteTimeout must stay under the 10s JS/host hook timeouts so tokless,
+// not the host, kills a hung rtk.
+var rtkRewriteTimeout = 5 * time.Second
+
 func rtkRewrite(cmdLine string) (string, bool) {
 	if cmdLine == "" || rtkUnsafeFind(cmdLine) || hasShellPipe(cmdLine) {
 		return "", false
 	}
-	rtkPath := util.ResolveRtkBin()
+	rtkPath := util.ResolveRtkBinFast()
 	if rtkPath == "" {
 		return "", false
 	}
-	cmd := exec.Command(rtkPath, "rewrite", cmdLine)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	if err != nil {
-		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
-			return "", false
-		}
+	// util.Run kills the whole process tree on timeout (incl. .bat shim children).
+	ctx, cancel := context.WithTimeout(context.Background(), rtkRewriteTimeout)
+	defer cancel()
+	r := util.Run(rtkPath, []string{"rewrite", cmdLine}, util.RunOptions{Capture: true, Ctx: ctx})
+	if r.Code != 0 && r.Code != 3 {
+		return "", false
 	}
 
-	newCmd := strings.TrimSpace(stdout.String())
+	newCmd := strings.TrimSpace(r.Stdout)
 	if newCmd == "" || newCmd == cmdLine {
 		return "", false
 	}
@@ -320,13 +322,15 @@ func RunRtkHookDroid() int {
 	return 0
 }
 
-// RunRtkHookCopilot rewrites bash/shell via `rtk rewrite` only.
-var copilotRtkTracePath = filepath.Join(util.CopilotPathsResolved().Dir, "tokless-rtk.log")
+// copilotRtkTracePath resolves at call time so the current home is honored.
+func copilotRtkTracePath() string {
+	return filepath.Join(util.CopilotPathsResolved().Dir, "tokless-rtk.log")
+}
 
 func copilotRtkTrace(cmdLine string) {
 	t := time.Now().UTC().Format(time.RFC3339)
 	line := t + " | " + cmdLine + "\n"
-	f, err := os.OpenFile(copilotRtkTracePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(copilotRtkTracePath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
@@ -334,6 +338,7 @@ func copilotRtkTrace(cmdLine string) {
 	_, _ = f.WriteString(line)
 }
 
+// RunRtkHookCopilot rewrites bash/shell via `rtk rewrite` only.
 func RunRtkHookCopilot() int {
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil || len(input) == 0 {

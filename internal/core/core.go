@@ -8,7 +8,9 @@ type RunOpts struct {
 	AllowNodeInstall bool
 	// NoProject keeps wiring, unwiring and cleanup out of the current directory's project files.
 	NoProject bool
-	Report    func(phase string, frac float64)
+	// Repair rewrites only tokless-owned wiring, leaving foreign entries such as upstream rtk hook claude.
+	Repair bool
+	Report func(phase string, frac float64)
 }
 
 func (o RunOpts) Reportf(phase string, frac float64) {
@@ -71,8 +73,10 @@ type ToolManifest struct {
 	UnwireFor       map[string]AgentFn
 	VerifyFor       map[string]VerifyFn
 	WiredAnyFor     map[string]VerifyFn
+	OwnedFor        func(agentID string) bool // tokless-owned wiring; gates stale repair
 	IndexProject    func(dir string, opts RunOpts) (bool, error)
 	IndexReady      func() bool
+	Usable          func() bool
 }
 
 // registries are global and populated at startup by agents/tools packages.

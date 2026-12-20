@@ -4,30 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
 func TestMain(m *testing.M) {
-	values := map[string]string{}
-	present := map[string]bool{}
-	for _, name := range []string{"CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"} {
-		values[name], present[name] = os.LookupEnv(name)
-		_ = os.Unsetenv(name)
-	}
-	util.SetHomeOverride("")
-	code := m.Run()
-	for name, value := range values {
-		if present[name] {
-			_ = os.Setenv(name, value)
-		} else {
-			_ = os.Unsetenv(name)
-		}
-	}
-	util.SetHomeOverride("")
-	os.Exit(code)
+	os.Exit(testhome.Run(m))
 }
 
 func skipOnWindows(t *testing.T) {
@@ -365,9 +351,18 @@ func TestCursorCodegraphHookInstallDedupesAndRemoveClearsOwnedVariants(t *testin
 		t.Fatal(err)
 	}
 
+	if HasCursorCodegraphIndexHookCanonical() {
+		t.Fatal("stale CodeGraph hooks reported canonical")
+	}
+	if !HasCursorCodegraphIndexHook() {
+		t.Fatal("stale CodeGraph hooks not recognized as owned")
+	}
 	// Installing must collapse every owned variant down to the canonical entry.
 	if !installCursorCodegraphIndexHook(p) {
 		t.Fatal("install over stale duplicates failed")
+	}
+	if !HasCursorCodegraphIndexHookCanonical() {
+		t.Fatal("install did not produce canonical CodeGraph hooks")
 	}
 	raw, _ := util.ReadFileSafe(p)
 	cfg := util.TryParseJsonc(raw)
@@ -423,6 +418,43 @@ func TestCursorCodegraphHookInstallDedupesAndRemoveClearsOwnedVariants(t *testin
 	}
 	if !strings.Contains(raw, "user-guard") || !strings.Contains(raw, "user-open") {
 		t.Fatalf("removal dropped foreign hook entries: %s", raw)
+	}
+}
+
+func TestCursorProjectRulesHookInstallCleansStaleAndRemoveClearsOwned(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	p := cursorHooksFile()
+	canonical := cursorProjectRulesHookCommand()
+	stale := `{"version":1,"hooks":{` +
+		`"sessionStart":[{"command":"tokless cursor-hook project-rules"},{"command":"'/tmp/tokless-new' cursor-hook project-rules"},{"command":` + strconv.Quote(canonical) + `},{"command":"user-guard"}],` +
+		`"workspaceOpen":[{"command":` + strconv.Quote(canonical) + `},{"command":"/tmp/tokless-opt/tokless-linux cursor-hook project-rules"},{"command":"user-open"}]}}`
+	if err := util.WriteFile(p, stale); err != nil {
+		t.Fatal(err)
+	}
+	if !HasCursorProjectRulesHookOwned() {
+		t.Fatal("stale owned project-rules hooks not recognized")
+	}
+	if HasCursorProjectRulesHook() {
+		t.Fatal("duplicate project-rules hooks reported canonical")
+	}
+	if !InstallCursorProjectRulesHook() {
+		t.Fatal("install over stale project-rules hooks failed")
+	}
+	if !HasCursorProjectRulesHook() {
+		t.Fatal("install did not produce a verifiable project-rules hook")
+	}
+	raw, _ := util.ReadFileSafe(p)
+	if strings.Contains(raw, "/tmp/") || strings.Contains(raw, "tokless cursor-hook project-rules") {
+		t.Fatalf("install left stale project-rules hooks: %s", raw)
+	}
+	if !RemoveCursorProjectRulesHook() {
+		t.Fatal("remove project-rules hooks failed")
+	}
+	raw, _ = util.ReadFileSafe(p)
+	if strings.Contains(raw, "project-rules") || !strings.Contains(raw, "user-guard") || !strings.Contains(raw, "user-open") {
+		t.Fatalf("remove dropped foreign entries or kept owned entries: %s", raw)
 	}
 }
 
@@ -626,7 +658,12 @@ func TestCursorOwnedRtkHookCommandRecognizesWindowsPathsWithSpaces(t *testing.T)
 		{`tokless.exe rtk-hook cursor`, true},
 		{`"C:/Program Files/tokless/tokless.exe" rtk hook cursor`, true},
 		{`rtk hook cursor`, true},
+		{`C:/Program Files/tokless/tokless.exe rtk-hook cursor`, true},
+		{`C:\Program Files\tokless\tokless.exe rtk-hook cursor`, true},
+		{`tokless rtk hook cursor`, true},
 		{`foreign-tool rtk-hook cursor`, false},
+		{`/usr/bin/env /usr/local/bin/tokless rtk-hook cursor`, false},
+		{`env tokless rtk-hook cursor`, false},
 	}
 	for _, tc := range cases {
 		if got := cursorOwnedRtkHookCommand(tc.cmd); got != tc.want {
@@ -710,12 +747,12 @@ func TestRemoveCursorMcpRejectsJSONCCommentsWithoutChangingConfig(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if RemoveCursorMcp("codegraph") {
-		t.Fatal("removed MCP entry from commented JSONC config")
+	if !RemoveCursorMcp("codegraph") {
+		t.Fatal("MCP entry not removed from commented JSONC config")
 	}
-	unchanged, _ := util.ReadFileSafe(p)
-	if unchanged != original {
-		t.Fatalf("commented config changed: %q", unchanged)
+	edited, _ := util.ReadFileSafe(p)
+	if !strings.Contains(edited, "// keep this comment") || strings.Contains(edited, "codegraph") {
+		t.Fatalf("commented config not edited in place: %q", edited)
 	}
 }
 
@@ -1188,7 +1225,7 @@ func TestCursorMcpMigratesLegacyCodegraphToWSLBridge(t *testing.T) {
 		t.Fatal("legacy CodeGraph entry not migrated")
 	}
 	raw, _ := util.ReadFileSafe(p)
-	if !strings.Contains(raw, `"command": "wsl.exe"`) || !strings.Contains(raw, `"run-mcp"`) || !strings.Contains(raw, `"foreign"`) {
+	if !strings.Contains(raw, `"command":"wsl.exe"`) || !strings.Contains(raw, `"run-mcp"`) || !strings.Contains(raw, `"foreign"`) {
 		t.Fatalf("unexpected migrated WSL config: %s", raw)
 	}
 }
