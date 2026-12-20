@@ -72,7 +72,7 @@ func ClearHeadroomProxyRuntime() error {
 // ProxyRoutingEnabled reports whether automatic proxy startup is allowed.
 // Missing preference keeps install's default-on behavior.
 func ProxyRoutingEnabled() bool {
-	raw, err := os.ReadFile(headroomProxyPreferenceFile())
+	raw, err := ReadFileRetry(headroomProxyPreferenceFile())
 	if os.IsNotExist(err) {
 		return true
 	}
@@ -115,7 +115,7 @@ func ClearProxyRoutingPreference() error {
 // ProxyAutostartAllowed reports whether the proxy may be registered to start
 // at login. Missing file keeps install's default-on behavior.
 func ProxyAutostartAllowed() bool {
-	raw, err := os.ReadFile(headroomProxyAutostartFile())
+	raw, err := ReadFileRetry(headroomProxyAutostartFile())
 	if err != nil {
 		return os.IsNotExist(err)
 	}

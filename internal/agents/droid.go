@@ -143,7 +143,11 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 	}
 
 	servers.Set(toolID, entry)
-	if next := util.StringifyJSON(cfg); next != raw {
+	next, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, f
+	}
+	if next != raw {
 		if err := util.WriteFile(f, next); err != nil {
 			return false, f
 		}
@@ -215,7 +219,7 @@ func RemoveDroidMcp(toolID string) bool {
 		return false
 	}
 	sm.Delete(toolID)
-	return util.WriteFile(f, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(f, raw, cfg) == nil
 }
 
 // DroidMcpBounded reports whether the MCP entry for toolID spawns through tokless.
@@ -348,7 +352,11 @@ func droidHooksLoad() *util.OrderedMap {
 
 // droidHooksSave writes the hooks config if changed.
 func droidHooksSave(cfg *util.OrderedMap, raw string) bool {
-	if next := util.StringifyJSON(cfg); next != raw {
+	next, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false
+	}
+	if next != raw {
 		return util.WriteFile(droidHooksFile(), next) == nil
 	}
 	return true
@@ -511,7 +519,7 @@ func droidHasHook(event string, cmdSubstring string) bool {
 	return false
 }
 
-func droidHasExactHook(event, matcher, command string) bool {
+func droidHasManagedHook(event, matcher string, canonical bool, managedArgs ...string) bool {
 	cfg := droidHooksLoad()
 	if cfg == nil {
 		return false
@@ -545,7 +553,8 @@ func droidHasExactHook(event, matcher, command string) bool {
 			if typ, _ := hm.Get("type"); typ != "command" {
 				continue
 			}
-			if got, _ := hm.Get("command"); got == command {
+			v, _ := hm.Get("command")
+			if command, _ := v.(string); toklessHookMatches(command, canonical, managedArgs...) {
 				return true
 			}
 		}
@@ -591,7 +600,12 @@ func RemoveDroidRtkHook() {
 
 // HasDroidRtkHook reports whether the RTK PreToolUse hook is installed.
 func HasDroidRtkHook() bool {
-	return droidHasExactHook("PreToolUse", "Execute", toklessCommand("rtk-hook", "droid"))
+	return droidHasManagedHook("PreToolUse", "Execute", false, "rtk-hook", "droid")
+}
+
+// HasDroidRtkHookCanonical reports whether the RTK hook runs the command install writes now.
+func HasDroidRtkHookCanonical() bool {
+	return droidHasManagedHook("PreToolUse", "Execute", true, "rtk-hook", "droid")
 }
 
 // --- CodeGraph index hook ---

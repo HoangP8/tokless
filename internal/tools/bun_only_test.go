@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -59,7 +60,8 @@ func bunOnlyHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	util.SetHomeOverride(home)
-	t.Cleanup(func() { util.SetHomeOverride("") })
+	agents.SetIdeProjectRoot(home)
+	t.Cleanup(func() { util.SetHomeOverride(""); agents.SetIdeProjectRoot("") })
 	origFB, origInstall := util.BunFallback, codegraphUpstreamInstall
 	t.Cleanup(func() { util.BunFallback, codegraphUpstreamInstall = origFB, origInstall })
 	codegraphUpstreamInstall = func(core.RunOpts, string) bool { return true }

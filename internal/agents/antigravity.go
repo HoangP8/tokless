@@ -12,6 +12,22 @@ import (
 
 var errNoStableTokless = errors.New("cannot resolve a stable tokless executable; refusing to persist an empty hook command")
 
+// antigravityEdit edits raw with cfg and drops a BOM: Antigravity configs are written without one.
+func antigravityEdit(raw string, cfg *util.OrderedMap) (string, error) {
+	next, err := util.EditJSONC(raw, cfg)
+	return strings.TrimPrefix(next, "\uFEFF"), err
+}
+
+// saveJSONC writes cfg over the text at path, keeping the user's comments.
+func saveJSONC(path string, cfg *util.OrderedMap) error {
+	raw, _ := util.ReadFileSafe(path)
+	next, err := antigravityEdit(raw, cfg)
+	if err != nil {
+		return err
+	}
+	return util.WriteFile(path, next)
+}
+
 // antigravityMcpPrimaryFile is the config Antigravity reads.
 func antigravityMcpPrimaryFile() string {
 	return util.AntigravityPathsResolved().McpConfigCLI
@@ -103,7 +119,7 @@ func cleanAntigravityDeadGuiSettings() {
 		} else {
 			pm.Set("allow", kept)
 		}
-		_ = util.WriteFile(f, util.StringifyJSON(cfg))
+		_ = saveJSONC(f, cfg)
 	}
 }
 
@@ -176,9 +192,6 @@ func InstallAntigravityContextModeHook() {
 	raw, ok := util.ReadFileSafe(hooksFile)
 	var cfg *util.OrderedMap
 	if ok {
-		if util.HasJSONCComments(raw) {
-			return
-		}
 		cfg = util.TryParseJsonc(raw)
 	}
 	if cfg == nil {
@@ -202,7 +215,7 @@ func InstallAntigravityContextModeHook() {
 
 	cfg.Set("context-mode", group)
 
-	if next := util.StringifyJSON(cfg); next != raw {
+	if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 		_ = util.WriteFile(hooksFile, next)
 	}
 }
@@ -224,7 +237,7 @@ func RemoveAntigravityContextModeHook() {
 			_ = os.Remove(hooksFile)
 			return
 		}
-		_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+		_ = saveJSONC(hooksFile, cfg)
 	}
 }
 
@@ -291,7 +304,7 @@ func CleanupLegacyAntigravityContextMode() {
 		_ = os.Remove(hooksFile)
 		return
 	}
-	if next := util.StringifyJSON(cfg); next != raw {
+	if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 		_ = util.WriteFile(hooksFile, next)
 	}
 }
@@ -320,18 +333,17 @@ func toklessCommandOK(args ...string) (string, bool) {
 }
 
 func toklessManagedCommand(command string, args ...string) bool {
-	fields := util.SplitCommand(strings.TrimSpace(command))
-	if len(fields) != len(args)+1 {
-		return false
+	return util.IsToklessCommand(command, args...)
+}
+
+// toklessHookMatches reports whether command is a tokless hook for args. canonical also
+// requires the exact command install writes now, so an owned entry with a stale path fails.
+func toklessHookMatches(command string, canonical bool, args ...string) bool {
+	if !canonical {
+		return toklessManagedCommand(command, args...)
 	}
-	for i, arg := range args {
-		if fields[i+1] != arg {
-			return false
-		}
-	}
-	exe := strings.Trim(fields[0], `"'`)
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(exe, "\\", "/")))
-	return base == "tokless" || base == "tokless.exe" || strings.HasPrefix(base, "tokless-")
+	want, _ := toklessCommandOK(args...)
+	return want != "" && command == want
 }
 
 // InstallAntigravityRtkHook installs the PreToolUse hook for agy.
@@ -344,9 +356,6 @@ func InstallAntigravityRtkHook() bool {
 	raw, ok := util.ReadFileSafe(hooksFile)
 	var cfg *util.OrderedMap
 	if ok {
-		if util.HasJSONCComments(raw) {
-			return false
-		}
 		cfg = util.TryParseJsonc(raw)
 	}
 	if cfg == nil {
@@ -393,7 +402,7 @@ func InstallAntigravityRtkHook() bool {
 
 	cfg.Set("rtk", rtkGroup)
 
-	if next := util.StringifyJSON(cfg); next != raw {
+	if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 		if err := util.WriteFile(hooksFile, next); err != nil {
 			return false
 		}
@@ -422,7 +431,7 @@ func RemoveAntigravityRtkHook() {
 	}
 	if group, ok := cfg.Get("rtk"); ok && antigravityRtkGroupManaged(group) {
 		cfg.Delete("rtk")
-		_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+		_ = saveJSONC(hooksFile, cfg)
 	}
 }
 
@@ -465,7 +474,12 @@ func antigravityRtkGroupManaged(value any) bool {
 	return false
 }
 
-func HasAntigravityRtkHook() bool {
+func HasAntigravityRtkHook() bool { return antigravityRtkHookHas(false) }
+
+// HasAntigravityRtkHookCanonical reports whether the rtk hook runs the command install writes now.
+func HasAntigravityRtkHookCanonical() bool { return antigravityRtkHookHas(true) }
+
+func antigravityRtkHookHas(canonical bool) bool {
 	raw, ok := util.ReadFileSafe(antigravityHooksFile())
 	if !ok {
 		return false
@@ -490,7 +504,6 @@ func HasAntigravityRtkHook() bool {
 	if !ok {
 		return false
 	}
-	want := toklessCommand("rtk-hook", "agy")
 	for _, value := range preArr {
 		entry, ok := value.(*util.OrderedMap)
 		if !ok {
@@ -512,7 +525,8 @@ func HasAntigravityRtkHook() bool {
 			if typ, _ := hook.Get("type"); typ != "command" {
 				continue
 			}
-			if cmd, _ := hook.Get("command"); cmd == want {
+			v, _ := hook.Get("command")
+			if command, _ := v.(string); toklessHookMatches(command, canonical, "rtk-hook", "agy") {
 				return true
 			}
 		}
@@ -661,7 +675,7 @@ func RemoveAntigravityCodegraphIndexHook() {
 	}
 	if _, ok := cfg.Get("tokless-codegraph-index"); ok {
 		cfg.Delete("tokless-codegraph-index")
-		_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+		_ = saveJSONC(hooksFile, cfg)
 	}
 }
 
@@ -675,9 +689,6 @@ func InstallAntigravityCodegraphIndexHook() {
 	raw, ok := util.ReadFileSafe(hooksFile)
 	var cfg *util.OrderedMap
 	if ok {
-		if util.HasJSONCComments(raw) {
-			return
-		}
 		cfg = util.TryParseJsonc(raw)
 	}
 	if cfg == nil {
@@ -710,7 +721,7 @@ func InstallAntigravityCodegraphIndexHook() {
 
 	cfg.Set("tokless-codegraph-index", group)
 
-	if next := util.StringifyJSON(cfg); next != raw {
+	if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 		_ = util.WriteFile(hooksFile, next)
 	}
 }
@@ -721,9 +732,6 @@ func SetAntigravityCompactToolOutput(enabled bool) {
 	for _, f := range antigravitySettingsFiles() {
 		_ = util.EnsureDir(filepath.Dir(f))
 		raw, exists := util.ReadFileSafe(f)
-		if util.HasJSONCComments(raw) {
-			continue
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil {
 			if exists && strings.TrimSpace(raw) != "" {
@@ -740,7 +748,7 @@ func SetAntigravityCompactToolOutput(enabled bool) {
 			cfg.Set("ui", ui)
 		}
 		ui.Set("compactToolOutput", enabled)
-		if next := util.StringifyJSON(cfg); next != raw {
+		if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 			_ = util.WriteFile(f, next)
 		}
 	}
@@ -755,9 +763,6 @@ func AllowAntigravityEntry(entry string) {
 	for _, f := range files {
 		_ = util.EnsureDir(filepath.Dir(f))
 		raw, exists := util.ReadFileSafe(f)
-		if util.HasJSONCComments(raw) {
-			continue
-		}
 		cfg := util.TryParseJsonc(raw)
 		if cfg == nil {
 			if exists && strings.TrimSpace(raw) != "" {
@@ -792,7 +797,7 @@ func AllowAntigravityEntry(entry string) {
 			allow = append(allow, entry)
 		}
 		perms.Set("allow", allow)
-		if next := util.StringifyJSON(cfg); next != raw {
+		if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 			_ = util.WriteFile(f, next)
 		}
 	}
@@ -848,7 +853,7 @@ func RemoveAntigravityEntry(entry string) {
 			} else {
 				pm.Set("allow", out)
 			}
-			_ = util.WriteFile(f, util.StringifyJSON(cfg))
+			_ = saveJSONC(f, cfg)
 		}
 	}
 }
@@ -937,14 +942,19 @@ func upsertAntigravityMcp(f, toolID string, entry *util.OrderedMap) (wrote, ok b
 		}
 	}
 	servers.Set(toolID, entry)
-	if next := util.StringifyJSON(cfg); next != raw {
-		if err := util.WriteFile(f, next); err != nil {
-			util.L.Err("couldn't write Antigravity MCP config " + f + ": " + err.Error())
-			return false, false
-		}
-		return true, true
+	next, err := antigravityEdit(raw, cfg)
+	if err != nil {
+		util.L.Err("couldn't edit Antigravity MCP config " + f + ": " + err.Error())
+		return false, false
 	}
-	return false, true
+	if next == raw {
+		return false, true
+	}
+	if err := util.WriteFile(f, next); err != nil {
+		util.L.Err("couldn't write Antigravity MCP config " + f + ": " + err.Error())
+		return false, false
+	}
+	return true, true
 }
 
 // ConfigureAntigravityMcp writes the canonical config, then mirrors it. Only
@@ -1086,7 +1096,7 @@ func cleanAntigravityDeadHookGroups() {
 		}
 	}
 	if changed {
-		_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+		_ = saveJSONC(hooksFile, cfg)
 	}
 }
 
@@ -1142,7 +1152,7 @@ func CleanupDeadIdeHooks() {
 		if hooks.Len() == 0 {
 			cfg.Delete("hooks")
 		}
-		if next := util.StringifyJSON(cfg); next != raw {
+		if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 			_ = util.WriteFile(p, next)
 		}
 	}
@@ -1200,20 +1210,17 @@ var antigravity = &core.AgentManifest{
 }
 
 // RemoveAntigravityMcp deletes mcpServers.<tool> from supported and legacy MCP config surfaces.
-func RemoveAntigravityMcp(toolID string) {
+func RemoveAntigravityMcp(toolID string) error {
 	files := append(antigravityMcpConfigFiles(), antigravityLegacyMcpFiles()...)
 	RemoveAntigravityEntry("mcp(" + toolID + "/*)")
-	removeAntigravityMcpFromFiles(toolID, files)
+	return removeAntigravityMcpFromFiles(toolID, files)
 }
 
-func removeAntigravityMcpFromFiles(toolID string, files []string) {
+func removeAntigravityMcpFromFiles(toolID string, files []string) error {
 	entry := "mcp(" + toolID + "/*)"
 	for _, f := range files {
 		raw, ok := util.ReadFileSafe(f)
 		if !ok {
-			continue
-		}
-		if util.HasJSONCComments(raw) {
 			continue
 		}
 		cfg := util.TryParseJsonc(raw)
@@ -1224,7 +1231,9 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) {
 			if sm, ok := s.(*util.OrderedMap); ok {
 				if existing, has := sm.Get(toolID); has && antigravityMcpManaged(toolID, existing) {
 					sm.Delete(toolID)
-					_ = util.WriteFile(f, util.StringifyJSON(cfg))
+					if err := saveJSONC(f, cfg); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1247,12 +1256,15 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) {
 						if pm.Len() == 0 {
 							cfg.Delete("permissions")
 						}
-						_ = util.WriteFile(f, util.StringifyJSON(cfg))
+						if err := saveJSONC(f, cfg); err != nil {
+							return err
+						}
 					}
 				}
 			}
 		}
 	}
+	return nil
 }
 
 // antigravityMcpManaged accepts tokless entries, including a stale command path.
@@ -1269,8 +1281,7 @@ func antigravityMcpManaged(toolID string, existing any) bool {
 	if !ok {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(cmd, `\`, "/")))
-	if base != "tokless" && base != "tokless.exe" && !strings.HasPrefix(base, "tokless-") {
+	if !util.IsToklessBinary(cmd) {
 		return false
 	}
 	args, _ := em.Get("args")
@@ -1317,9 +1328,6 @@ const antigravityProjectmemGroup = "projectmem-context"
 func InstallAntigravityProjectmemHook() bool {
 	hooksFile := antigravityHooksFile()
 	raw, ok := util.ReadFileSafe(hooksFile)
-	if ok && util.HasJSONCComments(raw) {
-		return false
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if ok && strings.TrimSpace(raw) != "" {
@@ -1342,7 +1350,7 @@ func InstallAntigravityProjectmemHook() bool {
 	if err := util.EnsureDir(filepath.Dir(hooksFile)); err != nil {
 		return false
 	}
-	if next := util.StringifyJSON(cfg); next != raw {
+	if next, err := antigravityEdit(raw, cfg); err == nil && next != raw {
 		if util.WriteFile(hooksFile, next) != nil {
 			return false
 		}
@@ -1367,10 +1375,10 @@ func RemoveAntigravityProjectmemHook() {
 	}
 	if _, ok := cfg.Get(antigravityProjectmemGroup); ok {
 		cfg.Delete(antigravityProjectmemGroup)
-		_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+		_ = saveJSONC(hooksFile, cfg)
 	}
 	if _, ok := cfg.Get("tokless-projectmem"); ok {
 		cfg.Delete("tokless-projectmem")
-		_ = util.WriteFile(hooksFile, util.StringifyJSON(cfg))
+		_ = saveJSONC(hooksFile, cfg)
 	}
 }

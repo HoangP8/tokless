@@ -116,7 +116,7 @@ func withProxyRouteStashLock(fn func() error) error {
 	path := proxyRouteStashLock()
 	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := util.CreateLockFile(path)
 		if err == nil {
 			if _, writeErr := f.Write([]byte(token)); writeErr != nil {
 				_ = f.Close()
@@ -128,8 +128,8 @@ func withProxyRouteStashLock(fn func() error) error {
 				return closeErr
 			}
 			fnErr := fn()
-			if content, readErr := os.ReadFile(path); readErr == nil && string(content) == token {
-				_ = os.Remove(path)
+			if content, readErr := util.ReadFileRetry(path); readErr == nil && string(content) == token {
+				_ = util.RemoveLockFile(path)
 			}
 			return fnErr
 		}
@@ -141,7 +141,7 @@ func withProxyRouteStashLock(fn func() error) error {
 			continue
 		}
 		if time.Since(st.ModTime()) > 10*time.Second {
-			content, rerr := os.ReadFile(path)
+			content, rerr := util.ReadFileRetry(path)
 			parts := strings.SplitN(strings.TrimSpace(string(content)), "-", 2)
 			pid, perr := strconv.Atoi(parts[0])
 			if rerr == nil && perr == nil && pid > 0 && pid == os.Getpid() {
@@ -155,7 +155,7 @@ func withProxyRouteStashLock(fn func() error) error {
 			if !live {
 				stale := fmt.Sprintf("%s.stale.%d", path, time.Now().UnixNano())
 				if os.Rename(path, stale) == nil {
-					_ = os.Remove(stale)
+					_ = util.RemoveLockFile(stale)
 					continue
 				}
 			}

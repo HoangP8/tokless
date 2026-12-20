@@ -29,7 +29,7 @@ func TestOpenCodeMajorVersion(t *testing.T) {
 	}
 }
 
-func TestConfigureOpenCodeMcpAcceptsJSONCComments(t *testing.T) {
+func TestConfigureOpenCodeMcpKeepsJSONCComments(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Setenv("HOME", home)
@@ -46,11 +46,20 @@ func TestConfigureOpenCodeMcpAcceptsJSONCComments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if changed, _ := ConfigureOpenCodeMcp("context-mode"); !changed {
-		t.Fatal("JSONC config should accept MCP configuration change")
+		t.Fatal("JSONC config with comments must be wired in place")
 	}
-	got, ok := util.ReadFileSafe(path)
-	if !ok || !strings.Contains(got, `"context-mode"`) {
-		t.Fatalf("context-mode MCP missing:\n%s", got)
+	got, _ := util.ReadFileSafe(path)
+	if !strings.Contains(got, "// Keep this user comment.") || !strings.Contains(got, `"context-mode"`) {
+		t.Fatalf("comment or MCP entry missing after wire:\n%s", got)
+	}
+	if !RemoveOpenCodeMcp("context-mode") {
+		t.Fatal("remove must unwire commented config")
+	}
+	if got, _ := util.ReadFileSafe(path); !strings.Contains(got, "// Keep this user comment.") || strings.Contains(got, `"context-mode"`) {
+		t.Fatalf("unwire damaged commented config:\n%s", got)
+	}
+	if _, ok := ensureOpenCodeEnabledProvider(path, "anthropic"); !ok {
+		t.Fatal("provider ensure must accept commented config")
 	}
 }
 
@@ -69,6 +78,11 @@ func TestConfigureOpenCodeProxyRefusesUnreadableConfig(t *testing.T) {
 }
 
 func TestOpenCodeTransportPluginPathUsesWindowsLayout(t *testing.T) {
+	// Isolate home: an installed headroom index.js on the machine
+	// would otherwise change the resolved layout.
+	t.Setenv("TOKLESS_TEST", "1")
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
 	oldWin := util.IsWin
 	util.IsWin = true
 	t.Cleanup(func() { util.IsWin = oldWin })
