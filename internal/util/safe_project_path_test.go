@@ -12,7 +12,7 @@ func TestSafeProjectPath(t *testing.T) {
 	if got, ok := SafeProjectPath(root, filepath.Join(".claude", "settings.local.json")); !ok || got != want {
 		t.Fatalf("SafeProjectPath = %q, %v; want %q, true", got, ok, want)
 	}
-	for _, rel := range []string{"", ".", "..", "../outside", "/abs"} {
+	for _, rel := range []string{"", ".", "..", "../outside", "/abs", string(filepath.Separator) + "rooted"} {
 		if _, ok := SafeProjectPath(root, rel); ok {
 			t.Fatalf("SafeProjectPath accepted %q", rel)
 		}

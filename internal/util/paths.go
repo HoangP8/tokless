@@ -543,7 +543,7 @@ func SafeProjectPath(root, rel string) (string, bool) {
 		return "", false
 	}
 	clean := filepath.Clean(rel)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || strings.HasPrefix(clean, string(filepath.Separator)) {
 		return "", false
 	}
 	cur := filepath.Clean(root)
