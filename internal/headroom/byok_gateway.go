@@ -395,10 +395,11 @@ func StartBYOKGateway() error {
 	_ = os.Remove(byokGatewayPIDPath())
 	self := util.ToklessAbs()
 	cmd := exec.Command(self, byokGatewayServeArg)
+	util.HideWindow(cmd) // detached gateway daemon
 	if err := util.EnsureDir(util.HeadroomPathsResolved().Root); err != nil {
 		return fmt.Errorf("start BYOK gateway: %w", err)
 	}
-	log, err := os.OpenFile(byokGatewayLogPath(), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	log, err := openDaemonLog(byokGatewayLogPath())
 	if err != nil {
 		return fmt.Errorf("start BYOK gateway: %w", err)
 	}
@@ -513,7 +514,7 @@ func RunBYOKGatewayServe() error {
 	laneServers := make([]*http.Server, 0, len(routes))
 	laneErrors := make(chan error, len(routes))
 	for i, route := range routes {
-		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i])}
+		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 		laneServers = append(laneServers, laneServer)
 		go func(errors chan<- error, server *http.Server, listener net.Listener) {
 			errors <- server.Serve(listener)
@@ -534,7 +535,9 @@ func RunBYOKGatewayServe() error {
 			return fmt.Errorf("acquire BYOK lane %s: %w", lane.ID, err)
 		}
 	}
-	server := &http.Server{Handler: BYOKGatewayHandlerWithCoordinator(coordinator), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
+	// No ReadTimeout: large-context request bodies can take >30s to upload;
+	// ReadHeaderTimeout still bounds slow-header clients.
+	server := &http.Server{Handler: BYOKGatewayHandlerWithCoordinator(coordinator), ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
 	byokGatewayState.Lock()
 	byokGatewayState.listener, byokGatewayState.server = listener, server
 	byokGatewayState.Unlock()
@@ -596,7 +599,7 @@ func RunBYOKGatewayServe() error {
 					util.L.Warn("rebuild BYOK routes: invalid upstream for " + route.ID)
 					break
 				}
-				laneServer := &http.Server{Handler: byokProxy(route.ID, target)}
+				laneServer := &http.Server{Handler: byokProxy(route.ID, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 				nextServers = append(nextServers, laneServer)
 				go func(errors chan<- error, s *http.Server, l net.Listener) { errors <- s.Serve(l) }(nextErrors, laneServer, nextListeners[i])
 			}

@@ -58,7 +58,9 @@ func RtkCommands() ([]string, error) {
 		return nil, fmt.Errorf("rtk binary not found")
 	}
 	for _, args := range [][]string{{"--help"}, {"help"}} {
-		out, err := CappedCombinedOutput(RtkCommandsRunner(bin, args...))
+		cmd := RtkCommandsRunner(bin, args...)
+		HideWindow(cmd)
+		out, err := CappedCombinedOutput(cmd)
 		if commands := RtkCommandsFromHelp(string(out)); len(commands) != 0 {
 			return commands, nil
 		}
