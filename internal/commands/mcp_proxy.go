@@ -52,19 +52,26 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	if err != nil {
 		cmd.Stdin = input
 		cmd.Stdout = output
-		_ = cmd.Start()
+		if !startMcpChild(cmd) {
+			return 1
+		}
+		defer activeMcpChild.Store(nil)
 		return waitExit(cmd)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cmd.Stdin = input
 		cmd.Stdout = output
-		_ = cmd.Start()
+		if !startMcpChild(cmd) {
+			return 1
+		}
+		defer activeMcpChild.Store(nil)
 		return waitExit(cmd)
 	}
-	if err := cmd.Start(); err != nil {
+	if !startMcpChild(cmd) {
 		return 1
 	}
+	defer activeMcpChild.Store(nil)
 	if afterStart != nil {
 		afterStart()
 	}
@@ -139,9 +146,27 @@ func mcpInitializeInstructions(tool string, env []string) func() string {
 	}
 }
 
-// activeMcpChild is the bounded proxy's server while it runs, so a signal
-// handler can kill its process tree before exiting.
-var activeMcpChild atomic.Pointer[exec.Cmd]
+// activeMcpChild is the proxy's server while it runs, so a signal handler can
+// kill its process tree before exiting. mcpSpawnMu closes the window between
+// Start and Store when a signal arrives during spawn.
+var (
+	activeMcpChild atomic.Pointer[exec.Cmd]
+	mcpSpawnMu     sync.Mutex
+	mcpSignalSeen  bool
+)
+
+func startMcpChild(cmd *exec.Cmd) bool {
+	mcpSpawnMu.Lock()
+	defer mcpSpawnMu.Unlock()
+	if mcpSignalSeen {
+		return false
+	}
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	activeMcpChild.Store(cmd)
+	return true
+}
 
 // runBoundedMcpProxy forwards MCP traffic unchanged except an explicit tool allowlist.
 func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowed []string, instructions func() string, afterStart func()) int {
@@ -153,10 +178,9 @@ func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowe
 	if err != nil {
 		return 1
 	}
-	if err := cmd.Start(); err != nil {
+	if !startMcpChild(cmd) {
 		return 1
 	}
-	activeMcpChild.Store(cmd)
 	defer activeMcpChild.Store(nil)
 	if afterStart != nil {
 		afterStart()

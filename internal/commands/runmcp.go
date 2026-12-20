@@ -89,12 +89,14 @@ command:
 		argv = injectCodegraphPath(argv, workspace)
 	}
 	var projectmemEnv []string
+	pmRoot := ""
 	if tool == "projectmem" {
 		if util.Which("pjm-mcp") == "" {
 			util.L.Err("projectmem: pjm-mcp not found; install with: uv tool install projectmem")
 			return 1
 		}
 		if root := projectmemRoot(workspace); root != "" {
+			pmRoot = root
 			background = append(background, func() {
 				if err := tools.EnsureProjectmemProject(root); err != nil {
 					util.L.Err("projectmem init: " + err.Error())
@@ -103,18 +105,34 @@ command:
 			})
 			projectmemEnv = []string{"PROJECTMEM_ROOT=" + root}
 			defer tools.RefreshProjectmemRuleFiles(root)
-			stop := make(chan os.Signal, 1)
-			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-			go func() {
-				<-stop
-				tools.RefreshProjectmemRuleFiles(root)
-				if c := activeMcpChild.Load(); c != nil {
-					util.KillProcessTree(c)
-				}
-				os.Exit(0)
-			}()
 		}
 	}
+	// Kill the active MCP server tree on interrupt/termination so no orphan
+	// child keeps serving after the client exits.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	defer func() {
+		signal.Stop(sigCh)
+		close(done)
+	}()
+	go func() {
+		select {
+		case <-sigCh:
+			mcpSpawnMu.Lock()
+			mcpSignalSeen = true
+			c := activeMcpChild.Load()
+			mcpSpawnMu.Unlock()
+			if c != nil {
+				util.KillProcessTree(c)
+			}
+			if pmRoot != "" {
+				tools.RefreshProjectmemRuleFiles(pmRoot)
+			}
+			os.Exit(0)
+		case <-done:
+		}
+	}()
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		util.L.Err("mcp spawn: executable not found: " + argv[0])
