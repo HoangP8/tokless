@@ -3,9 +3,21 @@ package headroom
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+)
+
+// Bounds for the compat adapter: request bodies are buffered for tool
+// flattening and SSE text is accumulated for the completed item, so both
+// need caps against a runaway client or upstream.
+const (
+	responsesCompatMaxBodyBytes  = 64 << 20
+	responsesCompatMaxLineBytes  = 4 << 20
+	responsesCompatMaxEventBytes = 8 << 20
+	responsesCompatMaxTextBytes  = 8 << 20
 )
 
 // Wrap the gateway transport at init time so byok_gateway.go stays untouched:
@@ -33,10 +45,13 @@ func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response,
 	}
 	var nsMap map[string][2]string
 	if req.Body != nil {
-		raw, err := io.ReadAll(req.Body)
+		raw, err := io.ReadAll(io.LimitReader(req.Body, responsesCompatMaxBodyBytes+1))
 		_ = req.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		if len(raw) > responsesCompatMaxBodyBytes {
+			return nil, fmt.Errorf("responses request body exceeds %d bytes", responsesCompatMaxBodyBytes)
 		}
 		body := raw
 		if rewritten, m, ok := flattenResponsesTools(raw); ok {
@@ -76,6 +91,15 @@ func flattenResponsesTools(raw []byte) ([]byte, map[string][2]string, bool) {
 		return nil, nil, false
 	}
 	nsMap := make(map[string][2]string)
+	seenPairs := make(map[[2]string]bool)
+	used := make(map[string]bool)
+	for _, entry := range tools {
+		if tool, ok := entry.(map[string]any); ok && tool["type"] == "function" {
+			if name, _ := tool["name"].(string); name != "" {
+				used[name] = true
+			}
+		}
+	}
 	flat := make([]any, 0, len(tools))
 	for _, entry := range tools {
 		tool, ok := entry.(map[string]any)
@@ -101,7 +125,19 @@ func flattenResponsesTools(raw []byte) ([]byte, map[string][2]string, bool) {
 				for k, v := range st {
 					clone[k] = v
 				}
+				if seenPairs[[2]string{name, orig}] {
+					continue // exact duplicate namespace tool
+				}
+				seenPairs[[2]string{name, orig}] = true
 				flatName := name + "__" + orig
+				// Collisions: an existing flat function, or another
+				// namespace pair flattening to the same name
+				// (a__b/c vs a/b__c). Suffix until unique so the
+				// restore map stays unambiguous.
+				for i := 2; used[flatName]; i++ {
+					flatName = name + "__" + orig + "__" + strconv.Itoa(i)
+				}
+				used[flatName] = true
 				clone["name"] = flatName
 				nsMap[flatName] = [2]string{name, orig}
 				flat = append(flat, clone)
@@ -132,6 +168,8 @@ type sseFixupBody struct {
 	injected    bool
 	accText     strings.Builder
 	itemID      string
+	eventBytes  int
+	rawLine     bool // current line exceeded the cap; passing through raw
 }
 
 func (b *sseFixupBody) Close() error {
@@ -171,11 +209,23 @@ func (b *sseFixupBody) feed(chunk []byte) {
 	for {
 		i := bytes.IndexByte(b.acc, '\n')
 		if i < 0 {
+			if len(b.acc) > responsesCompatMaxLineBytes {
+				// Overlong line: flush raw and pass the rest of the
+				// line through untouched instead of buffering it.
+				b.out.Write(b.acc)
+				b.acc = nil
+				b.rawLine = true
+			}
 			return
 		}
-		line := string(bytes.TrimRight(b.acc[:i], "\r"))
+		line := b.acc[:i+1]
 		b.acc = append([]byte(nil), b.acc[i+1:]...)
-		b.feedLine(line)
+		if b.rawLine {
+			b.out.Write(line)
+			b.rawLine = false
+			continue
+		}
+		b.feedLine(string(bytes.TrimRight(line[:len(line)-1], "\r")))
 	}
 }
 
@@ -184,7 +234,17 @@ func (b *sseFixupBody) feedLine(line string) {
 		if len(b.event) > 0 {
 			b.transform(b.event)
 			b.event = nil
+			b.eventBytes = 0
 		}
+		return
+	}
+	b.eventBytes += len(line) + 1
+	if b.eventBytes > responsesCompatMaxEventBytes {
+		// Oversized event: emit accumulated lines raw, keep no state.
+		b.emit(b.event)
+		b.event = nil
+		b.eventBytes = 0
+		b.out.WriteString(line + "\n")
 		return
 	}
 	b.event = append(b.event, line)
@@ -218,7 +278,10 @@ func (b *sseFixupBody) transform(ev []string) {
 			b.emitItemAdded(idx, b.itemID)
 			b.emitContentPartAdded(idx, b.itemID)
 		}
-		if d, ok := data["delta"].(string); ok {
+		if d, ok := data["delta"].(string); ok && b.accText.Len() < responsesCompatMaxTextBytes {
+			if room := responsesCompatMaxTextBytes - b.accText.Len(); len(d) > room {
+				d = d[:room]
+			}
 			b.accText.WriteString(d)
 		}
 		b.emitData(ev, dataIdx, data)

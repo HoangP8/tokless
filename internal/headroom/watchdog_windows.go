@@ -69,21 +69,10 @@ func RunProxyWatchdog() error {
 	if requested {
 		return nil
 	}
-	for attempts := 0; ; attempts++ {
-		if err := runHeadroomSupervised(bin, proxyArgsFromRuntime(proxyPortFromRuntime())); err != nil {
-			requested, statErr := proxyStopRequested()
-			if statErr != nil {
-				return statErr
-			}
-			if requested {
-				return nil
-			}
-			if attempts >= 4 {
-				return fmt.Errorf("headroom watchdog failed after %d attempts: %w", attempts+1, err)
-			}
-			time.Sleep(time.Second)
-			continue
-		}
+	shortRuns := 0
+	for {
+		started := time.Now()
+		ran, err := runHeadroomSupervised(bin, proxyArgsFromRuntime(proxyPortFromRuntime()))
 		requested, statErr := proxyStopRequested()
 		if statErr != nil {
 			return statErr
@@ -91,14 +80,32 @@ func RunProxyWatchdog() error {
 		if requested {
 			return nil
 		}
-		time.Sleep(time.Second)
+		if !ran && err == nil {
+			// A live owned proxy is already serving; keep supervising
+			// without counting this as a crash or a clean exit.
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		var delay time.Duration
+		var giveUp bool
+		shortRuns, delay, giveUp = watchdogNextDelay(shortRuns, time.Since(started))
+		if giveUp {
+			if err != nil {
+				return fmt.Errorf("headroom watchdog failed after %d attempts: %w", shortRuns, err)
+			}
+			return fmt.Errorf("headroom watchdog: proxy exited cleanly %d times in a row without staying up", shortRuns)
+		}
+		time.Sleep(delay)
 	}
 }
 
-func runHeadroomSupervised(bin string, args []string) error {
+// runHeadroomSupervised reports whether it actually ran the proxy
+// child (false when a live owned proxy already serves or stop was
+// requested before spawn).
+func runHeadroomSupervised(bin string, args []string) (bool, error) {
 	release, err := acquireProxyStartLock(proxyNow)
 	if err != nil {
-		return err
+		return false, err
 	}
 	released := false
 	defer func() {
@@ -108,48 +115,48 @@ func runHeadroomSupervised(bin string, args []string) error {
 	}()
 	requested, err := proxyStopRequested()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if requested {
 		release()
 		released = true
-		return nil
+		return false, nil
 	}
 	if proxyOwnedProcessLive() && (proxyArgsMatchRecorded(proxyPortFromRuntime()) || proxySupervisedArgsMatch(proxyPortFromRuntime())) {
 		release()
 		released = true
-		return nil
+		return false, nil
 	}
 	applyCloudCodePatch() // autostart launches never pass through StartProxy
 	cmd := exec.Command(bin, args...)
 	cmd.Env = proxyDaemonEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
-		return err
+		return true, err
 	}
 	if cmd.Process == nil {
-		return fmt.Errorf("headroom proxy started without a process")
+		return true, fmt.Errorf("headroom proxy started without a process")
 	}
 	identity, err := verifyIdentityWithRetry(cmd.Process.Pid, bin, args)
 	if err != nil {
 		if identity.Executable != "" {
-			return err
+			return false, err
 		}
-		return errors.Join(err, cleanupSupervisedProcess(cmd.Process, ""))
+		return true, errors.Join(err, cleanupSupervisedProcess(cmd.Process, ""))
 	}
 	pidFile, _ := proxyFiles()
 	if err := proxyWrite(pidFile, proxyOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start, AllowedBaseURLs: headroomAllowedBaseURLs()}); err != nil {
-		return errors.Join(err, cleanupSupervisedProcess(cmd.Process, ""))
+		return true, errors.Join(err, cleanupSupervisedProcess(cmd.Process, ""))
 	}
 	if err := writeProxySupervisedState(cmd.Process.Pid, bin, args, nil, identity.Start); err != nil {
-		return errors.Join(err, cleanupSupervisedProcess(cmd.Process, pidFile))
+		return true, errors.Join(err, cleanupSupervisedProcess(cmd.Process, pidFile))
 	}
 	requested, err = proxyStopRequested()
 	if err != nil {
-		return errors.Join(err, cleanupSupervisedProcess(cmd.Process, pidFile))
+		return true, errors.Join(err, cleanupSupervisedProcess(cmd.Process, pidFile))
 	}
 	if requested {
-		return cleanupSupervisedProcess(cmd.Process, pidFile)
+		return true, cleanupSupervisedProcess(cmd.Process, pidFile)
 	}
 	pidRaw, pidExists := util.ReadFileSafe(pidFile)
 	supervisedPath := proxySupervisedFile()
@@ -158,7 +165,7 @@ func runHeadroomSupervised(bin string, args []string) error {
 	released = true
 	err = cmd.Wait()
 	cleanupErr := cleanupSupervisedProcessAfterWait(pidFile, pidRaw, pidExists, supervisedRaw, supervisedExists)
-	return errors.Join(err, cleanupErr)
+	return true, errors.Join(err, cleanupErr)
 }
 
 func cleanupSupervisedProcess(proc *os.Process, pidFile string) error {
