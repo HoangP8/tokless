@@ -1100,16 +1100,21 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 				http.Error(w, "unknown BYOK route", http.StatusBadGateway)
 				return
 			}
-			if len(credentials) == 1 {
-				hID, hToken, hOK := routeParts(credentials[0])
-				cleanHID := hID
-				if idx := strings.Index(cleanHID, ":"); idx >= 0 {
-					cleanHID = cleanHID[idx+1:]
-				}
-				if !hOK || (cleanHID != provID && hID != route.ID) || subtle.ConstantTimeCompare([]byte(hToken), []byte(route.Token)) != 1 {
-					http.Error(w, "unknown BYOK route", http.StatusBadGateway)
-					return
-				}
+			// The provider name in the path is not a credential: the
+			// route header (with its token) is required here exactly as
+			// on the plain path.
+			if len(credentials) != 1 {
+				http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+				return
+			}
+			hID, hToken, hOK := routeParts(credentials[0])
+			cleanHID := hID
+			if idx := strings.Index(cleanHID, ":"); idx >= 0 {
+				cleanHID = cleanHID[idx+1:]
+			}
+			if !hOK || (cleanHID != provID && hID != route.ID) || subtle.ConstantTimeCompare([]byte(hToken), []byte(route.Token)) != 1 {
+				http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+				return
 			}
 			r.URL.Path = remainingPath
 			cred = route.ID + "." + route.Token
