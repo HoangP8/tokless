@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -212,7 +213,7 @@ func TestRunUpdateMigratesLegacyOpenCodeMcp(t *testing.T) {
 	tools.WriteOwner("opencode", "context-mode")
 	cfgPath := util.OpenCodePathsResolved().Config
 	spawn := util.PickMcpSpawn("context-mode")
-	body := `{"mcp":{"context-mode":{"type":"local","command":["` + spawn.Command + `","run-mcp","--context-mode"],"enabled":true}}}`
+	body := `{"mcp":{"context-mode":{"type":"local","command":[` + strconv.Quote(spawn.Command) + `,"run-mcp","--context-mode"],"enabled":true}}}`
 	if err := util.WriteFile(cfgPath, body); err != nil {
 		t.Fatal(err)
 	}
@@ -244,11 +245,11 @@ func TestRunUpdateMigratesUnmarkedOpenCodeMcp(t *testing.T) {
 		{"v1 root entry", false, `{"model":"a/b","permissions":["x"],"plugins":["u@1"],"mcp":{"context7":{"type":"remote","url":"https://c7"},"context-mode":` + tokless + `}}`, true,
 			[]string{`"model"`, `"permissions"`, `"u@1"`, `"context7"`}},
 		{"v2 servers entry", true, `{"permissions":["x"],"plugin":[],"plugins":["u@1"],"mcp":{"servers":{"context7":{"type":"remote","url":"https://c7"},"context-mode":` + tokless + `}}}`, true,
-			[]string{`"permissions"`, `"plugin": []`, `"u@1"`, `"context7"`}},
+			[]string{`"permissions"`, `"plugin":[]`, `"u@1"`, `"context7"`}},
 		{"v1 plugin plus duplicate entry", false, `{"plugin":["context-mode@1.0.169"],"model":"a/b","mcp":{"context7":{"type":"remote","url":"https://c7"},"context-mode":` + tokless + `}}`, true,
 			[]string{`"model"`, `"context7"`}},
 		{"v2 plugin plus duplicate entry", true, `{"plugins":["u@1","context-mode@1.0.169"],"plugin":[],"mcp":{"servers":{"context-mode":` + tokless + `}}}`, true,
-			[]string{`"plugin": []`, `"u@1"`}},
+			[]string{`"plugin":[]`, `"u@1"`}},
 		{"v1 user entry", false, `{"mcp":{"context-mode":` + user + `}}`, false, []string{`"command": ["context-mode"]`}},
 		{"v2 user entry", true, `{"mcp":{"servers":{"context-mode":` + user + `}}}`, false, []string{`"command": ["context-mode"]`}},
 	} {
@@ -309,12 +310,12 @@ func TestRunUpdateMigratesUnmarkedOpenCodeMcp(t *testing.T) {
 	}
 }
 
-// A refused (commented) config must not also print a rollback failure.
+// A refused config must not also print a rollback failure.
 func TestRunInitRefusedOpenCodeConfigSkipsRollback(t *testing.T) {
 	openCodeUpdateEnv(t)
 	t.Setenv("TOKLESS_INSTALLER_RUN", "1")
 	cfgPath := util.OpenCodePathsResolved().Config
-	body := "{\n  // mine\n  \"mcp\": {\"context-mode\": {\"type\":\"local\",\"command\":[\"/opt/tokless\",\"run-mcp\",\"--context-mode\"]}}\n}\n"
+	body := "{\n  // mine\n  \"plugin\": \"oops\"\n}\n"
 	write(t, cfgPath, body)
 	var code int
 	out := captureStdout(t, func() {

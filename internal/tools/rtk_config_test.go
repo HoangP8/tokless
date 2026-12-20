@@ -574,3 +574,19 @@ func TestEnsureLeavesUnreadableConfigAlone(t *testing.T) {
 		t.Fatalf("config replaced: %q", got)
 	}
 }
+
+// zcodeRtkVerify must read a commented ZCode config the same way the writer does.
+func TestZcodeRtkVerifyReadsCommentedConfig(t *testing.T) {
+	rtkTestHome(t)
+	cfgPath := util.ZcodePathsResolved().Config
+	if err := util.EnsureDir(filepath.Dir(cfgPath)); err != nil {
+		t.Fatal(err)
+	}
+	raw := "{\n  // mine\n  \"hooks\": {\n    \"enabled\": true,\n    \"events\": {\n      \"PreToolUse\": [\n        {\"matcher\": \"Bash\", \"hooks\": [{\"command\": \"tokless\", \"args\": [\"rtk-hook\", \"zcode\"]}]}\n      ]\n    }\n  }\n}\n"
+	if err := util.WriteFile(cfgPath, raw); err != nil {
+		t.Fatal(err)
+	}
+	if !zcodeRtkVerify(false) {
+		t.Fatal("commented ZCode config with rtk hook reported as not wired")
+	}
+}

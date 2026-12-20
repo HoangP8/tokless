@@ -57,6 +57,7 @@ type tomlLine struct {
 }
 
 func tomlWalk(src string, fn func(tomlLine)) {
+	src, _ = tomlMaskStrings(src)
 	for off := 0; off < len(src); {
 		nl := strings.IndexByte(src[off:], '\n')
 		end := len(src)
@@ -73,19 +74,61 @@ func tomlWalk(src string, fn func(tomlLine)) {
 	}
 }
 
-// tomlRootEnd is where root keys end and the first table starts.
+// tomlRootEnd is where root keys end and the first table starts. Depth
+// aware, so a [...] line inside a multi-line array is not a header.
 func tomlRootEnd(src string) int {
-	rootEnd := len(src)
-	tomlWalk(src, func(l tomlLine) {
-		if rootEnd != len(src) {
-			return
+	return tomlBodyEnd(src, 0, func([]string, bool) bool { return true })
+}
+
+// tomlMaskStrings blanks the text of multi-line strings (triple-quoted
+// basic and literal forms) to spaces, keeping newlines and byte offsets, so
+// line scanners never read string content as keys, headers or brackets.
+// hid reports a string line that reads as a table header; block edits
+// refuse that shape.
+func tomlMaskStrings(src string) (masked string, hid bool) {
+	b := []byte(src)
+	for i := 0; i < len(src); i++ {
+		switch {
+		case src[i] == '#':
+			nl := strings.IndexByte(src[i:], '\n')
+			if nl < 0 {
+				return string(b), hid
+			}
+			i += nl
+		case strings.HasPrefix(src[i:], `"""`) || strings.HasPrefix(src[i:], "'''"):
+			delim, stop := src[i:i+3], len(src)
+			for j := i + 3; j+3 <= len(src); j++ {
+				if delim == `"""` && src[j] == '\\' {
+					j++
+				} else if src[j:j+3] == delim {
+					stop = j + 3
+					for k := 0; k < 2 && stop < len(src) && src[stop] == delim[0]; k++ {
+						stop++
+					}
+					break
+				}
+			}
+			for _, line := range strings.Split(src[i:stop], "\n") {
+				hid = hid || isHeaderLine(strings.TrimSpace(line))
+			}
+			for j := i; j < stop; j++ {
+				if b[j] != '\n' {
+					b[j] = ' '
+				}
+			}
+			i = stop - 1
+		case src[i] == '"' || src[i] == '\'':
+			j := i + 1
+			for j < len(src) && src[j] != '\n' && src[j] != src[i] {
+				if src[i] == '"' && src[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			i = j
 		}
-		t := strings.TrimSpace(stripTomlComment(l.text))
-		if isHeaderLine(t) {
-			rootEnd = l.start
-		}
-	})
-	return rootEnd
+	}
+	return string(b), hid
 }
 
 // tomlBlockSpan locates the single [header] table and its direct body.
@@ -94,48 +137,75 @@ func tomlBlockSpan(src, header string) (headerEnd, bodyEnd, headers, quoted, arr
 	quotedRE := tomlQuotedHeaderRegexp(header)
 	arr := regexp.MustCompile(`^\[\[\s*` + regexp.QuoteMeta(header) + `\s*\]\]$`)
 	headerEnd = -1
-	bodyEnd = len(src)
-	seenHeader := false
 	tomlWalk(src, func(l tomlLine) {
 		t := strings.TrimSpace(stripTomlComment(l.text))
 		switch {
 		case hdr.MatchString(t):
 			headers++
-			if !seenHeader {
-				seenHeader = true
+			if headerEnd < 0 {
 				headerEnd = l.next
 			}
 		case quotedRE.MatchString(t):
 			quoted++
 		case arr.MatchString(t):
 			arrays++
-		default:
-			if seenHeader && bodyEnd == len(src) && isHeaderLine(t) {
-				bodyEnd = l.start
-			}
 		}
 	})
 	if headers == 0 {
-		return headerEnd, bodyEnd, headers, quoted, arrays, false
+		return headerEnd, len(src), headers, quoted, arrays, false
 	}
+	bodyEnd = tomlBodyEnd(src, headerEnd, func([]string, bool) bool { return true })
 	return headerEnd, bodyEnd, headers, quoted, arrays, true
 }
 
 // tomlUnsafeReason reports why a block edit would risk corrupting the file.
 func tomlUnsafeReason(src, header string) string {
-	if strings.Contains(src, `"""`) || strings.Contains(src, "'''") {
+	masked, hid := tomlMaskStrings(src)
+	if hid {
 		return "multi-line string"
 	}
 	if _, _, headers, quoted, arrays, _ := tomlBlockSpan(src, header); quoted > 0 || arrays > 0 || headers > 1 {
 		return "ambiguous table shape"
 	}
-	inline := regexp.MustCompile(`(?m)^[ \t]*` + tomlKeyPattern(header) + `[ \t]*=`)
-	if inline.MatchString(src) {
-		return "inline table"
+	return tomlKeyShape(masked, header)
+}
+
+// reKeyPathLine captures the dotted key of a "key = value" line.
+var reKeyPathLine = regexp.MustCompile(`^((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:[ \t]*\.[ \t]*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*)[ \t]*=`)
+
+// tomlKeyShape reports a key line outside [header] that defines header or
+// one of its parent tables, as an inline table or dotted keys. Keys inside
+// [header] or its children, and keys of unrelated tables, are fine. Such a
+// shape cannot be edited as a table, so callers refuse it.
+func tomlKeyShape(masked, header string) string {
+	headerSegs, ok := parseTomlKeyPath(header)
+	if !ok {
+		return ""
 	}
-	dotted := regexp.MustCompile(`(?m)^[ \t]*` + tomlKeyPattern(header) + `[ \t]*\.`)
-	if dotted.MatchString(src) {
-		return "dotted keys"
+	var cur []string
+	depth := 0
+	for _, line := range strings.Split(masked, "\n") {
+		t := strings.TrimSpace(stripTomlComment(line))
+		if segs, _, ok := parseTomlHeaderLine(t); depth == 0 && ok {
+			cur = segs
+		} else if m := reKeyPathLine.FindStringSubmatch(t); depth == 0 && m != nil && !tomlSegsHasPrefix(cur, headerSegs) {
+			if keys, ok := parseTomlKeyPath(m[1]); ok {
+				full := append(append([]string(nil), cur...), keys...)
+				if tomlSegsHasPrefix(full, headerSegs) {
+					if len(full) > len(headerSegs) {
+						return "dotted keys"
+					}
+					return "inline table"
+				}
+				if tomlSegsHasPrefix(headerSegs, full) {
+					return "inline table"
+				}
+			}
+		}
+		depth += tomlBracketDelta(line)
+		if depth < 0 {
+			depth = 0
+		}
 	}
 	return ""
 }
@@ -151,8 +221,9 @@ func tomlDottedKeyLineRegexp(header, key string) *regexp.Regexp {
 // TomlBlockRawField reads a raw value from [header] or the root dotted form.
 func TomlBlockRawField(src, header, key string) (string, bool) {
 	norm, _ := tomlNormalize(src)
+	masked, _ := tomlMaskStrings(norm)
 	rootEnd := tomlRootEnd(norm)
-	if m := tomlDottedKeyLineRegexp(header, key).FindStringSubmatch(norm[:rootEnd]); m != nil {
+	if m := tomlDottedKeyLineRegexp(header, key).FindStringSubmatch(masked[:rootEnd]); m != nil {
 		if v := strings.TrimSpace(stripTomlComment(m[1])); v != "" {
 			return v, true
 		}
@@ -161,7 +232,7 @@ func TomlBlockRawField(src, header, key string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	body := norm[headerEnd:bodyEnd]
+	body := masked[headerEnd:bodyEnd]
 	if m := tomlKeyLineRegexp(key).FindStringSubmatch(body); m != nil {
 		if v := strings.TrimSpace(stripTomlComment(m[1])); v != "" {
 			return v, true
@@ -187,10 +258,13 @@ func SetTomlBlockKey(src, header, key, rawValue string) (out string, tableCreate
 		}
 		return tomlVerified(src, norm+"\n["+header+"]\n"+line+"\n", st, header, key, rawValue, true)
 	}
-	body := norm[headerEnd:bodyEnd]
-	if loc := tomlKeyLineRegexp(key).FindStringIndex(body); loc != nil {
+	masked, _ := tomlMaskStrings(norm)
+	if loc := tomlKeyLineRegexp(key).FindStringIndex(masked[headerEnd:bodyEnd]); loc != nil {
 		start := headerEnd + loc[0]
 		end := headerEnd + loc[1]
+		if masked[start:end] != norm[start:end] {
+			return src, false, false // key line starts or ends a multi-line string
+		}
 		return tomlVerified(src, norm[:start]+line+norm[end:], st, header, key, rawValue, false)
 	}
 	return tomlVerified(src, norm[:headerEnd]+line+"\n"+norm[headerEnd:], st, header, key, rawValue, false)
@@ -215,13 +289,16 @@ func RemoveTomlBlockKey(src, header, key string) (out string, removed, tableEmpt
 	if !found {
 		return src, false, false, true
 	}
-	body := norm[headerEnd:bodyEnd]
-	loc := tomlKeyLineRegexp(key).FindStringIndex(body)
+	masked, _ := tomlMaskStrings(norm)
+	loc := tomlKeyLineRegexp(key).FindStringIndex(masked[headerEnd:bodyEnd])
 	if loc == nil {
 		return src, false, false, true
 	}
 	start := headerEnd + loc[0]
 	end := headerEnd + loc[1]
+	if masked[start:end] != norm[start:end] {
+		return src, false, false, false
+	}
 	if end < len(norm) && norm[end] == '\n' {
 		end++
 	}
@@ -241,23 +318,11 @@ func RemoveTomlBlock(src, header string) (string, bool) {
 	if tomlUnsafeReason(norm, header) != "" {
 		return src, false
 	}
-	hdr := tomlHeaderRegexp(header)
-	start, end := -1, -1
-	tomlWalk(norm, func(l tomlLine) {
-		t := strings.TrimSpace(stripTomlComment(l.text))
-		switch {
-		case start < 0 && hdr.MatchString(t):
-			start = l.start
-		case start >= 0 && end < 0 && isHeaderLine(t):
-			end = l.start
-		}
-	})
-	if start < 0 {
+	r := findBlockRange(norm, header, false)
+	if r == nil {
 		return src, false
 	}
-	if end < 0 {
-		end = len(norm)
-	}
+	start, end := r.start, r.end
 	if end == len(norm) && start >= 2 && norm[start-1] == '\n' && norm[start-2] == '\n' {
 		start--
 	}

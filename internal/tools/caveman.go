@@ -111,6 +111,11 @@ var caveman = &core.ToolManifest{
 		"omp":         cavemanUnwireFor("omp"),
 		"kilo":        cavemanKiloUnwire,
 		"cline":       cavemanUnwireFor("cline"),
+		"amp":         cavemanUnwireFor("amp"),
+		"kimi":        cavemanUnwireFor("kimi"),
+		"cmd":         cavemanUnwireFor("cmd"),
+		"dsh":         cavemanUnwireFor("dsh"),
+		"zcode":       cavemanUnwireFor("zcode"),
 	},
 	VerifyFor: map[string]core.VerifyFn{
 		"claude":      cavemanVerifyFor("claude"),
@@ -125,8 +130,20 @@ var caveman = &core.ToolManifest{
 		"omp":         cavemanVerifyFor("omp"),
 		"kilo":        cavemanKiloVerify,
 		"cline":       cavemanVerifyFor("cline"),
+		"amp":         cavemanVerifyFor("amp"),
+		"kimi":        cavemanVerifyFor("kimi"),
+		"cmd":         cavemanVerifyFor("cmd"),
+		"dsh":         cavemanVerifyFor("dsh"),
+		"zcode":       cavemanVerifyFor("zcode"),
 	},
+	WiredAnyFor: map[string]core.VerifyFn{},
 	Install: func(opts core.RunOpts) (bool, error) {
 		return true, nil
 	},
+}
+
+func init() {
+	for agent := range caveman.VerifyFor {
+		caveman.WiredAnyFor[agent] = ownerSectionGate(agent, "caveman")
+	}
 }

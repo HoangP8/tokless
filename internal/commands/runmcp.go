@@ -108,6 +108,9 @@ command:
 			go func() {
 				<-stop
 				tools.RefreshProjectmemRuleFiles(root)
+				if c := activeMcpChild.Load(); c != nil {
+					util.KillProcessTree(c)
+				}
 				os.Exit(0)
 			}()
 		}

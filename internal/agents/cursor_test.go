@@ -7,27 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/testhome"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
 func TestMain(m *testing.M) {
-	values := map[string]string{}
-	present := map[string]bool{}
-	for _, name := range []string{"CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"} {
-		values[name], present[name] = os.LookupEnv(name)
-		_ = os.Unsetenv(name)
-	}
-	util.SetHomeOverride("")
-	code := m.Run()
-	for name, value := range values {
-		if present[name] {
-			_ = os.Setenv(name, value)
-		} else {
-			_ = os.Unsetenv(name)
-		}
-	}
-	util.SetHomeOverride("")
-	os.Exit(code)
+	os.Exit(testhome.Run(m))
 }
 
 func skipOnWindows(t *testing.T) {
@@ -626,7 +611,12 @@ func TestCursorOwnedRtkHookCommandRecognizesWindowsPathsWithSpaces(t *testing.T)
 		{`tokless.exe rtk-hook cursor`, true},
 		{`"C:/Program Files/tokless/tokless.exe" rtk hook cursor`, true},
 		{`rtk hook cursor`, true},
+		{`C:/Program Files/tokless/tokless.exe rtk-hook cursor`, true},
+		{`C:\Program Files\tokless\tokless.exe rtk-hook cursor`, true},
+		{`tokless rtk hook cursor`, true},
 		{`foreign-tool rtk-hook cursor`, false},
+		{`/usr/bin/env /usr/local/bin/tokless rtk-hook cursor`, false},
+		{`env tokless rtk-hook cursor`, false},
 	}
 	for _, tc := range cases {
 		if got := cursorOwnedRtkHookCommand(tc.cmd); got != tc.want {
@@ -710,12 +700,12 @@ func TestRemoveCursorMcpRejectsJSONCCommentsWithoutChangingConfig(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if RemoveCursorMcp("codegraph") {
-		t.Fatal("removed MCP entry from commented JSONC config")
+	if !RemoveCursorMcp("codegraph") {
+		t.Fatal("MCP entry not removed from commented JSONC config")
 	}
-	unchanged, _ := util.ReadFileSafe(p)
-	if unchanged != original {
-		t.Fatalf("commented config changed: %q", unchanged)
+	edited, _ := util.ReadFileSafe(p)
+	if !strings.Contains(edited, "// keep this comment") || strings.Contains(edited, "codegraph") {
+		t.Fatalf("commented config not edited in place: %q", edited)
 	}
 }
 
@@ -1188,7 +1178,7 @@ func TestCursorMcpMigratesLegacyCodegraphToWSLBridge(t *testing.T) {
 		t.Fatal("legacy CodeGraph entry not migrated")
 	}
 	raw, _ := util.ReadFileSafe(p)
-	if !strings.Contains(raw, `"command": "wsl.exe"`) || !strings.Contains(raw, `"run-mcp"`) || !strings.Contains(raw, `"foreign"`) {
+	if !strings.Contains(raw, `"command":"wsl.exe"`) || !strings.Contains(raw, `"run-mcp"`) || !strings.Contains(raw, `"foreign"`) {
 		t.Fatalf("unexpected migrated WSL config: %s", raw)
 	}
 }
