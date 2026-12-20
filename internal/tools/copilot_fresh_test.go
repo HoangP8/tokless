@@ -188,6 +188,33 @@ func TestCopilotMcpRefusesForeignEntries(t *testing.T) {
 	}
 }
 
+func TestConfigureCopilotMcpRepairsStaleToklessSpawn(t *testing.T) {
+	copilotTestHome(t)
+	p := util.CopilotPathsResolved()
+	_ = util.EnsureDir(p.Dir)
+	cli := `{"mcpServers":{"codegraph":{"type":"local","command":"tokless","args":["run-mcp","--agent","copilot","/old/npx","--no-install","@colbymchenry/codegraph","serve","--mcp"],"tools":["*"]}}}`
+	if err := os.WriteFile(p.McpConfig, []byte(cli), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ideDir := filepath.Join(util.Home(), ".vscode")
+	if err := os.MkdirAll(ideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ide := `{"servers":{"codegraph":{"type":"stdio","command":"tokless","args":["run-mcp","--agent","copilot","/old/npx","--no-install","@colbymchenry/codegraph","serve","--mcp"]}}}`
+	if err := os.WriteFile(filepath.Join(ideDir, "mcp.json"), []byte(ide), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := agents.ConfigureCopilotMcpSafe("codegraph"); err != nil || !changed {
+		t.Fatalf("CLI repair: changed=%v err=%v", changed, err)
+	}
+	if changed, _, err := agents.ConfigureCopilotIdeMcpSafe("codegraph"); err != nil || !changed {
+		t.Fatalf("IDE repair: changed=%v err=%v", changed, err)
+	}
+	if !agents.CopilotMcpBounded("codegraph", false) || !agents.CopilotMcpBounded("codegraph", true) {
+		t.Fatal("stale tokless Copilot spawn was not repaired")
+	}
+}
+
 func TestCopilotMcpRejectsWrongShapedContainers(t *testing.T) {
 	copilotTestHome(t)
 	p := util.CopilotPathsResolved()

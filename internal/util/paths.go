@@ -535,6 +535,34 @@ func Exists(p string) bool {
 	return err == nil
 }
 
+// SafeProjectPath returns root/rel when rel is relative and no existing path
+// component under root is a symlink. Project-local writes use it to refuse
+// leaves and parent directories that would escape the project.
+func SafeProjectPath(root, rel string) (string, bool) {
+	if root == "" || rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		return "", false
+	}
+	clean := filepath.Clean(rel)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	cur := filepath.Clean(root)
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", false
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", false
+		}
+	}
+	return filepath.Join(root, clean), true
+}
+
 // ClaudePaths holds Claude Code config locations.
 type ClaudePaths struct {
 	Dir, Settings, GlobalJSON, Instructions string

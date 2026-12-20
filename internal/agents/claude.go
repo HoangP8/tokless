@@ -172,17 +172,31 @@ func claudeMcpToolNames(toolID string) []string {
 // are no-ops and Copilot IDE checks report the state wiring would leave, so verification skips them.
 var ProjectLocalDisabled bool
 
-func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
+// claudeProjectLocalSettings returns the project-local settings path, refusing
+// symlinked directories or leaves that would escape the project.
+func claudeProjectLocalSettings() (string, bool) {
 	if ProjectLocalDisabled {
-		return
+		return "", false
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
+		return "", false
+	}
+	settingsFile, ok := util.SafeProjectPath(cwd, filepath.Join(".claude", "settings.local.json"))
+	if !ok {
+		return "", false
+	}
+	if err := util.EnsureDir(filepath.Dir(settingsFile)); err != nil {
+		return "", false
+	}
+	return settingsFile, true
+}
+
+func allowClaudeProjectLocalEntries(toolID string, entries ...string) {
+	settingsFile, ok := claudeProjectLocalSettings()
+	if !ok {
 		return
 	}
-	dir := filepath.Join(cwd, ".claude")
-	_ = util.EnsureDir(dir)
-	settingsFile := filepath.Join(dir, "settings.local.json")
 
 	raw, exists := util.ReadFileSafe(settingsFile)
 	if !exists && util.Exists(settingsFile) {
@@ -415,16 +429,10 @@ func DisallowClaudeMcpTool(toolID string) {
 
 // AllowClaudeBashPatternProjectLocal adds a Bash(specifier) entry to project-local settings.
 func AllowClaudeBashPatternProjectLocal(pattern string) {
-	if ProjectLocalDisabled {
+	settingsFile, ok := claudeProjectLocalSettings()
+	if !ok {
 		return
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return
-	}
-	dir := filepath.Join(cwd, ".claude")
-	_ = util.EnsureDir(dir)
-	settingsFile := filepath.Join(dir, "settings.local.json")
 
 	raw, exists := util.ReadFileSafe(settingsFile)
 	if !exists && util.Exists(settingsFile) {

@@ -983,7 +983,10 @@ func RefreshProjectmemRuleFiles(root string) {
 		return
 	}
 	for _, f := range files {
-		path := filepath.Join(root, f.path)
+		path, ok := util.SafeProjectPath(root, f.path)
+		if !ok {
+			continue
+		}
 		if util.EnsureDir(filepath.Dir(path)) != nil {
 			continue
 		}
@@ -1015,7 +1018,10 @@ func sweepProjectmemTemps(dir string) {
 
 // projectmemRemoveRuleFile deletes a tokless-written rule file; foreign content stays.
 func projectmemRemoveRuleFile(root string, f projectmemRuleFile) {
-	path := filepath.Join(root, f.path)
+	path, ok := util.SafeProjectPath(root, f.path)
+	if !ok {
+		return
+	}
 	raw, ok := util.ReadFileSafe(path)
 	if !ok {
 		return
@@ -1028,8 +1034,12 @@ func projectmemRemoveRuleFile(root string, f projectmemRuleFile) {
 
 // projectmemRemoveLegacyRuleFile drops pre-rename tokless-projectmem files next to the current rule file.
 func projectmemRemoveLegacyRuleFile(root string, f projectmemRuleFile) {
-	dir := filepath.Dir(filepath.Join(root, f.path))
-	_ = os.Remove(filepath.Join(dir, "tokless-projectmem"+filepath.Ext(f.path)))
+	rel := filepath.Join(filepath.Dir(f.path), "tokless-projectmem"+filepath.Ext(f.path))
+	path, ok := util.SafeProjectPath(root, rel)
+	if !ok {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 func projectmemRuleFileWired(agent string) bool {
@@ -1386,9 +1396,13 @@ func projectmemRemoveAgentRuleFile(agent string) {
 			if f.agent != agent {
 				continue
 			}
-			if raw, ok := util.ReadFileSafe(filepath.Join(dir, f.path)); ok &&
+			path, ok := util.SafeProjectPath(dir, f.path)
+			if !ok {
+				continue
+			}
+			if raw, ok := util.ReadFileSafe(path); ok &&
 				strings.Contains(raw, "## projectmem context (budget:") {
-				_ = os.Remove(filepath.Join(dir, f.path))
+				_ = os.Remove(path)
 			}
 		}
 		parent := filepath.Dir(dir)
