@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,203 @@ func codegraphRealInstall(opts core.RunOpts, agent string) bool {
 	return util.Run(instCmd, instArgs, util.RunOptions{Capture: true, Ctx: instCtx}).Code == 0
 }
 
+// codegraphUserConfigs reads the user configs codegraph's installer may rewrite for agent.
+func codegraphUserConfigs(agent string) map[string]string {
+	var paths []string
+	switch agent {
+	case "claude":
+		paths = []string{util.ClaudeCodePaths().Settings}
+	case "opencode":
+		paths = []string{util.OpenCodePathsResolved().Config}
+	}
+	texts := make(map[string]string, len(paths))
+	for _, p := range paths {
+		texts[p], _ = util.ReadFileSafe(p)
+	}
+	return texts
+}
+
+// codegraphKeepUserConfigs puts back the user keys and comments codegraph's installer dropped.
+func codegraphKeepUserConfigs(before map[string]string) {
+	for path, text := range before {
+		if err := codegraphKeepUserConfig(path, text); err != nil {
+			util.L.Err("keep " + path + ": " + err.Error())
+		}
+	}
+}
+
+// codegraphKeepUserConfig restores one config the installer rewrote. If the file
+// still has every user key and item, the installer's file is applied as is. If
+// not, and before is not strict JSON, the user's values and items are kept, codegraph's
+// own hooks are replaced by the installer's, and the comments stay.
+func codegraphKeepUserConfig(path, before string) error {
+	now, ok := util.ReadFileSafe(path)
+	if !ok || now == before || strings.TrimSpace(before) == "" {
+		return nil
+	}
+	old, err := util.ParseJsonc(before)
+	if err != nil {
+		return err
+	}
+	cur, err := util.ParseJsonc(now)
+	if err != nil {
+		return err
+	}
+	user := codegraphStrip(old).(*util.OrderedMap)
+	if !json.Valid([]byte(before)) && codegraphLost(user, cur) {
+		cur = codegraphMergeMaps(user, cur)
+	}
+	out, err := util.EditJSONC(before, cur)
+	if err != nil {
+		return err
+	}
+	return util.WriteFile(path, out)
+}
+
+// codegraphStrip returns v without codegraph's own hooks. A group left with no hooks is dropped.
+func codegraphStrip(v any) any {
+	switch t := v.(type) {
+	case *util.OrderedMap:
+		res := util.NewOrderedMap()
+		for _, k := range t.Keys() {
+			cv, _ := t.Get(k)
+			res.Set(k, codegraphStrip(cv))
+		}
+		return res
+	case []any:
+		out := []any{}
+		for _, item := range t {
+			if codegraphOwnedHook(item) || codegraphOwnedGroup(item) {
+				continue
+			}
+			out = append(out, codegraphStrip(item))
+		}
+		return out
+	}
+	return v
+}
+
+// codegraphOwnedHook reports whether v is a hook whose command is codegraph.
+func codegraphOwnedHook(v any) bool {
+	m, ok := v.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	cmd, _ := m.Get("command")
+	s, _ := cmd.(string)
+	f := strings.Fields(s)
+	return len(f) > 0 && strings.TrimSuffix(filepath.Base(f[0]), filepath.Ext(f[0])) == "codegraph"
+}
+
+// codegraphOwnedGroup reports whether v is a group whose hooks are all codegraph's.
+func codegraphOwnedGroup(v any) bool {
+	m, ok := v.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	hooks, _ := m.Get("hooks")
+	arr, _ := hooks.([]any)
+	return len(arr) > 0 && !slices.ContainsFunc(arr, func(h any) bool { return !codegraphOwnedHook(h) })
+}
+
+// codegraphLost reports whether cur drops a key, or an array item, that old has.
+func codegraphLost(old, cur any) bool {
+	switch o := old.(type) {
+	case *util.OrderedMap:
+		c, ok := cur.(*util.OrderedMap)
+		if !ok {
+			return true
+		}
+		for _, k := range o.Keys() {
+			ov, _ := o.Get(k)
+			cv, ok := c.Get(k)
+			if !ok || codegraphLost(ov, cv) {
+				return true
+			}
+		}
+	case []any:
+		c, ok := cur.([]any)
+		if !ok {
+			return true
+		}
+		for _, item := range o {
+			i := slices.IndexFunc(c, func(x any) bool { return codegraphSameItem(item, x) })
+			if i < 0 || codegraphLost(item, c[i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// codegraphMergeTrees returns old with what cur adds. Old scalars win.
+func codegraphMergeTrees(old, cur any) any {
+	switch o := old.(type) {
+	case *util.OrderedMap:
+		if c, ok := cur.(*util.OrderedMap); ok {
+			return codegraphMergeMaps(o, c)
+		}
+	case []any:
+		if c, ok := cur.([]any); ok {
+			return codegraphMergeArrays(o, c)
+		}
+	}
+	return old
+}
+
+func codegraphMergeMaps(old, cur *util.OrderedMap) *util.OrderedMap {
+	res := util.NewOrderedMap()
+	for _, k := range old.Keys() {
+		ov, _ := old.Get(k)
+		if cv, ok := cur.Get(k); ok {
+			if _, arr := cv.([]any); arr && k == "command" {
+				ov = cv // a command array is one value: upstream wins, no stale words
+			} else {
+				ov = codegraphMergeTrees(ov, cv)
+			}
+		}
+		res.Set(k, ov)
+	}
+	for _, k := range cur.Keys() {
+		if _, ok := old.Get(k); !ok {
+			cv, _ := cur.Get(k)
+			res.Set(k, cv)
+		}
+	}
+	return res
+}
+
+// codegraphMergeArrays adds cur's items that old lacks. An item with the same
+// matcher or command merges into old's item, so a hook is never listed twice.
+func codegraphMergeArrays(old, cur []any) []any {
+	out := append([]any{}, old...)
+	for _, c := range cur {
+		if i := slices.IndexFunc(out, func(o any) bool { return codegraphSameItem(o, c) }); i >= 0 {
+			out[i] = codegraphMergeTrees(out[i], c)
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// codegraphSameItem reports whether two array items are one entry: same matcher,
+// same command, or equal JSON.
+func codegraphSameItem(a, b any) bool {
+	am, aOK := a.(*util.OrderedMap)
+	bm, bOK := b.(*util.OrderedMap)
+	if aOK && bOK {
+		for _, k := range []string{"matcher", "command"} {
+			av, ok1 := am.Get(k)
+			bv, ok2 := bm.Get(k)
+			if ok1 && ok2 {
+				return util.JSONEqual(av, bv)
+			}
+		}
+	}
+	return util.JSONEqual(a, b)
+}
+
 // codegraphConfigureMcp writes the MCP entry tokless-side.
 func codegraphConfigureMcp(agent string) bool {
 	return mcpConfigure(agent, "codegraph")
@@ -100,14 +298,14 @@ func codegraphVerify(agent string) bool {
 func codegraphVerifyExtras(agent string) bool {
 	switch agent {
 	case "antigravity":
-		agents.CleanupDeadIdeHooks()
-		return agents.HasAntigravityCodegraphIndexHook()
+		// Verify must be pure; CleanupDeadIdeHooks runs on Wire/Unwire.
+		return agents.HasAntigravityCodegraphIndexHook() && HasOwner("antigravity", "codegraph")
 	case "copilot":
-		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook()
+		return agents.HasCopilotCodegraphIndexHook() && agents.HasCopilotIdeCodegraphIndexHook() && HasOwner("copilot", "codegraph")
 	case "droid":
-		return agents.HasDroidCodegraphIndexHook()
+		return agents.HasDroidCodegraphIndexHook() && HasOwner("droid", "codegraph")
 	case "pi":
-		return piCodegraphIndexExtensionPresent()
+		return piCodegraphIndexExtensionPresent() && HasOwner("pi", "codegraph")
 	case "omp":
 		return HasOwner("omp", "codegraph")
 	case "grok":
@@ -117,8 +315,9 @@ func codegraphVerifyExtras(agent string) bool {
 	case "cline":
 		return HasOwner("cline", "codegraph")
 	case "cursor":
-		return agents.HasCursorCodegraphIndexHook()
+		return agents.HasCursorCodegraphIndexHook() && agents.HasCursorMcpPermissions("codegraph")
 	}
+	// Other agents: the MCP entry gate in codegraphVerify is the whole check.
 	return true
 }
 
@@ -300,8 +499,12 @@ func piCodegraphIndexPath() string {
 }
 
 func writePiCodegraphIndexExtension() {
+	exe := util.ToklessPersistedAbs()
+	if exe == "" {
+		return
+	}
 	_ = os.MkdirAll(filepath.Dir(piCodegraphIndexPath()), 0o755)
-	_ = util.WriteFile(piCodegraphIndexPath(), piCodegraphIndexSource(util.ToklessAbs()))
+	_ = util.WriteFile(piCodegraphIndexPath(), piCodegraphIndexSource(exe))
 }
 
 func piCodegraphIndexSource(tokless string) string {
@@ -310,7 +513,9 @@ func piCodegraphIndexSource(tokless string) string {
 }
 
 func piCodegraphIndexExtensionPresent() bool {
-	return util.Exists(piCodegraphIndexPath())
+	exe := util.ToklessPersistedAbs()
+	raw, ok := util.ReadFileSafe(piCodegraphIndexPath())
+	return exe != "" && ok && raw == piCodegraphIndexSource(exe)
 }
 
 func codegraphWire(agent string) core.AgentFn {
@@ -392,8 +597,13 @@ func codegraphWire(agent string) core.AgentFn {
 			if agent == "claude" {
 				removeClaudeCodegraphPromptHook()
 			}
-		} else if ran := codegraphUpstreamInstall(opts, agent); !ran {
-			util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
+		} else {
+			before := codegraphUserConfigs(agent)
+			ran := codegraphUpstreamInstall(opts, agent)
+			codegraphKeepUserConfigs(before)
+			if !ran {
+				util.L.Debug("codegraph's own installer failed; writing MCP entry directly")
+			}
 		}
 		if agent == "grok" {
 			if !codegraphConfigureMcp(agent) {
@@ -500,6 +710,7 @@ var codegraph = &core.ToolManifest{
 	Install:      codegraphEnsureInstalled,
 	IndexProject: codegraphIndexProject,
 	IndexReady:   func() bool { return isTest() || util.ResolveCodegraphBin() != "" },
+	Usable:       func() bool { return util.ResolveCodegraphBin() != "" },
 	WireFor: map[string]core.AgentFn{
 		"claude":    codegraphWire("claude"),
 		"opencode":  codegraphWire("opencode"),
@@ -582,7 +793,9 @@ var codegraph = &core.ToolManifest{
 			return true, nil
 		},
 		"antigravity": func(core.RunOpts) (bool, error) {
-			agents.RemoveAntigravityMcp("codegraph")
+			if err := agents.RemoveAntigravityMcp("codegraph"); err != nil {
+				return false, err
+			}
 			agents.RemoveAntigravityCodegraphIndexHook()
 			unwireAutoIndex("antigravity")
 			agents.CleanupDeadIdeHooks()
@@ -673,6 +886,7 @@ var codegraph = &core.ToolManifest{
 		"cline":       func() *bool { return core.BoolPtr(codegraphVerify("cline")) },
 		"amp":         func() *bool { return core.BoolPtr(codegraphVerify("amp")) }, "kimi": func() *bool { return core.BoolPtr(codegraphVerify("kimi")) }, "cmd": func() *bool { return core.BoolPtr(codegraphVerify("cmd")) }, "dsh": func() *bool { return core.BoolPtr(codegraphVerify("dsh")) }, "zcode": func() *bool { return core.BoolPtr(codegraphVerify("zcode")) },
 	},
+	OwnedFor: mcpOwnedFor("codegraph"),
 	WiredAnyFor: map[string]core.VerifyFn{
 		"claude":    func() *bool { return core.BoolPtr(mcpHas("claude", "codegraph", true)) },
 		"opencode":  func() *bool { return core.BoolPtr(mcpHas("opencode", "codegraph", true)) },

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func ocSetup(t *testing.T, v2 bool, body string) string {
 func staleMcpEntry(t *testing.T) string {
 	t.Helper()
 	spawn := util.PickMcpSpawn("context-mode")
-	return `{"type":"local","command":["` + spawn.Command + `","run-mcp","--context-mode"],"enabled":true}`
+	return `{"type":"local","command":[` + strconv.Quote(spawn.Command) + `,"run-mcp","--context-mode"],"enabled":true}`
 }
 
 func ocCfg(t *testing.T, path string) *util.OrderedMap {
@@ -234,11 +235,26 @@ func TestCtxWireOpenCodePermission(t *testing.T) {
 	}
 }
 
+func TestCtxWireOpenCodeKeepsComments(t *testing.T) {
+	for _, in := range []string{
+		"{\n  // keep me\n  \"plugin\": [\"other@1\"]\n}\n",
+		"{\n  // mine\n  \"plugin\": [\"" + ctxTestSpec + "\"]\n}\n",
+		"{\n  // keep me\n  \"mcp\": {\"context-mode\": " + staleMcpEntry(t) + "}\n}\n",
+	} {
+		path := ocSetup(t, false, in)
+		ok, err := ctxWireOpenCodeShape(core.RunOpts{}, false)
+		if !ok || err != nil {
+			t.Fatalf("commented config must wire: ok=%v err=%v", ok, err)
+		}
+		got := mustRead(t, path)
+		if !strings.Contains(got, strings.Split(in, "\n")[1]) || !strings.Contains(got, ctxTestSpec) {
+			t.Fatalf("comment or plugin spec missing:\n%s", got)
+		}
+	}
+}
+
 func TestCtxWireOpenCodeRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, in, errHas string }{
-		{"commented config needing the plugin", "{\n  // keep me\n  \"plugin\": [\"other@1\"]\n}\n", "comments"},
-		{"commented config needing the deny block", "{\n  // mine\n  \"plugin\": [\"" + ctxTestSpec + "\"]\n}\n", "comments"},
-		{"commented config with duplicate tokless mcp entry", "{\n  // keep me\n  \"mcp\": {\"context-mode\": @STALE@}\n}\n", `remove the tokless-owned "context-mode" entry under "mcp"`},
 		{"non-array plugin", `{"plugin":"oops"}`, ""},
 		{"unparseable config", `{ this is not json`, ""},
 	} {
@@ -323,7 +339,12 @@ func TestCtxUnwireOpenCode(t *testing.T) {
 				}
 			}},
 		{name: "refuses non-array plugin", owned: true, in: `{"plugin":"oops"}`, fail: true},
-		{name: "commented config error says remove", owned: true, in: "{\n  // note\n  \"plugin\": [\"context-mode@1.0.169\"]\n}\n", fail: true, errHas: "remove"},
+		{name: "commented config unwires", owned: true, in: "{\n  // note\n  \"plugin\": [\"context-mode@1.0.169\"]\n}\n",
+			check: func(t *testing.T, cfg *util.OrderedMap) {
+				if _, ok := cfg.Get("plugin"); ok {
+					t.Fatal("plugin spec kept")
+				}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := ocSetup(t, tc.v2, tc.in)
@@ -345,6 +366,44 @@ func TestCtxUnwireOpenCode(t *testing.T) {
 				t.Fatalf("unwire ok=%v err=%v", ok, err)
 			}
 			tc.check(t, ocCfg(t, path))
+		})
+	}
+}
+
+// A duplicated or edited context-mode block is still tokless's: the resync
+// gate must see it, and unwire must remove both the plugin and the block.
+func TestCtxUnwireOpenCodeDriftedBlock(t *testing.T) {
+	block := util.ManagedSectionText("context-mode")
+	for _, tc := range []struct {
+		name  string
+		drift string
+	}{
+		{"duplicated", block + "\n\n" + block + "\n"},
+		{"edited", strings.Replace(block, "\n", "\nuser edit\n", 1) + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := ocSetup(t, false, `{"plugin":["context-mode@2.0.2","keep@1"]}`)
+			WriteOwner("opencode", "context-mode")
+			inst := instructionPath("opencode")
+			if err := util.WriteFile(inst, tc.drift); err != nil {
+				t.Fatal(err)
+			}
+			if HasOwner("opencode", "context-mode") {
+				t.Fatal("drifted block reported healthy")
+			}
+			if !HasOwnerSection("opencode", "context-mode") || !ctxWiredAnyOpenCodeShape(false) {
+				t.Fatal("drifted block not seen as present; resync would skip it")
+			}
+			ok, err := ctxUnwireOpenCodeShape(core.RunOpts{}, false)
+			if err != nil || !ok {
+				t.Fatalf("unwire ok=%v err=%v", ok, err)
+			}
+			if got := ocStrings(ocCfg(t, path), "plugin"); !reflect.DeepEqual(got, []string{"keep@1"}) {
+				t.Fatalf("plugin = %v, want only keep@1", got)
+			}
+			if raw, _ := util.ReadFileSafe(inst); strings.Contains(raw, util.SectionsByOwner["context-mode"]) {
+				t.Fatal("context-mode block left after unwire")
+			}
 		})
 	}
 }

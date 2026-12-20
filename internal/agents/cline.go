@@ -66,7 +66,10 @@ func ConfigureClineMcpSafe(toolID string, command []string) (bool, string, error
 	desired.Set("env", util.NewOrderedMap())
 	desired.Set("disabled", false)
 	mcp.Set(toolID, desired)
-	content := util.StringifyJSON(cfg)
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return false, p, err
+	}
 	if err := clineStateSet(toolID, command); err != nil {
 		return false, p, err
 	}
@@ -115,7 +118,8 @@ func RemoveClineMcp(toolID string) bool {
 	if mcp.Len() == 0 {
 		cfg.Delete("mcpServers")
 	}
-	if clineWriteFileGuarded(p, util.StringifyJSON(cfg), raw, true) != nil {
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil || clineWriteFileGuarded(p, content, raw, true) != nil {
 		return false
 	}
 	return clineStateDelete(toolID) == nil
@@ -197,7 +201,7 @@ func ClineMcpMatches(toolID string, want []string) bool {
 }
 
 func clineExpectedCommand(toolID string, command []string) bool {
-	if len(command) < 2 || !kiloIsToklessCommand(command[0]) || command[1] != "run-mcp" {
+	if len(command) < 2 || !util.IsToklessBinary(command[0]) || command[1] != "run-mcp" {
 		return false
 	}
 	switch toolID {
@@ -279,28 +283,7 @@ func clineWriteFileGuarded(path, content, expectedRaw string, expectedExists boo
 	if exists != expectedExists || (exists && current != expectedRaw) {
 		return fmt.Errorf("Cline file %s changed during update; retry", path)
 	}
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tokless-cline-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return replaceKiloFile(tmpPath, path)
+	return util.WriteFile(path, content)
 }
 
 func clineMcpMap(cfg *util.OrderedMap) (*util.OrderedMap, error) {

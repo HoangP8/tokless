@@ -140,6 +140,10 @@ func TestResolveMcpCommandShortArgvNoPanic(t *testing.T) {
 }
 
 func TestBoundedContextModeProxyFiltersToolsAndForwardsCalls(t *testing.T) {
+	// Input EOF starts the shutdown grace; a cold `go run` compile can exceed 5s.
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 30 * time.Second
+	t.Cleanup(func() { mcpShutdownGrace = prev })
 	dir := t.TempDir()
 	upstream := filepath.Join(dir, "upstream.go")
 	source := `package main
@@ -573,6 +577,10 @@ func TestProjectmemPolicyExposesWriterToolsOnly(t *testing.T) {
 }
 
 func TestProjectmemInitializeInstructionsRewrittenAndHiddenCallsDenied(t *testing.T) {
+	// Input EOF starts the shutdown grace; a cold `go run` compile can exceed 5s.
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 30 * time.Second
+	t.Cleanup(func() { mcpShutdownGrace = prev })
 	dir := t.TempDir()
 	upstream := filepath.Join(dir, "upstream.go")
 	source := `package main
@@ -810,6 +818,10 @@ func TestScrubEmptyHiddenSetPassesThroughUnchanged(t *testing.T) {
 }
 
 func TestBoundedContextModeProxyContentLengthEndToEnd(t *testing.T) {
+	// Input EOF starts the shutdown grace; a cold `go run` compile can exceed 5s.
+	prev := mcpShutdownGrace
+	mcpShutdownGrace = 30 * time.Second
+	t.Cleanup(func() { mcpShutdownGrace = prev })
 	dir := t.TempDir()
 	upstream := filepath.Join(dir, "upstream.go")
 	source := `package main
