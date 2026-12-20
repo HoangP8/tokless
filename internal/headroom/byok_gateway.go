@@ -149,6 +149,12 @@ func LoadBYOKRoutes() error {
 	currentRoot := util.HeadroomPathsResolved().Root
 	routes, err := util.ReadBYOKRoutes()
 	if err != nil {
+		// Publish the error before clearing routes: a reader that sees no route must see why.
+		reloadErrStr := fmt.Sprintf("invalid BYOK route registry: %v", err)
+		if os.IsNotExist(err) {
+			reloadErrStr = "BYOK route registry not found"
+		}
+		byokReloadErr.Store(&reloadErrStr)
 		var gen uint64 = 1
 		if old := activeBYOKRoutes.Load(); old != nil {
 			gen = old.generation + 1
@@ -160,11 +166,6 @@ func LoadBYOKRoutes() error {
 			byName:     nil,
 			proxies:    make(map[string]*httputil.ReverseProxy),
 		})
-		reloadErrStr := fmt.Sprintf("invalid BYOK route registry: %v", err)
-		if os.IsNotExist(err) {
-			reloadErrStr = "BYOK route registry not found"
-		}
-		byokReloadErr.Store(&reloadErrStr)
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -178,6 +179,8 @@ func LoadBYOKRoutes() error {
 		route.Protocol = strings.TrimSpace(route.Protocol)
 		route.Upstream = strings.TrimRight(strings.TrimSpace(route.Upstream), "/")
 		if err := validateBYOKRoute(route); err != nil {
+			reloadErrStr := fmt.Sprintf("route %q: %v", route.ID, err)
+			byokReloadErr.Store(&reloadErrStr)
 			var gen uint64 = 1
 			if old := activeBYOKRoutes.Load(); old != nil {
 				gen = old.generation + 1
@@ -189,11 +192,11 @@ func LoadBYOKRoutes() error {
 				byName:     nil,
 				proxies:    make(map[string]*httputil.ReverseProxy),
 			})
-			reloadErrStr := fmt.Sprintf("route %q: %v", route.ID, err)
-			byokReloadErr.Store(&reloadErrStr)
 			return fmt.Errorf("route %q: %w", route.ID, err)
 		}
 		if items[route.ID].ID != "" {
+			reloadErrStr := fmt.Sprintf("route %q: duplicate ID", route.ID)
+			byokReloadErr.Store(&reloadErrStr)
 			var gen uint64 = 1
 			if old := activeBYOKRoutes.Load(); old != nil {
 				gen = old.generation + 1
@@ -205,8 +208,6 @@ func LoadBYOKRoutes() error {
 				byName:     nil,
 				proxies:    make(map[string]*httputil.ReverseProxy),
 			})
-			reloadErrStr := fmt.Sprintf("route %q: duplicate ID", route.ID)
-			byokReloadErr.Store(&reloadErrStr)
 			return fmt.Errorf("route %q: duplicate ID", route.ID)
 		}
 		items[route.ID] = route
@@ -390,7 +391,18 @@ func StartBYOKGateway() error {
 	_ = os.Remove(byokGatewayPIDPath())
 	self := util.ToklessAbs()
 	cmd := exec.Command(self, byokGatewayServeArg)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	// Log to a file: inherited stdout may be /dev/null (EnsureProxyUp) or a
+	// terminal that goes away, losing gateway errors either way.
+	logPath := filepath.Join(util.HeadroomPathsResolved().Root, "byok.gateway.log")
+	if err := util.EnsureDir(filepath.Dir(logPath)); err == nil {
+		if logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
+			defer logFile.Close()
+			cmd.Stdout, cmd.Stderr = logFile, logFile
+		}
+	}
+	if cmd.Stdout == nil {
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	}
 	if err := spawnDetached(cmd); err != nil {
 		return fmt.Errorf("start BYOK gateway: %w", err)
 	}
@@ -499,7 +511,7 @@ func RunBYOKGatewayServe() error {
 	laneServers := make([]*http.Server, 0, len(routes))
 	laneErrors := make(chan error, len(routes))
 	for i, route := range routes {
-		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i])}
+		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 		laneServers = append(laneServers, laneServer)
 		go func(errors chan<- error, server *http.Server, listener net.Listener) {
 			errors <- server.Serve(listener)
@@ -520,7 +532,9 @@ func RunBYOKGatewayServe() error {
 			return fmt.Errorf("acquire BYOK lane %s: %w", lane.ID, err)
 		}
 	}
-	server := &http.Server{Handler: BYOKGatewayHandlerWithCoordinator(coordinator), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
+	// No ReadTimeout: large-context request bodies can take >30s to upload;
+	// ReadHeaderTimeout still bounds slow-header clients.
+	server := &http.Server{Handler: BYOKGatewayHandlerWithCoordinator(coordinator), ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
 	byokGatewayState.Lock()
 	byokGatewayState.listener, byokGatewayState.server = listener, server
 	byokGatewayState.Unlock()
@@ -582,7 +596,7 @@ func RunBYOKGatewayServe() error {
 					util.L.Warn("rebuild BYOK routes: invalid upstream for " + route.ID)
 					break
 				}
-				laneServer := &http.Server{Handler: byokProxy(route.ID, target)}
+				laneServer := &http.Server{Handler: byokProxy(route.ID, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 				nextServers = append(nextServers, laneServer)
 				go func(errors chan<- error, s *http.Server, l net.Listener) { errors <- s.Serve(l) }(nextErrors, laneServer, nextListeners[i])
 			}
@@ -690,7 +704,7 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 	var hasHash bool
 
 	// Initialize hash baseline immediately before entering loop
-	if initialData, err := os.ReadFile(routesPath); err == nil {
+	if initialData, err := util.ReadFileRetry(routesPath); err == nil {
 		lastHash = sha256.Sum256(initialData)
 		hasHash = true
 	} else {
@@ -707,7 +721,7 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 		case <-stop:
 			return
 		case <-ticker.C:
-			data, err := os.ReadFile(routesPath)
+			data, err := util.ReadFileRetry(routesPath)
 			if err != nil {
 				hasHash = false
 				lastHash = [32]byte{}
@@ -1099,16 +1113,21 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 				http.Error(w, "unknown BYOK route", http.StatusBadGateway)
 				return
 			}
-			if len(credentials) == 1 {
-				hID, hToken, hOK := routeParts(credentials[0])
-				cleanHID := hID
-				if idx := strings.Index(cleanHID, ":"); idx >= 0 {
-					cleanHID = cleanHID[idx+1:]
-				}
-				if !hOK || (cleanHID != provID && hID != route.ID) || subtle.ConstantTimeCompare([]byte(hToken), []byte(route.Token)) != 1 {
-					http.Error(w, "unknown BYOK route", http.StatusBadGateway)
-					return
-				}
+			// The provider name in the path is not a credential: the
+			// route header (with its token) is required here exactly as
+			// on the plain path.
+			if len(credentials) != 1 {
+				http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+				return
+			}
+			hID, hToken, hOK := routeParts(credentials[0])
+			cleanHID := hID
+			if idx := strings.Index(cleanHID, ":"); idx >= 0 {
+				cleanHID = cleanHID[idx+1:]
+			}
+			if !hOK || (cleanHID != provID && hID != route.ID) || subtle.ConstantTimeCompare([]byte(hToken), []byte(route.Token)) != 1 {
+				http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+				return
 			}
 			r.URL.Path = remainingPath
 			cred = route.ID + "." + route.Token
