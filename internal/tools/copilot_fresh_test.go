@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,6 +19,8 @@ func copilotTestHome(t *testing.T) string {
 	tmp := t.TempDir()
 	t.Setenv("COPILOT_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "AppData", "Local"))
+	t.Setenv("APPDATA", filepath.Join(tmp, "AppData", "Roaming"))
 	util.SetHomeOverride(tmp)
 	agents.SetIdeProjectRoot(tmp)
 	return tmp
@@ -181,6 +185,33 @@ func TestCopilotMcpRefusesForeignEntries(t *testing.T) {
 	}
 	if removed, err := agents.RemoveCopilotMcpSafe("context-mode"); err == nil || removed {
 		t.Fatalf("foreign entry should not be removed: removed=%v err=%v", removed, err)
+	}
+}
+
+func TestConfigureCopilotMcpRepairsStaleToklessSpawn(t *testing.T) {
+	copilotTestHome(t)
+	p := util.CopilotPathsResolved()
+	_ = util.EnsureDir(p.Dir)
+	cli := `{"mcpServers":{"codegraph":{"type":"local","command":"tokless","args":["run-mcp","--agent","copilot","/old/npx","--no-install","@colbymchenry/codegraph","serve","--mcp"],"tools":["*"]}}}`
+	if err := os.WriteFile(p.McpConfig, []byte(cli), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ideDir := filepath.Join(util.Home(), ".vscode")
+	if err := os.MkdirAll(ideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ide := `{"servers":{"codegraph":{"type":"stdio","command":"tokless","args":["run-mcp","--agent","copilot","/old/npx","--no-install","@colbymchenry/codegraph","serve","--mcp"]}}}`
+	if err := os.WriteFile(filepath.Join(ideDir, "mcp.json"), []byte(ide), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := agents.ConfigureCopilotMcpSafe("codegraph"); err != nil || !changed {
+		t.Fatalf("CLI repair: changed=%v err=%v", changed, err)
+	}
+	if changed, _, err := agents.ConfigureCopilotIdeMcpSafe("codegraph"); err != nil || !changed {
+		t.Fatalf("IDE repair: changed=%v err=%v", changed, err)
+	}
+	if !agents.CopilotMcpBounded("codegraph", false) || !agents.CopilotMcpBounded("codegraph", true) {
+		t.Fatal("stale tokless Copilot spawn was not repaired")
 	}
 }
 
@@ -583,5 +614,34 @@ func TestEnsureCopilotRtkCommandApproval(t *testing.T) {
 	raw2, _ := util.ReadFileSafe(perm)
 	if strings.Count(raw2, `"rtk"`) != strings.Count(raw, `"rtk"`) {
 		t.Fatalf("idempotent fail: before=%s after=%s", raw, raw2)
+	}
+}
+
+func TestCopilotTransactionRollbackRestoresMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes only")
+	}
+	copilotTestHome(t)
+	path := util.CopilotPathsResolved().McpConfig
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := withCopilotTransaction(func() error {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return err
+		}
+		return errors.New("later step failed")
+	})
+	if err == nil {
+		t.Fatal("transaction should fail")
+	}
+	if info, statErr := os.Stat(path); statErr != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode = %v %v, want 644 restored", info, statErr)
 	}
 }

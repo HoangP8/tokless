@@ -83,10 +83,26 @@ func probeHookCommand(command string) string {
 	if !isToklessManagedHook(fields) {
 		return ""
 	}
-	if detail := liveHook(fields); detail != "" {
-		return detail
+	if isLiveProbeHook(fields) {
+		if detail := liveHook(fields); detail != "" {
+			return detail
+		}
 	}
 	return ""
+}
+
+// isLiveProbeHook reports whether doctor may execute a managed hook with empty
+// stdin. Index hooks mutate the project, so only their resolvability is checked.
+func isLiveProbeHook(fields []string) bool {
+	if len(fields) < 2 || !isToklessManagedHook(fields) {
+		return false
+	}
+	switch fields[1] {
+	case "agy-hook", "copilot-hook":
+		return false
+	default:
+		return true
+	}
 }
 
 // windowsBashHostilePath reports unquoted Windows paths with backslashes.

@@ -19,7 +19,8 @@ func withSelHome(t *testing.T) string {
 	util.SetHomeOverride(dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
-	t.Cleanup(func() { util.SetHomeOverride("") })
+	agents.SetIdeProjectRoot(dir)
+	t.Cleanup(func() { util.SetHomeOverride(""); agents.SetIdeProjectRoot("") })
 	return dir
 }
 

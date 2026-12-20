@@ -2,14 +2,20 @@ package util
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"unicode"
 )
 
 var IsWin = runtime.GOOS == "windows"
+
+var toklessBinaryName = regexp.MustCompile(`^tokless(?:[-_](?:linux|darwin|windows)(?:[-_](?:x64|amd64|arm64))?)?(?:\.exe|\.cmd|\.bat)?$`)
 
 // ShQuote quotes a string safely for POSIX shells.
 func ShQuote(s string) string {
@@ -27,7 +33,10 @@ func SplitCommand(cmd string) []string {
 		r := runes[i]
 		if r == '\\' && i+1 < len(runes) {
 			next := runes[i+1]
-			if (inDouble && (next == '"' || next == '\\')) || (!inSingle && !inDouble && (next == '"' || next == '\'' || next == ' ' || next == '\t')) {
+			// Inside double quotes backslash escapes $, `, " and \ in
+			// POSIX shells; quotePersisted emits all four, so the
+			// round-trip must unescape all four.
+			if (inDouble && (next == '"' || next == '\\' || next == '$' || next == '`')) || (!inSingle && !inDouble && (next == '"' || next == '\'' || next == ' ' || next == '\t')) {
 				token.WriteRune(next)
 				i++
 				continue
@@ -56,6 +65,34 @@ func SplitCommand(cmd string) []string {
 	return tokens
 }
 
+// shellMetaChars force quoting in a persisted hook command. Inside double
+// quotes &, |, <, >, ^, () and ; are literal in both cmd.exe and POSIX
+// shells; unquoted they split or redirect the command (e.g. a Windows
+// username containing &). % is literal in POSIX shells but cmd.exe expands
+// %VAR% even inside quotes and offers no escape outside batch files, so a
+// %-path cannot be made safe for cmd.exe; quoting at least fixes POSIX.
+const shellMetaChars = " \t&|<>^%();,='`$!\""
+
+func quotePersisted(s string) string {
+	if !strings.ContainsAny(s, shellMetaChars) {
+		return s
+	}
+	if IsWin {
+		// Hook commands run through a POSIX-style shell on Windows (hence
+		// forward slashes); escape the chars still special inside double
+		// quotes there: $, `, " and \.
+		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
+		return `"` + r.Replace(s) + `"`
+	}
+	return ShQuote(s)
+}
+
+// BatchEscape doubles % for a value written into a .cmd file, where %VAR%
+// expands even inside double quotes.
+func BatchEscape(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
 // PersistedToklessCommand builds a shell command stored in an agent config.
 func PersistedToklessCommand(exe string, args ...string) string {
 	if exe == "" {
@@ -63,25 +100,56 @@ func PersistedToklessCommand(exe string, args ...string) string {
 	}
 	if IsWin {
 		exe = strings.ReplaceAll(exe, "\\", "/")
-		if strings.ContainsAny(exe, " \t") {
-			exe = `"` + strings.ReplaceAll(exe, `"`, `\"`) + `"`
-		}
-	} else if strings.ContainsAny(exe, " \t") {
-		exe = ShQuote(exe)
 	}
-	formattedArgs := make([]string, len(args))
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, quotePersisted(exe))
+	for _, arg := range args {
+		parts = append(parts, quotePersisted(arg))
+	}
+	return strings.Join(parts, " ")
+}
+
+// IsToklessBinary reports whether command runs tokless: the installed name or a
+// release-asset name (tokless-linux-x64, tokless_linux_amd64.exe, ...).
+func IsToklessBinary(command string) bool {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
+	return toklessBinaryName.MatchString(base)
+}
+
+// IsToklessCommand reports whether command runs tokless with exactly the trailing args.
+// An unquoted path with spaces splits into several fields, so the joined prefix is checked.
+func IsToklessCommand(command string, args ...string) bool {
+	fields := SplitCommand(strings.TrimSpace(command))
+	n := len(fields) - len(args)
+	if n < 1 {
+		return false
+	}
 	for i, arg := range args {
-		if strings.ContainsAny(arg, " \t") {
-			if IsWin {
-				formattedArgs[i] = `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
-			} else {
-				formattedArgs[i] = ShQuote(arg)
-			}
-		} else {
-			formattedArgs[i] = arg
+		if fields[n+i] != arg {
+			return false
 		}
 	}
-	return strings.Join(append([]string{exe}, formattedArgs...), " ")
+	if n > 1 && !spacedPathPrefix(fields[:n]) {
+		return false
+	}
+	return IsToklessBinary(strings.Join(fields[:n], " "))
+}
+
+var driveLetter = regexp.MustCompile(`^[A-Za-z]:`)
+
+// spacedPathPrefix reports whether fields are one absolute path split at its spaces.
+// A wrapper such as env, nice or timeout ahead of the binary fails these checks.
+func spacedPathPrefix(fields []string) bool {
+	head := fields[0]
+	if !strings.HasPrefix(head, "/") && !driveLetter.MatchString(head) {
+		return false
+	}
+	for _, f := range fields[1:] {
+		if strings.HasPrefix(f, "/") || strings.HasPrefix(f, "-") || driveLetter.MatchString(f) {
+			return false
+		}
+	}
+	return strings.ContainsAny(fields[len(fields)-1], `/\`)
 }
 
 var homeOverride string
@@ -176,10 +244,15 @@ func ToklessPersistedAbs() string {
 	known := []string{filepath.Join(Home(), ".local", "bin", "tokless")}
 	if IsWin {
 		known = nil
-		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		local := os.Getenv("LOCALAPPDATA")
+		if homeOverride != "" {
+			local = filepath.Join(homeOverride, "AppData", "Local")
+		}
+		if local != "" {
 			known = append(known, filepath.Join(local, "Programs", "tokless", "tokless.exe"))
 		}
-	} else {
+	} else if homeOverride == "" {
+		// A sandboxed home must not pick up the machine-wide install.
 		known = append(known, "/usr/local/bin/tokless")
 	}
 	for _, path := range known {
@@ -291,7 +364,7 @@ func opencodeConfigDirV2() string {
 func EnsureDir(p string) error { return os.MkdirAll(p, 0o755) }
 
 func ReadFileSafe(p string) (string, bool) {
-	b, err := os.ReadFile(p)
+	b, err := ReadFileRetry(p)
 	if err != nil {
 		return "", false
 	}
@@ -303,37 +376,104 @@ var writeFileOverride func(string, string) error
 // SetWriteFileOverride installs a narrow persistence seam for tests.
 func SetWriteFileOverride(fn func(string, string) error) { writeFileOverride = fn }
 
+// resolveWriteTarget returns the file a write replaces. Devices, FIFOs and
+// directories are refused: a rename would replace them.
+func resolveWriteTarget(p string) (string, os.FileMode, bool, error) {
+	target, exists, err := followWriteLink(p)
+	if err != nil || !exists {
+		return target, 0, false, err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", 0, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", 0, false, errors.New("write " + p + ": not a regular file")
+	}
+	return target, info.Mode().Perm(), true, nil
+}
+
+// followWriteLink follows a symlinked destination to the real file so
+// atomic replacement updates the target instead of detaching the link
+// (the dotfiles case). A dangling link returns the link itself with exists
+// false; writeFileAtomic then writes through it.
+func followWriteLink(p string) (string, bool, error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return p, false, nil
+		}
+		return "", false, err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return p, true, nil
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return p, false, nil
+	}
+	return resolved, true, nil
+}
+
 func WriteFile(p, content string) error {
-	if writeFileOverride != nil {
-		return writeFileOverride(p, content)
-	}
-	if err := EnsureDir(filepath.Dir(p)); err != nil {
-		return err
-	}
-	if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return os.WriteFile(p, []byte(content), 0o644)
-	}
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(p); err == nil {
-		mode = info.Mode().Perm()
-	}
-	return writeFileAtomic(p, content, mode)
+	return WriteFileMode(p, content, 0o644)
 }
 
 // WriteFileAtomic replaces a file without exposing a truncated intermediate.
+// Symlinks are followed to their target. The requested mode applies to new
+// files. An existing file keeps its mode, plus requested exec bits for each
+// class that can read it; a request with no group/other bits (a secret) also
+// clears group/other bits.
 func WriteFileAtomic(p, content string, mode os.FileMode) error {
 	if writeFileOverride != nil {
 		return writeFileOverride(p, content)
 	}
-	if err := EnsureDir(filepath.Dir(p)); err != nil {
+	target, existing, exists, err := resolveWriteTarget(p)
+	if err != nil {
 		return err
 	}
-	return writeFileAtomic(p, content, mode)
+	if exists {
+		keep := existing | mode&0o111&((existing&0o444)>>2)
+		if mode&0o077 == 0 {
+			keep &^= 0o077
+		}
+		mode = keep
+	}
+	if err := EnsureDir(filepath.Dir(target)); err != nil {
+		return err
+	}
+	return writeFileAtomic(target, content, mode)
+}
+
+// replaceFileFn is a seam so tests can force rename errors.
+var replaceFileFn = ReplaceFile
+
+// writeInPlace is the fallback when an atomic replace is impossible. It
+// rewrites the existing file, then applies mode, which os.WriteFile skips.
+// Chmod is skipped when the mode already matches, so a file the user does
+// not own (a bind mount) still takes the write.
+func writeInPlace(p, content string, mode os.FileMode) error {
+	if err := os.WriteFile(p, []byte(content), mode); err != nil {
+		return err
+	}
+	if info, err := os.Stat(p); err == nil && info.Mode().Perm() == mode {
+		return nil
+	}
+	return os.Chmod(p, mode)
 }
 
 func writeFileAtomic(p, content string, mode os.FileMode) error {
+	// Dangling link: write through it so the kernel resolves the target. A
+	// rename would replace the link itself.
+	if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return writeInPlace(p, content, mode)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(p), ".tokless-write-*")
 	if err != nil {
+		// Directory not writable: write in place, as before atomic writes.
+		if errors.Is(err, fs.ErrPermission) {
+			return writeInPlace(p, content, mode)
+		}
 		return err
 	}
 	tmpPath := tmp.Name()
@@ -353,29 +493,74 @@ func writeFileAtomic(p, content string, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return replaceFile(tmpPath, p)
+	if err := replaceFileFn(tmpPath, p); err != nil {
+		// Rename cannot replace a bind-mounted file (EXDEV, EBUSY): write in place.
+		if errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EBUSY) {
+			return writeInPlace(p, content, mode)
+		}
+		return err
+	}
+	// Best-effort: make the rename itself durable, not just the file
+	// contents. The content has already landed, so a dir-fsync failure
+	// (unsupported on some NFS/FAT/tmpfs setups) must not report the
+	// write as failed.
+	_ = syncDir(filepath.Dir(p))
+	return nil
 }
 
-// WriteFileMode writes content, using mode for new files.
+// syncDir is a seam so tests can force a dir-fsync failure.
+var syncDir = SyncDir
+
+// WriteFileMode writes content, using mode for new files and preserving the
+// existing mode (through symlinks) otherwise.
 func WriteFileMode(p, content string, mode os.FileMode) error {
 	if writeFileOverride != nil {
 		return writeFileOverride(p, content)
 	}
-	if err := EnsureDir(filepath.Dir(p)); err != nil {
+	target, existing, exists, err := resolveWriteTarget(p)
+	if err != nil {
 		return err
 	}
-	if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return os.WriteFile(p, []byte(content), mode)
+	if exists {
+		mode = existing
 	}
-	if info, err := os.Stat(p); err == nil {
-		mode = info.Mode().Perm()
+	if err := EnsureDir(filepath.Dir(target)); err != nil {
+		return err
 	}
-	return writeFileAtomic(p, content, mode)
+	return writeFileAtomic(target, content, mode)
 }
 
 func Exists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// SafeProjectPath returns root/rel when rel is relative and no existing path
+// component under root is a symlink. Project-local writes use it to refuse
+// leaves and parent directories that would escape the project.
+func SafeProjectPath(root, rel string) (string, bool) {
+	if root == "" || rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		return "", false
+	}
+	clean := filepath.Clean(rel)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || strings.HasPrefix(clean, string(filepath.Separator)) {
+		return "", false
+	}
+	cur := filepath.Clean(root)
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", false
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", false
+		}
+	}
+	return filepath.Join(root, clean), true
 }
 
 // ClaudePaths holds Claude Code config locations.

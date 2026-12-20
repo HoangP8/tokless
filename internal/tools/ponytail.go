@@ -111,6 +111,11 @@ var ponytail = &core.ToolManifest{
 		"omp":         ponytailUnwireFor("omp"),
 		"kilo":        ponytailKiloUnwire,
 		"cline":       ponytailUnwireFor("cline"),
+		"amp":         ponytailUnwireFor("amp"),
+		"kimi":        ponytailUnwireFor("kimi"),
+		"cmd":         ponytailUnwireFor("cmd"),
+		"dsh":         ponytailUnwireFor("dsh"),
+		"zcode":       ponytailUnwireFor("zcode"),
 	},
 	VerifyFor: map[string]core.VerifyFn{
 		"claude":      ponytailVerifyFor("claude"),
@@ -125,8 +130,20 @@ var ponytail = &core.ToolManifest{
 		"omp":         ponytailVerifyFor("omp"),
 		"kilo":        ponytailKiloVerify,
 		"cline":       ponytailVerifyFor("cline"),
+		"amp":         ponytailVerifyFor("amp"),
+		"kimi":        ponytailVerifyFor("kimi"),
+		"cmd":         ponytailVerifyFor("cmd"),
+		"dsh":         ponytailVerifyFor("dsh"),
+		"zcode":       ponytailVerifyFor("zcode"),
 	},
+	WiredAnyFor: map[string]core.VerifyFn{},
 	Install: func(opts core.RunOpts) (bool, error) {
 		return true, nil
 	},
+}
+
+func init() {
+	for agent := range ponytail.VerifyFor {
+		ponytail.WiredAnyFor[agent] = ownerSectionGate(agent, "ponytail")
+	}
 }
