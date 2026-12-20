@@ -138,7 +138,6 @@ func termWidth() int {
 	return 80
 }
 
-
 func fitList(items []string, width, prefixW int) string {
 	avail := width - prefixW
 	if avail < 12 {
@@ -406,6 +405,7 @@ func run() int {
 		return agents.RunCopilotCLI(os.Args[2:])
 	}
 	if isSessionBootArg(os.Args[1:]) {
+		util.SetLogStderr(true)
 		if len(os.Args) >= 4 && os.Args[1] == "copilot-hook" && os.Args[2] == "codegraph-index" && os.Args[3] == "--vscode" {
 			headroompkg.EnsureCopilotProxyUp()
 		} else {

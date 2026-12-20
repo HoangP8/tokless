@@ -140,6 +140,11 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		if ec != spawn.Command {
 			return false, f
 		}
+		for _, k := range em.Keys() {
+			if k != "command" && k != "args" && k != "enabledTools" {
+				return false, f
+			}
+		}
 	}
 
 	servers.Set(toolID, entry)
@@ -217,6 +222,13 @@ func RemoveDroidMcp(toolID string) bool {
 		return command == spawn.Command && (argsEq(args, spawn.Args) || argsEq(args, util.StripContextModeFlags(spawn.Args)))
 	}() == false {
 		return false
+	}
+	if em, ok := existing.(*util.OrderedMap); ok {
+		for _, k := range em.Keys() {
+			if k != "command" && k != "args" && k != "enabledTools" {
+				return false
+			}
+		}
 	}
 	sm.Delete(toolID)
 	return util.WriteJSONC(f, raw, cfg) == nil

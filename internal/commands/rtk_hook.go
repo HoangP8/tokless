@@ -128,7 +128,9 @@ func rtkRewrite(cmdLine string) (string, bool) {
 	if rtkPath == "" {
 		return "", false
 	}
-	// util.Run kills the whole process tree on timeout (incl. .bat shim children).
+	// util.Run kills the whole process tree on timeout (incl. .bat shim
+	// children) and hides the console window for Capture spawns, so the
+	// hot path needs no direct HideWindow call here.
 	ctx, cancel := context.WithTimeout(context.Background(), rtkRewriteTimeout)
 	defer cancel()
 	r := util.Run(rtkPath, []string{"rewrite", cmdLine}, util.RunOptions{Capture: true, Ctx: ctx})

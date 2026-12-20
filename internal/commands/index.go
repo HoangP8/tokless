@@ -286,7 +286,9 @@ func normalizeCursorHookPath(path string) string {
 	if runtime.GOOS != "linux" || os.Getenv("WSL_DISTRO_NAME") == "" || !isWindowsAbsolutePath(path) {
 		return filepath.Clean(path)
 	}
-	if converted, err := exec.Command("wslpath", "-u", path).Output(); err == nil {
+	wsl := exec.Command("wslpath", "-u", path)
+	util.HideWindow(wsl)
+	if converted, err := wsl.Output(); err == nil {
 		return filepath.Clean(strings.TrimSpace(string(converted)))
 	}
 	return ""

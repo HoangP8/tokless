@@ -1433,11 +1433,18 @@ var antigravity = &core.AgentManifest{
 // RemoveAntigravityMcp deletes mcpServers.<tool> from supported and legacy MCP config surfaces.
 func RemoveAntigravityMcp(toolID string) error {
 	files := append(antigravityMcpConfigFiles(), antigravityLegacyMcpFiles()...)
+	// Drop the allow entry first: antigravityPermissionManaged only
+	// recognises it as tokless's while the managed server entry is
+	// still present, so deleting the server first would strand the
+	// permission. The guard still keeps the entry when the server
+	// is foreign or already gone.
 	RemoveAntigravityEntry("mcp(" + toolID + "/*)")
-	return removeAntigravityMcpFromFiles(toolID, files)
+	_, err := removeAntigravityMcpFromFiles(toolID, files)
+	return err
 }
 
-func removeAntigravityMcpFromFiles(toolID string, files []string) error {
+func removeAntigravityMcpFromFiles(toolID string, files []string) (bool, error) {
+	anyChanged := false
 	entry := "mcp(" + toolID + "/*)"
 	for _, f := range files {
 		raw, ok := util.ReadFileSafe(f)
@@ -1452,8 +1459,9 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) error {
 			if sm, ok := s.(*util.OrderedMap); ok {
 				if existing, has := sm.Get(toolID); has && antigravityMcpManaged(toolID, existing) {
 					sm.Delete(toolID)
+					anyChanged = true
 					if err := saveJSONC(f, cfg); err != nil {
-						return err
+						return false, err
 					}
 				}
 			}
@@ -1469,6 +1477,9 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) error {
 							}
 							out = append(out, e)
 						}
+						if len(out) != len(arr) {
+							anyChanged = true
+						}
 						if len(out) == 0 {
 							pm.Delete("allow")
 						} else {
@@ -1478,14 +1489,14 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) error {
 							cfg.Delete("permissions")
 						}
 						if err := saveJSONC(f, cfg); err != nil {
-							return err
+							return false, err
 						}
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return anyChanged, nil
 }
 
 // antigravityMcpManaged accepts tokless entries, including a stale command path.
