@@ -3,6 +3,7 @@ package util
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"unicode/utf16"
 )
@@ -103,6 +104,9 @@ func TestParseJsoncRejectsInvalidCommas(t *testing.T) {
 		`{"value":1,,"other":2}`,
 		`{"values":[1,/* comment */,]}`,
 		`{"value":1,/* comment */,}`,
+		`{"values":[,]}`,
+		`{,}`,
+		`{"values":[,1]}`,
 	} {
 		t.Run(input, func(t *testing.T) {
 			if _, err := ParseJsonc(input); err == nil {
@@ -352,5 +356,21 @@ func TestHasJSONCCommentsUTF16(t *testing.T) {
 	}
 	if HasJSONCComments(utf16Bytes(`{"a":"//x"}`, true, true)) {
 		t.Fatal("string marker in UTF-16 input must not count")
+	}
+}
+
+func TestStringifyJSONNoHTMLEscape(t *testing.T) {
+	cfg, err := ParseJsonc(`{"hook":"a && b <c>","nested":{"cmd":"x > y & z"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := StringifyJSON(cfg)
+	for _, want := range []string{`"a && b <c>"`, `"x > y & z"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("StringifyJSON escaped HTML, want %s in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, `\u0026`) || strings.Contains(got, `\u003c`) {
+		t.Fatalf("StringifyJSON contains HTML escapes:\n%s", got)
 	}
 }

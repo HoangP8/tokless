@@ -3,6 +3,7 @@
 package util
 
 import (
+	"errors"
 	"syscall"
 	"unsafe"
 )
@@ -10,6 +11,7 @@ import (
 const (
 	moveFileReplaceExisting = 0x00000001
 	moveFileWriteThrough    = 0x00000008
+	errorSharingViolation   = syscall.Errno(32)
 )
 
 var (
@@ -17,7 +19,14 @@ var (
 	moveFileExProc  = replaceKernel32.NewProc("MoveFileExW")
 )
 
-func replaceFile(tmpPath, path string) error {
+// IsFileBusy reports a transient error: another handle holds the file open
+// (Go opens files without FILE_SHARE_DELETE) or the file is pending delete.
+func IsFileBusy(err error) bool {
+	return errors.Is(err, syscall.ERROR_ACCESS_DENIED) || errors.Is(err, errorSharingViolation)
+}
+
+// ReplaceFile moves tmpPath over path, retrying while path is busy.
+func ReplaceFile(tmpPath, path string) error {
 	from, err := syscall.UTF16PtrFromString(tmpPath)
 	if err != nil {
 		return err
@@ -26,9 +35,11 @@ func replaceFile(tmpPath, path string) error {
 	if err != nil {
 		return err
 	}
-	r, _, callErr := moveFileExProc.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), moveFileReplaceExisting|moveFileWriteThrough)
-	if r == 0 {
+	return retryBusy(func() error {
+		r, _, callErr := moveFileExProc.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), moveFileReplaceExisting|moveFileWriteThrough)
+		if r != 0 {
+			return nil
+		}
 		return callErr
-	}
-	return nil
+	})
 }

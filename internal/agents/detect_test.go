@@ -766,6 +766,26 @@ func TestCleanupLegacyAntigravityContextModeNoLegacyIsNoop(t *testing.T) {
 	}
 }
 
+// Hooks written before quotePersisted hold the raw path; they are still ours.
+// The legacy line is built from the raw path, so it is the same on every OS.
+func TestHasAntigravityRtkHookLegacyUnquotedPathOwned(t *testing.T) {
+	setTestHome(t)
+	const exe = "/opt/work(2)/tokless"
+	util.PinToklessPersisted(exe)
+	defer util.PinToklessPersisted("")
+	legacy := exe + " rtk-hook agy"
+	if util.PersistedToklessCommand(exe, "rtk-hook", "agy") == legacy {
+		t.Fatal("current install form must differ from legacy form")
+	}
+	raw := `{"rtk":{"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"` + legacy + `"}]}]}}`
+	if err := util.WriteFile(antigravityHooksFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if !HasAntigravityRtkHook() {
+		t.Fatalf("legacy rtk hook not treated as owned:\n%s", raw)
+	}
+}
+
 // PreInvocation must be a flat handler list.
 func TestInstallAntigravityCodegraphPreInvocationIsFlat(t *testing.T) {
 	home := t.TempDir()

@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -49,7 +48,7 @@ func BYOKProvidersFor(id string) []BYOKProvider {
 	}
 	texts := make(map[string]string, len(files))
 	for _, file := range files {
-		if raw, err := os.ReadFile(file); err == nil {
+		if raw, err := util.ReadFileRetry(file); err == nil {
 			texts[file] = string(raw)
 		}
 	}

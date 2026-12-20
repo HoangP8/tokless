@@ -32,6 +32,24 @@ func kiloHasOwner(owner string) bool {
 	return path != "" && hasOwnerAtPath(path, owner)
 }
 
+func kiloHasOwnerSection(owner string) bool {
+	path := kiloInstructionsPath()
+	return path != "" && hasOwnerSectionAtPath(path, owner)
+}
+
+// ownerSectionGate is the loose presence gate (resync/unwire) for owner on agent.
+// A claimed section counts even when its body is stale, so resync re-wires and
+// refreshes it instead of skipping it as unwired.
+func ownerSectionGate(agent, owner string) core.VerifyFn {
+	return func() *bool {
+		v := HasOwnerSection(agent, owner)
+		if agent == "kilo" {
+			v = kiloHasOwnerSection(owner)
+		}
+		return &v
+	}
+}
+
 func principlesWireFor(agent string) core.AgentFn {
 	return func(opts core.RunOpts) (bool, error) {
 		if opts.DryRun {
@@ -144,4 +162,11 @@ var principles = &core.ToolManifest{
 		"dsh":   func() *bool { v := principlesVerifyFor("dsh")(); return &v },
 		"zcode": func() *bool { v := principlesVerifyFor("zcode")(); return &v },
 	},
+	WiredAnyFor: map[string]core.VerifyFn{},
+}
+
+func init() {
+	for agent := range principles.VerifyFor {
+		principles.WiredAnyFor[agent] = ownerSectionGate(agent, "principles")
+	}
 }
