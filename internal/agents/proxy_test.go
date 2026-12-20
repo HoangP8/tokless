@@ -314,35 +314,35 @@ func TestClaudeProxyRefusesUnparseableConfig(t *testing.T) {
 	}
 }
 
-func TestClaudeProxyRefusesJSONCConfig(t *testing.T) {
+func TestClaudeProxyKeepsJSONCConfig(t *testing.T) {
 	claudeProxyTestHome(t)
 	settings := util.ClaudeCodePaths().Settings
 	seed := "{\n  // user comment\n  \"env\": {}\n}\n"
 	if err := util.WriteFile(settings, seed); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureClaudeProxy(); changed {
-		t.Fatal("JSONC settings must not be rewritten")
+	if changed, _ := ConfigureClaudeProxy(); !changed {
+		t.Fatal("JSONC settings must be wired in place")
 	}
 	raw, _ := util.ReadFileSafe(settings)
-	if raw != seed {
-		t.Fatalf("JSONC settings changed:\n%s", raw)
+	if !strings.Contains(raw, "// user comment") || !strings.Contains(raw, "ANTHROPIC_BASE_URL") {
+		t.Fatalf("JSONC settings lost comment or wiring:\n%s", raw)
 	}
 }
 
-func TestClaudeMcpRefusesJSONCConfig(t *testing.T) {
+func TestClaudeMcpKeepsJSONCConfig(t *testing.T) {
 	claudeProxyTestHome(t)
 	path := util.ClaudeCodePaths().GlobalJSON
 	seed := "{\n  // user comment\n  \"mcpServers\": {}\n}\n"
 	if err := util.WriteFile(path, seed); err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := ConfigureClaudeMcp("context-mode"); changed {
-		t.Fatal("JSONC MCP config must not be rewritten")
+	if changed, _ := ConfigureClaudeMcp("context-mode"); !changed {
+		t.Fatal("JSONC MCP config must be wired in place")
 	}
 	raw, _ := util.ReadFileSafe(path)
-	if raw != seed {
-		t.Fatalf("JSONC MCP config changed:\n%s", raw)
+	if !strings.Contains(raw, "// user comment") || !strings.Contains(raw, `"context-mode"`) {
+		t.Fatalf("JSONC MCP config lost comment or entry:\n%s", raw)
 	}
 }
 
@@ -1208,7 +1208,7 @@ func TestOpenCodeProxyScenarios(t *testing.T) {
 				`"prov-a"`,
 				`"baseURL": "https://api.provider-a.test/v1"`,
 				`"plugin"`,
-				`"proxyUrl": "http://127.0.0.1:8787"`,
+				`"proxyUrl":"http://127.0.0.1:8787"`,
 				`"theme": "dark"`,
 			}},
 		{name: "second inject idempotent", seed: byokSeed, preConfigure: true,
@@ -2579,7 +2579,7 @@ func TestClaudeTakeoverPreservesUserModelPin(t *testing.T) {
 		t.Fatal("expected takeover write")
 	}
 	raw, _ := util.ReadFileSafe(settings)
-	if !strings.Contains(raw, `"ANTHROPIC_MODEL": "user-model-x"`) {
+	if !strings.Contains(raw, `"ANTHROPIC_MODEL":"user-model-x"`) {
 		t.Fatalf("takeover clobbered user model pin:\n%s", raw)
 	}
 	if strings.Contains(raw, "qwen3.8-max") {
@@ -2599,8 +2599,8 @@ func TestClaudeTakeoverPreservesUserBYOKRouteAndModel(t *testing.T) {
 	}
 	raw, _ := util.ReadFileSafe(settings)
 	for _, want := range []string{
-		`"ANTHROPIC_MODEL": "glm-5.3-flash"`,
-		`"ANTHROPIC_BASE_URL": "http://127.0.0.1:8787"`,
+		`"ANTHROPIC_MODEL":"glm-5.3-flash"`,
+		`"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787"`,
 		`x-headroom-base-url: https://api.provider.test/api`,
 		`X-User: keep`,
 	} {
@@ -2656,7 +2656,7 @@ func TestClaudeRestoreKeepsUserCredentialEdits(t *testing.T) {
 		t.Fatal("expected restore")
 	}
 	raw, _ := util.ReadFileSafe(settings)
-	if !strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN": "user-edited-token"`) || strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN": "original-key"`) {
+	if !strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN":"user-edited-token"`) || strings.Contains(raw, `"ANTHROPIC_AUTH_TOKEN":"original-key"`) {
 		t.Fatalf("restore overwrote user credential edit:\n%s", raw)
 	}
 }

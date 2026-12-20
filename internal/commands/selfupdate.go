@@ -23,6 +23,9 @@ const repo = "tokless"
 const installSh = "https://raw.githubusercontent.com/HoangP8/tokless/main/scripts/install.sh"
 const selfUpdateRuleWidth = 52
 
+// maxDownloadSize bounds a self-update download; var so tests can shrink it.
+var maxDownloadSize int64 = 512 << 20
+
 func RunSelfUpdate() int {
 	local := util.ToklessVersion()
 	latest := fetchLatestReleaseTagCached()
@@ -157,6 +160,9 @@ func selfUpdateExec(latest string) (bool, bool) {
 
 // selfUpdateDirect downloads, verifies, and swaps the release in place.
 func selfUpdateDirect(ctx context.Context, latest string) error {
+	if !validReleaseTag(latest) {
+		return fmt.Errorf("invalid release tag %q", latest)
+	}
 	asset, ok := toklessReleaseAsset()
 	if !ok {
 		return fmt.Errorf("unsupported platform")
@@ -169,53 +175,73 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 		exe = real
 	}
 	base := fmt.Sprintf("https://github.com/%s/%s/releases/download/v%s", owner, repo, latest)
-	download := exe + ".download"
-	_ = os.Remove(download)
-	if err := downloadFile(ctx, base+"/"+asset, download); err != nil {
-		_ = os.Remove(download)
+	// O_EXCL random temp in the exe dir: a pre-planted symlink at a
+	// predictable path must not redirect the download write.
+	tmp, err := os.CreateTemp(filepath.Dir(exe), filepath.Base(exe)+".download-*")
+	if err != nil {
+		return err
+	}
+	download := tmp.Name()
+	removeOldBinaries(exe, download)
+	defer os.Remove(download)
+	if err := downloadToFile(ctx, base+"/"+asset, tmp); err != nil {
 		return err
 	}
 	want, err := releaseChecksum(ctx, base+"/SHA256SUMS", asset)
 	if err != nil {
-		_ = os.Remove(download)
 		return err
 	}
 	if err := verifySHA256(download, want); err != nil {
-		_ = os.Remove(download)
 		return err
 	}
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(download, 0o755); err != nil {
-			_ = os.Remove(download)
+		// Preserve the installed mode (plus owner exec); never widen a
+		// deliberately restricted install to 0o755.
+		mode := os.FileMode(0o755)
+		if info, err := os.Stat(exe); err == nil {
+			mode = info.Mode().Perm() | 0o100
+		}
+		if err := os.Chmod(download, mode); err != nil {
 			return err
 		}
 	}
-	if err := swapBinary(exe, download); err != nil {
-		_ = os.Remove(download)
-		return err
-	}
-	return nil
+	return swapBinary(exe, download)
 }
 
-func downloadFile(ctx context.Context, url, path string) error {
+// downloadToFile streams url into the already-created temp file and fsyncs
+// it, so the swap never renames a partially flushed image into place.
+func downloadToFile(ctx context.Context, url string, f *os.File) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
 	req.Header.Set("User-Agent", "tokless-self-update")
 	resp, err := (&http.Client{Timeout: 300 * time.Second}).Do(req)
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = f.Close()
 		return fmt.Errorf("download status %s", resp.Status)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	// Bound download size; release binaries are tens of MB. Read one
+	// byte past the limit so oversize is a clear error, not a silent
+	// truncation that surfaces later as a checksum mismatch. The file
+	// itself is an O_EXCL random temp created by the caller, so a
+	// pre-planted symlink at a predictable path is never followed.
+	written, err := io.Copy(f, io.LimitReader(resp.Body, maxDownloadSize+1))
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if written > maxDownloadSize {
+		_ = f.Close()
+		return fmt.Errorf("download exceeds %d MB limit", maxDownloadSize>>20)
+	}
+	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -276,10 +302,25 @@ func verifySHA256(path, want string) error {
 // swapBinary replaces the running exe with the verified download.
 func swapBinary(exe, download string) error {
 	if runtime.GOOS != "windows" {
-		return os.Rename(download, exe)
+		// Rename the verified, fsynced download straight over the exe:
+		// atomic on Unix, the path never disappears, the running image
+		// keeps its old inode, and a crash leaves either the old or the
+		// new binary. Moving the exe aside first would break
+		// os.Executable()/reexec (it would resolve to the backup) and
+		// open a missing-binary window. No backup copy: nothing on Unix
+		// consumes one (restorePrevious is Windows-reexec only), and a
+		// copy would add a partial/stale-backup cleanup problem for a
+		// rollback no code path performs.
+		if err := os.Rename(download, exe); err != nil {
+			return err
+		}
+		// Best-effort rename durability: the swap already landed, so a
+		// dir-fsync failure (unsupported on some filesystems) must not
+		// report the update as failed.
+		_ = util.SyncDir(filepath.Dir(exe))
+		return nil
 	}
 	old := exe + ".old"
-	removeOldBinaries(exe)
 	if _, err := os.Stat(old); err == nil {
 		old = fmt.Sprintf("%s.old.%d", exe, os.Getpid())
 		_ = os.Remove(old)
@@ -343,17 +384,19 @@ func hasOldPrefix(name, prefix string) bool {
 	return name[:len(prefix)] == prefix
 }
 
-// removeOldBinaries clears leftovers from earlier updates.
-func removeOldBinaries(exe string) {
+// removeOldBinaries clears download temp files from a crashed update and,
+// on Windows, the .old backup. keep is the live download. Unix never writes
+// a .old, so a user's own tokless.old is left alone there.
+func removeOldBinaries(exe, keep string) {
 	dir, base := filepath.Split(exe)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	prefix := base + ".old"
 	for _, e := range entries {
-		if !e.IsDir() && hasOldPrefix(e.Name(), prefix) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+		name := e.Name()
+		if !e.IsDir() && name != filepath.Base(keep) && (hasOldPrefix(name, base+".download-") || (runtime.GOOS == "windows" && hasOldPrefix(name, base+".old"))) {
+			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
 }
@@ -422,7 +465,25 @@ func fetchLatestReleaseTag() string {
 	if json.NewDecoder(resp.Body).Decode(&j) != nil {
 		return ""
 	}
-	return strings.TrimPrefix(j.TagName, "v")
+	tag := strings.TrimPrefix(j.TagName, "v")
+	if !validReleaseTag(tag) {
+		return ""
+	}
+	return tag
+}
+
+// validReleaseTag accepts only version-shaped tags; the tag is interpolated
+// into the download URL and may come from the on-disk cache.
+func validReleaseTag(tag string) bool {
+	if tag == "" || len(tag) > 64 {
+		return false
+	}
+	for _, r := range tag {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '-' || r == '+') {
+			return false
+		}
+	}
+	return tag[0] >= '0' && tag[0] <= '9'
 }
 
 // selfUpdateCacheTTL bounds how stale a cached "latest tag" may be.
@@ -452,7 +513,7 @@ func selfUpdateCachedTag() (tag string, fresh bool) {
 		Tag string `json:"tag"`
 		Ts  int64  `json:"ts"`
 	}
-	if json.Unmarshal(b, &c) != nil {
+	if json.Unmarshal(b, &c) != nil || (c.Tag != "" && !validReleaseTag(c.Tag)) {
 		return "", false
 	}
 	age := time.Since(time.UnixMilli(c.Ts))

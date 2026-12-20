@@ -292,6 +292,16 @@ func cursorIsToklessCommand(command any) bool {
 	return ok && util.IsToklessBinary(s)
 }
 
+// cursorIsToklessHookBinary also recognizes stale local build names
+// (tokless-new, tokless-final, ...) left in persisted hook entries.
+func cursorIsToklessHookBinary(s string) bool {
+	if util.IsToklessBinary(s) {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(s, `\`, `/`)))
+	return strings.HasPrefix(base, "tokless-") || strings.HasPrefix(base, "tokless_")
+}
+
 func stringArgs(args []any) []string {
 	out := make([]string, len(args))
 	for i, arg := range args {
@@ -672,6 +682,17 @@ func cursorOwnedCodegraphHookEntryFor(v any, want string) bool {
 	return ok && command == want
 }
 
+// cursorCodegraphHookEntryMatchesFor reports whether a hook entry exactly
+// matches one canonical Tokless CodeGraph hook command.
+func cursorCodegraphHookEntryMatchesFor(entry any, want string) bool {
+	e, ok := entry.(*util.OrderedMap)
+	if !ok || e.Len() != 1 {
+		return false
+	}
+	command, ok := e.Get("command")
+	return ok && command == want
+}
+
 // cursorCodegraphHookEntryMatches reports whether a hook entry is a
 // Tokless-owned CodeGraph hook.
 func cursorCodegraphHookEntryMatches(entry any) bool {
@@ -688,6 +709,9 @@ func cursorCodegraphHookEntryMatches(entry any) bool {
 		return false
 	}
 	parts := util.SplitCommand(cmdStr)
+	if len(parts) == 0 {
+		return false
+	}
 	if strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\`, `/`))) == "wsl.exe" {
 		sep := -1
 		for i := 1; i < len(parts); i++ {
@@ -699,13 +723,13 @@ func cursorCodegraphHookEntryMatches(entry any) bool {
 		if sep < 0 || sep+3 != len(parts)-1 {
 			return false
 		}
-		return cursorIsToklessCommand(parts[sep+1]) &&
+		return cursorIsToklessHookBinary(parts[sep+1]) &&
 			parts[sep+2] == "cursor-hook" && parts[sep+3] == "codegraph-index"
 	}
 	if len(parts) != 3 {
 		return false
 	}
-	return cursorIsToklessCommand(parts[0]) &&
+	return cursorIsToklessHookBinary(parts[0]) &&
 		parts[1] == "cursor-hook" && parts[2] == "codegraph-index"
 }
 
@@ -717,6 +741,49 @@ func HasCursorCodegraphIndexHook() bool {
 	for _, path := range cursorHooksFiles() {
 		if !hasCursorCodegraphIndexHook(path) {
 			return false
+		}
+	}
+	return true
+}
+
+// HasCursorCodegraphIndexHookCanonical reports whether both required Cursor
+// lifecycle events contain exactly one canonical tokless CodeGraph hook.
+func HasCursorCodegraphIndexHookCanonical() bool {
+	for _, path := range cursorHooksFiles() {
+		want := cursorCodegraphHookCommandFor(cursorTargetBridge(path))
+		raw, ok := util.ReadFileSafe(path)
+		if !ok {
+			return false
+		}
+		cfg := util.TryParseJsonc(raw)
+		if cfg == nil {
+			return false
+		}
+		hooks, ok := cursorMcpMapReadKey(cfg, "hooks")
+		if !ok {
+			return false
+		}
+		for _, event := range []string{"sessionStart", "workspaceOpen"} {
+			value, ok := hooks.Get(event)
+			if !ok {
+				return false
+			}
+			entries, ok := value.([]any)
+			if !ok {
+				return false
+			}
+			owned, canonical := 0, 0
+			for _, entry := range entries {
+				if cursorCodegraphHookEntryMatches(entry) {
+					owned++
+				}
+				if cursorCodegraphHookEntryMatchesFor(entry, want) {
+					canonical++
+				}
+			}
+			if owned != 1 || canonical != 1 {
+				return false
+			}
 		}
 	}
 	return true
@@ -893,16 +960,132 @@ func cursorOwnedProjectRulesHookEntryFor(v any, want string) bool {
 	return ok && command == want
 }
 
+// cursorProjectRulesHookEntryMatches reports whether a hook entry is a
+// Tokless-owned Cursor project-rules hook, including stale executable paths.
+func cursorProjectRulesHookEntryMatches(entry any) bool {
+	a, ok := entry.(*util.OrderedMap)
+	if !ok || a.Len() != 1 {
+		return false
+	}
+	command, ok := a.Get("command")
+	if !ok {
+		return false
+	}
+	cmdStr, ok := command.(string)
+	if !ok {
+		return false
+	}
+	parts := util.SplitCommand(cmdStr)
+	if len(parts) == 0 {
+		return false
+	}
+	if strings.ToLower(filepath.Base(strings.ReplaceAll(parts[0], `\`, `/`))) == "wsl.exe" {
+		sep := -1
+		for i := 1; i < len(parts); i++ {
+			if parts[i] == "--" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || sep+3 != len(parts)-1 {
+			return false
+		}
+		return cursorIsToklessHookBinary(parts[sep+1]) &&
+			parts[sep+2] == "cursor-hook" && parts[sep+3] == "project-rules"
+	}
+	if len(parts) != 3 {
+		return false
+	}
+	return cursorIsToklessHookBinary(parts[0]) &&
+		parts[1] == "cursor-hook" && parts[2] == "project-rules"
+}
+
 func HasCursorProjectRulesHook() bool {
 	for _, path := range cursorHooksFiles() {
-		if !hasCursorProjectRulesHook(path, cursorProjectRulesHookCommandFor(cursorTargetBridge(path))) {
+		want := cursorProjectRulesHookCommandFor(cursorTargetBridge(path))
+		if !hasCanonicalCursorProjectRulesHook(path, want) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasCursorProjectRulesHook(path, want string) bool {
+// hasCanonicalCursorProjectRulesHook requires exactly one owned project-rules
+// entry per lifecycle event and requires it to match the canonical command.
+func hasCanonicalCursorProjectRulesHook(path, want string) bool {
+	raw, ok := util.ReadFileSafe(path)
+	if !ok {
+		return false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	hooks, ok := cursorMcpMapReadKey(cfg, "hooks")
+	if !ok {
+		return false
+	}
+	for _, event := range []string{"sessionStart", "workspaceOpen"} {
+		v, ok := hooks.Get(event)
+		if !ok {
+			return false
+		}
+		entries, ok := v.([]any)
+		if !ok {
+			return false
+		}
+		owned, canonical := 0, 0
+		for _, entry := range entries {
+			if cursorProjectRulesHookEntryMatches(entry) {
+				owned++
+			}
+			if cursorOwnedProjectRulesHookEntryFor(entry, want) {
+				canonical++
+			}
+		}
+		if owned != 1 || canonical != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// HasCursorProjectRulesHookOwned reports whether any Cursor hooks file holds a
+// Tokless-owned project-rules hook, canonical or stale.
+func HasCursorProjectRulesHookOwned() bool {
+	for _, path := range cursorHooksFiles() {
+		raw, ok := util.ReadFileSafe(path)
+		if !ok {
+			continue
+		}
+		cfg := util.TryParseJsonc(raw)
+		if cfg == nil {
+			continue
+		}
+		hooks, ok := cursorMcpMapReadKey(cfg, "hooks")
+		if !ok {
+			continue
+		}
+		for _, event := range []string{"sessionStart", "workspaceOpen"} {
+			v, ok := hooks.Get(event)
+			if !ok {
+				continue
+			}
+			entries, ok := v.([]any)
+			if !ok {
+				continue
+			}
+			for _, entry := range entries {
+				if cursorProjectRulesHookEntryMatches(entry) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasCursorProjectRulesHook(path string, match func(entry any) bool) bool {
 	raw, ok := util.ReadFileSafe(path)
 	if !ok {
 		return false
@@ -926,7 +1109,7 @@ func hasCursorProjectRulesHook(path, want string) bool {
 		}
 		count := 0
 		for _, entry := range entries {
-			if cursorOwnedProjectRulesHookEntryFor(entry, want) {
+			if match(entry) {
 				count++
 			}
 		}
@@ -972,7 +1155,7 @@ func installCursorProjectRulesHook(path string) bool {
 		entries, _ := v.([]any)
 		kept := make([]any, 0, len(entries)+1)
 		for _, entry := range entries {
-			if !cursorOwnedProjectRulesHookEntryFor(entry, command) {
+			if !cursorProjectRulesHookEntryMatches(entry) {
 				kept = append(kept, entry)
 			}
 		}
@@ -1031,7 +1214,8 @@ func (snapshot CursorProjectRulesHookSnapshot) Restore() error {
 			continue
 		}
 		current, ok := util.ReadFileSafe(file.path)
-		if !ok || !hasCursorProjectRulesHook(file.path, cursorProjectRulesHookCommandFor(cursorTargetBridge(file.path))) {
+		want := cursorProjectRulesHookCommandFor(cursorTargetBridge(file.path))
+		if !ok || !hasCursorProjectRulesHook(file.path, func(entry any) bool { return cursorOwnedProjectRulesHookEntryFor(entry, want) }) {
 			continue
 		}
 		if !removeCursorProjectRulesHook(file.path) {
@@ -1072,7 +1256,6 @@ func removeCursorProjectRulesHook(path string) bool {
 	if !ok {
 		return true
 	}
-	command := cursorProjectRulesHookCommandFor(cursorTargetBridge(path))
 	changed := false
 	for _, event := range []string{"sessionStart", "workspaceOpen"} {
 		v, found := hooks.Get(event)
@@ -1085,7 +1268,7 @@ func removeCursorProjectRulesHook(path string) bool {
 		}
 		kept := make([]any, 0, len(entries))
 		for _, entry := range entries {
-			if cursorOwnedProjectRulesHookEntryFor(entry, command) {
+			if cursorProjectRulesHookEntryMatches(entry) {
 				changed = true
 			} else {
 				kept = append(kept, entry)

@@ -173,6 +173,9 @@ func restoreCopilotSnapshot(snapshot copilotFileSnapshot) error {
 	if err := util.WriteFileAtomic(target, string(snapshot.data), snapshot.mode); err != nil {
 		return err
 	}
+	if err := os.Chmod(target, snapshot.mode); err != nil {
+		return err
+	}
 	if snapshot.symlink != "" {
 		link, err := os.Readlink(snapshot.path)
 		if err != nil || link != snapshot.symlink {

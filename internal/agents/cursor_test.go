@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -350,9 +351,18 @@ func TestCursorCodegraphHookInstallDedupesAndRemoveClearsOwnedVariants(t *testin
 		t.Fatal(err)
 	}
 
+	if HasCursorCodegraphIndexHookCanonical() {
+		t.Fatal("stale CodeGraph hooks reported canonical")
+	}
+	if !HasCursorCodegraphIndexHook() {
+		t.Fatal("stale CodeGraph hooks not recognized as owned")
+	}
 	// Installing must collapse every owned variant down to the canonical entry.
 	if !installCursorCodegraphIndexHook(p) {
 		t.Fatal("install over stale duplicates failed")
+	}
+	if !HasCursorCodegraphIndexHookCanonical() {
+		t.Fatal("install did not produce canonical CodeGraph hooks")
 	}
 	raw, _ := util.ReadFileSafe(p)
 	cfg := util.TryParseJsonc(raw)
@@ -408,6 +418,43 @@ func TestCursorCodegraphHookInstallDedupesAndRemoveClearsOwnedVariants(t *testin
 	}
 	if !strings.Contains(raw, "user-guard") || !strings.Contains(raw, "user-open") {
 		t.Fatalf("removal dropped foreign hook entries: %s", raw)
+	}
+}
+
+func TestCursorProjectRulesHookInstallCleansStaleAndRemoveClearsOwned(t *testing.T) {
+	withoutWSL(t)
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	p := cursorHooksFile()
+	canonical := cursorProjectRulesHookCommand()
+	stale := `{"version":1,"hooks":{` +
+		`"sessionStart":[{"command":"tokless cursor-hook project-rules"},{"command":"'/tmp/tokless-new' cursor-hook project-rules"},{"command":` + strconv.Quote(canonical) + `},{"command":"user-guard"}],` +
+		`"workspaceOpen":[{"command":` + strconv.Quote(canonical) + `},{"command":"/tmp/tokless-opt/tokless-linux cursor-hook project-rules"},{"command":"user-open"}]}}`
+	if err := util.WriteFile(p, stale); err != nil {
+		t.Fatal(err)
+	}
+	if !HasCursorProjectRulesHookOwned() {
+		t.Fatal("stale owned project-rules hooks not recognized")
+	}
+	if HasCursorProjectRulesHook() {
+		t.Fatal("duplicate project-rules hooks reported canonical")
+	}
+	if !InstallCursorProjectRulesHook() {
+		t.Fatal("install over stale project-rules hooks failed")
+	}
+	if !HasCursorProjectRulesHook() {
+		t.Fatal("install did not produce a verifiable project-rules hook")
+	}
+	raw, _ := util.ReadFileSafe(p)
+	if strings.Contains(raw, "/tmp/") || strings.Contains(raw, "tokless cursor-hook project-rules") {
+		t.Fatalf("install left stale project-rules hooks: %s", raw)
+	}
+	if !RemoveCursorProjectRulesHook() {
+		t.Fatal("remove project-rules hooks failed")
+	}
+	raw, _ = util.ReadFileSafe(p)
+	if strings.Contains(raw, "project-rules") || !strings.Contains(raw, "user-guard") || !strings.Contains(raw, "user-open") {
+		t.Fatalf("remove dropped foreign entries or kept owned entries: %s", raw)
 	}
 }
 

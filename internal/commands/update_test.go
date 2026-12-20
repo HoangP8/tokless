@@ -1,9 +1,11 @@
 package commands
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/tools"
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -38,7 +40,7 @@ func legacyCtxMcpConfig(t *testing.T) string {
 	tools.WriteOwner("opencode", "context-mode")
 	cfgPath := util.OpenCodePathsResolved().Config
 	spawn := util.PickMcpSpawn("context-mode")
-	body := `{"mcp":{"context-mode":{"type":"local","command":["` + spawn.Command + `","run-mcp","--context-mode"],"enabled":true}}}`
+	body := `{"mcp":{"context-mode":{"type":"local","command":[` + strconv.Quote(spawn.Command) + `,"run-mcp","--context-mode"],"enabled":true}}}`
 	if err := util.WriteFile(cfgPath, body); err != nil {
 		t.Fatal(err)
 	}
@@ -97,18 +99,56 @@ func TestRunUpdateToolsFlagLeavesOtherToolsUntouched(t *testing.T) {
 	}
 }
 
+func TestResyncInstructionWiringRepairsStaleCursorProjectRulesHook(t *testing.T) {
+	openCodeUpdateEnv(t)
+	path := agents.CursorRtkHooksFile()
+	stale := `{"version":1,"hooks":{` +
+		`"sessionStart":[{"command":"tokless cursor-hook project-rules"},{"command":"'/tmp/tokless-new' cursor-hook project-rules"}],` +
+		`"workspaceOpen":[{"command":"tokless cursor-hook project-rules"}]}}`
+	if err := util.WriteFile(path, stale); err != nil {
+		t.Fatal(err)
+	}
+	if agents.HasCursorProjectRulesHook() {
+		t.Fatal("stale hooks reported canonical")
+	}
+	resyncInstructionWiring()
+	if !agents.HasCursorProjectRulesHook() {
+		t.Fatal("resyncInstructionWiring did not repair stale Cursor project-rules hook")
+	}
+	if raw, _ := util.ReadFileSafe(path); strings.Contains(raw, "tokless-new") {
+		t.Fatalf("stale hook left after repair: %s", raw)
+	}
+}
+
 func TestResyncInstructionWiringScopedSkipsUnlisted(t *testing.T) {
 	openCodeUpdateEnv(t)
 	instrPath := util.OpenCodePathsResolved().Instructions
 	const stale = "# notes\n\n## Response Style (caveman)\nstale\n"
 	write(t, instrPath, stale)
+	hookPath := agents.CursorRtkHooksFile()
+	staleHook := `{"version":1,"hooks":{` +
+		`"sessionStart":[{"command":"tokless cursor-hook project-rules"}],` +
+		`"workspaceOpen":[{"command":"tokless cursor-hook project-rules"}]}}`
+	if err := util.WriteFile(hookPath, staleHook); err != nil {
+		t.Fatal(err)
+	}
 
-	resyncInstructionWiring("context-mode")
+	if resyncInstructionWiring("context-mode") {
+		t.Fatal("scoped resync reported Cursor hook repair")
+	}
 	if raw, _ := util.ReadFileSafe(instrPath); raw != stale {
 		t.Fatalf("unlisted instruction tools were resynced:\n%s", raw)
 	}
-	resyncInstructionWiring()
+	if raw, _ := util.ReadFileSafe(hookPath); raw != staleHook {
+		t.Fatalf("scoped resync touched Cursor project-rules hook:\n%s", raw)
+	}
+	if !resyncInstructionWiring() {
+		t.Fatal("unscoped resync did not report Cursor hook repair")
+	}
 	if raw, _ := util.ReadFileSafe(instrPath); strings.Contains(raw, "stale") {
 		t.Fatalf("unscoped resync must refresh the stale body:\n%s", raw)
+	}
+	if !agents.HasCursorProjectRulesHook() {
+		t.Fatal("unscoped resync did not repair Cursor project-rules hook")
 	}
 }

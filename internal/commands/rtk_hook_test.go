@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -155,6 +156,8 @@ func batFakeRtk(body string) string {
 	switch {
 	case strings.HasPrefix(body, "case"):
 		return header + "echo %~2 | findstr /b /c:\"rtk \" >nul\r\nif errorlevel 1 (echo rtk %~2) else (echo %~2)\r\n"
+	case strings.HasPrefix(body, "sleep"):
+		return header + "ping -n 6 127.0.0.1 >nul\r\n"
 	case strings.Contains(body, "exit 1"):
 		return header + "exit /b 1\r\n"
 	default:
@@ -492,6 +495,17 @@ func TestCommandFromToolArgs(t *testing.T) {
 	raw, _ = json.Marshal(map[string]string{"command": "ls -la"})
 	if got := commandFromToolArgs(raw); got != "ls -la" {
 		t.Errorf("object toolArgs: got %q", got)
+	}
+}
+
+// The trace log follows the current Copilot home, not the one at package init.
+func TestCopilotRtkTraceFollowsCurrentHome(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("COPILOT_HOME", dir)
+	copilotRtkTrace("git status")
+	raw, err := os.ReadFile(filepath.Join(dir, "tokless-rtk.log"))
+	if err != nil || !strings.Contains(string(raw), "| git status") {
+		t.Fatalf("trace not written under current COPILOT_HOME: %q, %v", raw, err)
 	}
 }
 
@@ -1364,5 +1378,20 @@ func TestRunRtkHookCmdKimiDeniesRawGit(t *testing.T) {
 				t.Fatalf("expected passthrough, got: %s", out)
 			}
 		})
+	}
+}
+
+func TestRtkRewriteTimesOutFailOpen(t *testing.T) {
+	installFakeRtk(t, `sleep 5`)
+	prev := rtkRewriteTimeout
+	rtkRewriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { rtkRewriteTimeout = prev })
+	start := time.Now()
+	got, changed := rtkRewrite("git status")
+	if changed || got != "" {
+		t.Fatalf("want fail-open passthrough, got (%q, %v)", got, changed)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("rewrite took %v; timeout did not bound it", elapsed)
 	}
 }

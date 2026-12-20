@@ -62,9 +62,6 @@ $Owner = "HoangP8"
 $Repo  = "tokless"
 
 $asset = "tokless-windows-x64.exe"
-$base  = "https://github.com/$Owner/$Repo/releases/latest/download"
-$url   = "$base/$asset"
-$sumsUrl = "$base/SHA256SUMS"
 $selfUpdatePath = $env:TOKLESS_SELF_UPDATE_PATH
 if ($selfUpdatePath) {
     $dest = $selfUpdatePath
@@ -78,6 +75,32 @@ New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 if ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 }
+
+# Resolve "latest" to a concrete tag once, then fetch the binary and
+# SHA256SUMS from that same release; two latest/ fetches could straddle
+# a release landing between them and spuriously fail verification.
+# Resolve via the releases/latest page redirect (-> /releases/tag/<tag>),
+# NOT latest/download/<asset>: following that chain ends at a signed
+# release-assets URL with no tag in it. Fail closed on any surprise.
+$tag = ""
+try {
+    $resp = Invoke-WebRequest -Uri "https://github.com/$Owner/$Repo/releases/latest" -Method Head -UseBasicParsing
+    $finalUri = ""
+    if ($resp.BaseResponse.ResponseUri) {
+        # Windows PowerShell 5.1: HttpWebResponse.
+        $finalUri = $resp.BaseResponse.ResponseUri.AbsoluteUri
+    } elseif ($resp.BaseResponse.RequestMessage -and $resp.BaseResponse.RequestMessage.RequestUri) {
+        # PowerShell 7: HttpResponseMessage.
+        $finalUri = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
+    }
+    if ($finalUri -match '/releases/tag/([^/]+)$') { $tag = $Matches[1] }
+} catch {}
+if ($tag -notmatch '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+    throw "Could not resolve latest release. See https://github.com/$Owner/$Repo/releases"
+}
+$base    = "https://github.com/$Owner/$Repo/releases/download/$tag"
+$url     = "$base/$asset"
+$sumsUrl = "$base/SHA256SUMS"
 
 # Stable names keep update paths predictable for antivirus heuristics.
 $tmp = "$dest.download"

@@ -1,6 +1,9 @@
 package util
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 // Reproduces the HPC-network bug: a forced refetch (tokless update) must not
 // regress a known-good cached "latest" to nil when the network fetch fails.
@@ -64,5 +67,29 @@ func TestCachedLatestServesFreshFromCacheWithoutFetch(t *testing.T) {
 	}
 	if got := cachedLatest(false)["context-mode"]; got == nil || *got != "1.0.162" {
 		t.Fatalf("fresh read = %v, want 1.0.162 from cache", got)
+	}
+}
+
+// Doctor and --dry-run must not create versions.json even when a fetch succeeds.
+func TestReadOnlyVersionCacheSkipsSave(t *testing.T) {
+	SetHomeOverride(t.TempDir())
+	defer SetHomeOverride("")
+	t.Setenv("TOKLESS_TEST", "")
+	orig := latestFetcher
+	defer func() { latestFetcher = orig }()
+	latestFetcher = func(id string) *string { return strp("1.0.0") }
+	VersionCacheReadOnly = true
+	defer func() { VersionCacheReadOnly = false }()
+	if got := cachedLatest(true)["codegraph"]; got == nil || *got != "1.0.0" {
+		t.Fatalf("read-only fetch = %v, want 1.0.0", got)
+	}
+	if _, err := os.Stat(cachePath()); !os.IsNotExist(err) {
+		t.Fatalf("read-only run wrote versions.json: stat err = %v", err)
+	}
+	// A real init or update must still persist the cache.
+	VersionCacheReadOnly = false
+	cachedLatest(true)
+	if _, err := os.Stat(cachePath()); err != nil {
+		t.Fatalf("writable run did not write versions.json: %v", err)
 	}
 }
