@@ -470,7 +470,7 @@ func RemoveCursorMcp(toolID string) bool {
 			continue
 		}
 		want := cursorMcpEntryFor(toolID, target.bridge)
-		if !cursorEntryMatches(v, want) && !cursorPreHostFlagEntryMatches(v, want) {
+		if !cursorEntryMatches(v, want) && !cursorPreHostFlagEntryMatches(v, want) && !cursorStaleToklessEntryMatches(v, want) && !cursorLegacyEntryMatches(v, want) {
 			return false
 		}
 		servers.Delete(toolID)

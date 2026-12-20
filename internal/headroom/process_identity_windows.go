@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/HoangP8/tokless/internal/util"
 )
 
 type processIdentityInfo struct {
@@ -39,6 +41,7 @@ func identifyProcess(pid int) (processIdentityInfo, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-Command", script)
+		util.HideWindow(cmd) // PowerShell CIM probe
 		cmd.WaitDelay = time.Second
 		out, err = cmd.Output()
 		cancel()
