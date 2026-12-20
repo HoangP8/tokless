@@ -190,7 +190,7 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 		if em, isMap := entry.(*util.OrderedMap); isMap && openCodeMcpEntryEnabled(em) && openCodeMcpEntryCommandMatches(em, command) {
 			return false, path, nil
 		}
-		if cmd := mcpEntryCommand(entry); !expectedMcpCommand(openCodeAgentID(v2), toolID, cmd) && !openCodeOutdatedMcpCommand(toolID, cmd) {
+		if cmd := mcpEntryCommand(entry); !mcpEntryOwnedIn(parent, toolID) && !openCodeOutdatedMcpCommand(toolID, cmd) {
 			return false, path, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 		}
 	}
@@ -203,7 +203,7 @@ func configureOpenCodeMcp(toolID, file string, v2 bool) (changed bool, path stri
 		entry.Set("enabled", true)
 	}
 	parent.Set(toolID, entry)
-	if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(path, raw, cfg); err != nil {
 		return false, path, nil
 	}
 	return true, path, nil
@@ -250,7 +250,7 @@ func ensureOpenCodeEnabledProvider(path, provider string) (changed, ok bool) {
 		}
 	}
 	cfg.Set("enabled_providers", append(providers, provider))
-	if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(path, raw, cfg); err != nil {
 		return false, false
 	}
 	return true, true
@@ -311,7 +311,7 @@ func removeOpenCodeMcp(toolID, path string, v2 bool) bool {
 	if mcp.Len() == 0 {
 		cfg.Delete("mcp")
 	}
-	return util.WriteFile(path, util.StringifyJSON(cfg)) == nil
+	return util.WriteJSONC(path, raw, cfg) == nil
 }
 
 // --- OpenCode headroom HTTP proxy ---
@@ -764,9 +764,6 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 		return false, file
 	}
 	retrieveStateRaw, retrieveStateExists := util.ReadFileSafe(target.retrieveStash)
-	if util.HasJSONCComments(raw) {
-		return false, file
-	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -858,7 +855,7 @@ func configureOpenCodeTransportPluginIn(target openCodeTransportTarget) (changed
 	if _, ok := cfg.Get("$schema"); !ok {
 		cfg.Set("$schema", "https://opencode.ai/config.json")
 	}
-	if err := util.WriteFile(file, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(file, raw, cfg); err != nil {
 		_ = restoreOpenCodeRetrieveStateAt(target.retrieveStash, retrieveStateRaw, retrieveStateExists)
 		return false, file
 	}
@@ -898,7 +895,7 @@ func openCodeRemoveRetrieveSuppression(cfg *util.OrderedMap) {
 func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 	file := target.file
 	raw, ok := util.ReadFileSafe(file)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -944,7 +941,7 @@ func removeOpenCodeTransportPluginIn(target openCodeTransportTarget) bool {
 			cfg.Set("plugin", next)
 		}
 	}
-	if err := util.WriteFile(file, util.StringifyJSON(cfg)); err != nil {
+	if err := util.WriteJSONC(file, raw, cfg); err != nil {
 		return false
 	}
 	if hasRetrieveState {
@@ -1039,7 +1036,7 @@ func openCodeTransportPluginWired() bool {
 
 func openCodeTransportPluginFoundIn(target openCodeTransportTarget, match func(openCodeTransportTarget, any) bool) bool {
 	raw, ok := util.ReadFileSafe(target.file)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
@@ -1078,7 +1075,7 @@ func openCodeRetrieveToolDisabled() bool {
 
 func openCodeRetrieveToolDisabledIn(target openCodeTransportTarget) bool {
 	raw, ok := util.ReadFileSafe(target.file)
-	if !ok || util.HasJSONCComments(raw) {
+	if !ok {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)

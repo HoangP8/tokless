@@ -674,7 +674,9 @@ func TestConfigureGrokMcpRejectsHeadroom(t *testing.T) {
 func TestGrokContextModeMcpHasChecksOnlyContextModeBlock(t *testing.T) {
 	setGrokTestHome(t)
 	if err := util.WriteFile(grokConfigFile(), `[mcp_servers.context-mode]
-command = "other"
+command = "tokless"
+args = ["run-mcp", "--context-mode", "context-mode"]
+enabled = false
 # command = "tokless"
 # args = ["run-mcp", "--context-mode", "context-mode"]
 
@@ -703,7 +705,9 @@ func TestGrokCodegraphMcpHasChecksOnlyCodegraphBlock(t *testing.T) {
 # command = "tokless"
 # args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
 [mcp_servers.codegraph]
-command = "other"
+command = "tokless"
+args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
+enabled = false
 
 [mcp_servers.unrelated]
 command = "tokless"
@@ -732,7 +736,8 @@ func TestConfigureGrokMcpEnablesOnlyTargetServer(t *testing.T) {
 unrelated = "keep"
 
 [mcp_servers.codegraph]
-command = "wrong"
+command = "tokless"
+args = ["run-mcp", "--agent", "grok", "codegraph", "serve", "--mcp"]
 enabled = false
 
 [mcp_servers.other]
@@ -864,6 +869,37 @@ func TestGrokCodegraphSessionHookInstallHas(t *testing.T) {
 	RemoveGrokCodegraphSessionHook()
 	if HasGrokCodegraphSessionHook() {
 		t.Fatal("HasGrokCodegraphSessionHook = true after removal")
+	}
+}
+
+// Hooks written before quotePersisted hold the raw path. They are still ours;
+// the resync gate must keep treating them as wired so update rewrites them.
+func TestGrokHooksLegacyUnquotedPathOwned(t *testing.T) {
+	setGrokTestHome(t)
+	util.PinToklessPersisted("/opt/work(2)/tokless")
+	defer util.PinToklessPersisted("")
+
+	rtk := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/opt/work(2)/tokless rtk-hook grok","timeout":10}]}]}}` + "\n"
+	if err := util.WriteFile(grokRtkHookPath(), rtk); err != nil {
+		t.Fatal(err)
+	}
+	if !HasGrokRtkHook() {
+		t.Fatal("legacy rtk hook not treated as owned")
+	}
+	session := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/opt/work(2)/tokless grok-hook session-start","timeout":120}]}]}}` + "\n"
+	if err := util.WriteFile(grokCodegraphSessionHookPath(), session); err != nil {
+		t.Fatal(err)
+	}
+	if !HasGrokCodegraphSessionHook() {
+		t.Fatal("legacy session hook not treated as owned")
+	}
+
+	foreign := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/usr/bin/other rtk-hook grok","timeout":10}]}]}}` + "\n"
+	if err := util.WriteFile(grokRtkHookPath(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	if HasGrokRtkHook() {
+		t.Fatal("foreign rtk hook treated as owned")
 	}
 }
 

@@ -106,16 +106,6 @@ func TestClaudeAllowPreservesUserEntries(t *testing.T) {
 	}
 }
 
-func TestExpectedMcpCommand(t *testing.T) {
-	if !expectedMcpCommand("amp", "codegraph", []string{"/x/tokless.exe", "run-mcp", "--agent", "amp", "/x/codegraph", "serve", "--mcp"}) {
-		t.Fatal("owned shape rejected")
-	}
-	if expectedMcpCommand("amp", "codegraph", []string{"/x/tokless", "run-mcp", "--agent", "claude", "/x/codegraph", "serve", "--mcp"}) {
-		t.Fatal("other agent accepted")
-	}
-	_ = util.Home
-}
-
 func TestOpenCodeMcpForeignEntryRefusedWithError(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
