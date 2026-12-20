@@ -1042,7 +1042,7 @@ func projectmemRuleFileWired(agent string) bool {
 	if agent == "cursor" {
 		return agents.CursorMcpHas("projectmem")
 	}
-	return HasOwner(agent, "projectmem")
+	return HasOwnerSection(agent, "projectmem")
 }
 
 // projectmemGitExclude adds rel to .git/info/exclude when missing.
@@ -1076,12 +1076,12 @@ func claudeProjectmemHookOwned(command string) bool {
 }
 
 // claudeProjectmemSessionStart returns ~/.claude/settings.json SessionStart groups minus our hook, plus the parsed config.
-func claudeProjectmemSessionStart() (*util.OrderedMap, *util.OrderedMap, []any, bool, bool) {
+func claudeProjectmemSessionStart() (string, *util.OrderedMap, *util.OrderedMap, []any, bool, bool) {
 	raw, _ := util.ReadFileSafe(util.ClaudeCodePaths().Settings)
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
-			return nil, nil, nil, false, false
+			return "", nil, nil, nil, false, false
 		}
 		cfg = util.NewOrderedMap()
 	}
@@ -1089,7 +1089,7 @@ func claudeProjectmemSessionStart() (*util.OrderedMap, *util.OrderedMap, []any, 
 	hm, ok := hooks.(*util.OrderedMap)
 	if !ok {
 		if hooks != nil {
-			return nil, nil, nil, false, false
+			return "", nil, nil, nil, false, false
 		}
 		hm = util.NewOrderedMap()
 	}
@@ -1116,11 +1116,11 @@ func claudeProjectmemSessionStart() (*util.OrderedMap, *util.OrderedMap, []any, 
 		}
 		kept = append(kept, g)
 	}
-	return cfg, hm, kept, found, true
+	return raw, cfg, hm, kept, found, true
 }
 
 func installClaudeProjectmemHook() bool {
-	cfg, hm, kept, _, ok := claudeProjectmemSessionStart()
+	raw, cfg, hm, kept, _, ok := claudeProjectmemSessionStart()
 	if !ok {
 		return false
 	}
@@ -1136,16 +1136,16 @@ func installClaudeProjectmemHook() bool {
 	group.Set("hooks", []any{hook})
 	hm.Set("SessionStart", append(kept, group))
 	cfg.Set("hooks", hm)
-	return util.WriteFile(util.ClaudeCodePaths().Settings, util.StringifyJSON(cfg)) == nil && hasClaudeProjectmemHook()
+	return util.WriteJSONC(util.ClaudeCodePaths().Settings, raw, cfg) == nil && hasClaudeProjectmemHook()
 }
 
 func hasClaudeProjectmemHook() bool {
-	_, _, _, found, ok := claudeProjectmemSessionStart()
+	_, _, _, _, found, ok := claudeProjectmemSessionStart()
 	return ok && found
 }
 
 func removeClaudeProjectmemHook() {
-	cfg, hm, kept, found, ok := claudeProjectmemSessionStart()
+	raw, cfg, hm, kept, found, ok := claudeProjectmemSessionStart()
 	if !ok || !found {
 		return
 	}
@@ -1159,7 +1159,7 @@ func removeClaudeProjectmemHook() {
 	} else {
 		cfg.Set("hooks", hm)
 	}
-	_ = util.WriteFile(util.ClaudeCodePaths().Settings, util.StringifyJSON(cfg))
+	_ = util.WriteJSONC(util.ClaudeCodePaths().Settings, raw, cfg)
 }
 
 // projectmemInstallSessionPush wires the session-start channel; Grok, Cline, Cursor load rule files instead.
@@ -1295,6 +1295,7 @@ var projectmem = &core.ToolManifest{
 	WireFor:      map[string]core.AgentFn{},
 	UnwireFor:    map[string]core.AgentFn{},
 	VerifyFor:    map[string]core.VerifyFn{},
+	OwnedFor:     mcpOwnedFor("projectmem"),
 	WiredAnyFor:  map[string]core.VerifyFn{},
 }
 

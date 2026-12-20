@@ -60,9 +60,12 @@ func loadCache() (*cacheShape, bool) {
 	return &obj, fresh
 }
 
+// VersionCacheReadOnly makes saveCache a no-op for doctor and --dry-run.
+var VersionCacheReadOnly bool
+
 func saveCache(m map[string]VersionInfo) {
 	p := cachePath()
-	if p == "" {
+	if p == "" || VersionCacheReadOnly {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
