@@ -88,7 +88,7 @@ func updateAmpRtkPermissions(remove bool, commands []string, commandListAvailabl
 	changed := !ampPermissionsEqual(permissions, next)
 	if changed {
 		cfg.Set(permissionsKey, next)
-		if util.WriteFile(f, util.StringifyJSON(cfg)) != nil {
+		if util.WriteJSONC(f, raw, cfg) != nil {
 			return false
 		}
 	}
