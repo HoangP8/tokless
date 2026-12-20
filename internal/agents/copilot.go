@@ -157,8 +157,19 @@ func RemoveCopilotRtkHook() {
 	_ = RemoveCopilotRtkHookSafe()
 }
 
+// RemoveCopilotRtkHookSafe removes the CLI hook and, only when an owned
+// tokless hook was actually removed, the rtk command approval. The approval
+// shape matches Copilot's own saved approvals, so an approval left without
+// a tokless hook is treated as the user's and preserved.
 func RemoveCopilotRtkHookSafe() error {
-	return removeOwnedCopilotHook(copilotHooksFile("tokless-rtk.json"), "rtk-hook copilot")
+	owned := HasCopilotRtkHook()
+	if err := removeOwnedCopilotHook(copilotHooksFile("tokless-rtk.json"), "rtk-hook copilot"); err != nil {
+		return err
+	}
+	if !owned {
+		return nil
+	}
+	return RemoveCopilotRtkCommandApprovalSafe()
 }
 
 // InstallCopilotIdeRtkHook writes .github/hooks/tokless-rtk.json for VS Code IDE.
@@ -271,6 +282,100 @@ func EnsureCopilotRtkCommandApprovalSafe() error {
 		return err
 	}
 	return writeCopilotFile(path, content)
+}
+
+// RemoveCopilotRtkCommandApproval drops the approval
+// EnsureCopilotRtkCommandApproval added, from every location.
+func RemoveCopilotRtkCommandApproval() {
+	_ = RemoveCopilotRtkCommandApprovalSafe()
+}
+
+// RemoveCopilotRtkCommandApprovalSafe removes only the exact managed entry
+// {kind:"commands", commandIdentifiers:["rtk"]}. An approval the user
+// expanded (extra identifiers or keys) is theirs and is preserved, as are
+// all other approvals and locations. Parse or shape errors are warned about
+// and skipped: approval cleanup is secondary to removing the rtk hook and
+// must not block unwire or uninstall.
+func RemoveCopilotRtkCommandApprovalSafe() error {
+	path := copilotPermissionsFile()
+	contents, err := util.ReadFileRetry(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	raw := string(contents)
+	cfg := util.TryParseJsonc(raw)
+	if strings.TrimSpace(raw) != "" && cfg == nil {
+		util.L.Warn("Copilot permissions config is invalid; skipping rtk approval cleanup: " + path)
+		return nil
+	}
+	if cfg == nil {
+		return nil
+	}
+	locs, ok := mapChild(cfg, "locations")
+	if !ok {
+		if _, exists := cfg.Get("locations"); exists {
+			util.L.Warn("Copilot permissions config has non-object locations; skipping rtk approval cleanup: " + path)
+		}
+		return nil
+	}
+	changed := false
+	for _, key := range locs.Keys() {
+		locRaw, _ := locs.Get(key)
+		loc, ok := locRaw.(*util.OrderedMap)
+		if !ok {
+			continue
+		}
+		v, exists := loc.Get("tool_approvals")
+		if !exists {
+			continue
+		}
+		approvals, valid := v.([]any)
+		if !valid {
+			util.L.Warn("Copilot permissions config has non-array tool_approvals for " + key + "; skipping rtk approval cleanup")
+			continue
+		}
+		kept := make([]any, 0, len(approvals))
+		for _, approval := range approvals {
+			if copilotApprovalIsManagedRtk(approval) {
+				changed = true
+				continue
+			}
+			kept = append(kept, approval)
+		}
+		if len(kept) == len(approvals) {
+			continue
+		}
+		if len(kept) == 0 {
+			loc.Delete("tool_approvals")
+		} else {
+			loc.Set("tool_approvals", kept)
+		}
+	}
+	if !changed {
+		return nil
+	}
+	content, err := util.EditJSONC(raw, cfg)
+	if err != nil {
+		return err
+	}
+	return writeCopilotFile(path, content)
+}
+
+func copilotApprovalIsManagedRtk(approval any) bool {
+	m, ok := approval.(*util.OrderedMap)
+	if !ok || m.Len() != 2 {
+		return false
+	}
+	kind, _ := m.Get("kind")
+	if kind != "commands" {
+		return false
+	}
+	idsRaw, _ := m.Get("commandIdentifiers")
+	ids, ok := idsRaw.([]any)
+	return ok && len(ids) == 1 && ids[0] == "rtk"
 }
 
 func copilotApprovalsHasRtk(approvals []any) bool {

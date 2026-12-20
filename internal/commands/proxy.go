@@ -323,7 +323,7 @@ func RunProxyUp(opts InitOptions) int {
 			continue
 		}
 		if id == "copilot" {
-			agentsBefore[id] = agents.CopilotProxyWired()
+			agentsBefore[id] = agents.CopilotProxyPresent()
 		} else {
 			agentsBefore[id] = proxyAgentWired(id)
 		}
@@ -464,7 +464,7 @@ func RunProxyDown(opts InitOptions) int {
 	copilotBefore := false
 	var copilotSnapshot agents.CopilotProxySnapshot
 	if contains(proxyAgents, "copilot") {
-		copilotBefore = agents.CopilotProxyWired()
+		copilotBefore = agents.CopilotProxyPresent()
 		if copilotBefore {
 			copilotSnapshot, err = agents.SnapshotCopilotProxy()
 			if err != nil {
@@ -486,7 +486,7 @@ func RunProxyDown(opts InitOptions) int {
 	}
 	autostartBefore := complete && (proxyAutostartEnabled() || proxyAutostartConfigured())
 	restoreCopilotWiring := func() {
-		if copilotBefore && !agents.CopilotProxyWired() {
+		if copilotBefore && !agents.CopilotProxyPresent() {
 			if err := copilotSnapshot.Restore(); err != nil {
 				util.L.Sub("agent restore failed: copilot proxy: " + err.Error())
 			}
@@ -607,7 +607,7 @@ func RunProxyDown(opts InitOptions) int {
 			continue
 		}
 		if id == "copilot" {
-			if agents.CopilotProxyWired() {
+			if agents.CopilotProxyPresent() {
 				failed++
 			}
 			continue
@@ -686,7 +686,7 @@ func headroomAgentsWired() bool {
 			continue
 		}
 		if id == "copilot" {
-			if agents.CopilotProxyWired() {
+			if agents.CopilotProxyPresent() {
 				return true
 			}
 		} else if proxyAgentPresent(id) {

@@ -54,7 +54,7 @@ func ProxyAgentApplicable(id string) bool {
 		return false
 	}
 	if id == "copilot" {
-		return CopilotProxyWired() || util.Which("copilot") != ""
+		return CopilotProxyPresent() || util.Which("copilot") != ""
 	}
 	if ProxyAgentWired(id) {
 		return true
@@ -130,6 +130,8 @@ func ProxyAgentPresent(id string) bool {
 		return kiloTransportPluginPresent()
 	case id == "omp":
 		return OmpProxyPresent()
+	case id == "copilot":
+		return CopilotProxyPresent()
 	}
 	return ProxyAgentWired(id)
 }

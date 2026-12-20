@@ -138,6 +138,55 @@ func TestHeadroomWiresEverySupportedAgentIdempotently(t *testing.T) {
 	}
 }
 
+// Half-wired Copilot (CLI wired, VS Code applicable but unwired) must still
+// be seen as present and unwired through the shared proxy helpers.
+func TestHeadroomUnwireCopilotHalfWired(t *testing.T) {
+	home := setupHeadroomHome(t)
+	shimDir := filepath.Dir(util.ToklessPersistedAbs())
+	if shimDir == "." || shimDir == "" {
+		t.Fatal("unexpected tokless shim dir")
+	}
+	copilot := "copilot"
+	if util.IsWin {
+		copilot = "copilot.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(shimDir, copilot), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if util.IsWin {
+		if err := os.WriteFile(filepath.Join(shimDir, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ext := filepath.Join(home, "extensions")
+	if err := os.MkdirAll(filepath.Join(ext, "github.copilot-chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VSCODE_EXTENSIONS", ext)
+	if !agents.CopilotVSCodeProxyApplicable() {
+		t.Fatal("VS Code surface should be applicable")
+	}
+	if changed, _ := agents.ConfigureCopilotCLIProxy(); !changed {
+		t.Fatal("CLI proxy not wired")
+	}
+	if agents.CopilotProxyWired() {
+		t.Fatal("CLI-only wiring must not verify while VS Code surface applies")
+	}
+	if !agents.CopilotProxyPresent() || !agents.ProxyAgentPresent("copilot") {
+		t.Fatal("half-wired Copilot not reported present")
+	}
+	if got := headroom.WiredAnyFor["copilot"](); got == nil || !*got {
+		t.Fatalf("headroom WiredAnyFor[copilot] = %v, want true", got)
+	}
+	ok, err := headroom.UnwireFor["copilot"](core.RunOpts{})
+	if err != nil || !ok {
+		t.Fatalf("unwire half-wired Copilot = %v, %v", ok, err)
+	}
+	if agents.CopilotProxyPresent() {
+		t.Fatal("Copilot proxy wiring remains after unwire")
+	}
+}
+
 // Cursor is a manual agent: no config tokless writes, wiring
 // is a no-op, and verify always passes (nothing observable to check).
 func TestHeadroomManualAgentsAreNoOps(t *testing.T) {

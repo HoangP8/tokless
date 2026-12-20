@@ -195,8 +195,9 @@ func WireHeadroomTools() {
 			return func() *bool { return core.BoolPtr(headroomVerify(agent)) }
 		}(agent)
 	}
-	// Presence includes entries left on an older Python minor, so update resync rewrites them.
-	for _, agent := range []string{"opencode", "opencode2", "kilo"} {
+	// Presence includes entries left on an older Python minor, so update resync rewrites them,
+	// and partial Copilot wiring (one surface of two) so removal still sees it.
+	for _, agent := range []string{"opencode", "opencode2", "kilo", "copilot"} {
 		headroom.WiredAnyFor[agent] = func(agent string) core.VerifyFn {
 			return func() *bool { return core.BoolPtr(agents.ProxyAgentPresent(agent)) }
 		}(agent)
