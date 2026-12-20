@@ -74,6 +74,30 @@ func TestJSONMcpAdapterOwnership(t *testing.T) {
 	}
 }
 
+func TestJSONMcpAdapterReleaseAssetOwnership(t *testing.T) {
+	withMcpTest(t)
+	p := filepath.Join(t.TempDir(), "config.json")
+	a := jsonMcpAdapter("test", func() string { return p }, "mcpServers")
+	req := core.McpRequest{ToolID: "probe", Command: []string{"tokless", "mcp"}}
+	for _, c := range []struct {
+		command string
+		owned   bool
+	}{
+		{"/home/user/Downloads/tokless-linux-x64", true},
+		{"tokless_linux_amd64", true},
+		{"/bin/tokless-wrapper", false},
+	} {
+		raw := `{"mcpServers":{"probe":{"command":["` + c.command + `"],"args":["old"]}}}`
+		if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r := a.configure(req)
+		if r.Changed != c.owned || (r.Err == nil) != c.owned {
+			t.Fatalf("%s: owned=%v but configure gave %+v", c.command, c.owned, r)
+		}
+	}
+}
+
 // TestJSONMcpAdapterStringCommandOwnership pins the real kimi/cmd mcp.json
 // shape: command as a plain string with "enabled". Such tokless entries must
 // count as owned, otherwise every re-wire is refused as foreign (issue #0038).

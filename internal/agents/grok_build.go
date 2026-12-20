@@ -67,7 +67,7 @@ func RemoveGrokBuildProxy() bool {
 
 func removeGrokBuildProxyLocked() bool {
 	cfg := grokBuildConfigFile()
-	data, err := os.ReadFile(cfg)
+	data, err := util.ReadFileRetry(cfg)
 	if os.IsNotExist(err) {
 		return false
 	}

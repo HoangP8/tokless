@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,8 +18,9 @@ import (
 )
 
 type runtimeIssue struct {
-	kind   string
-	detail string
+	kind    string
+	detail  string
+	timeout bool
 }
 
 // probeAgentRuntime checks that wired hook/MCP commands can actually resolve
@@ -26,7 +28,7 @@ func probeAgentRuntime(agentID string) []runtimeIssue {
 	var out []runtimeIssue
 	for _, cmd := range managedHookCommands(agentID) {
 		if detail := probeHookCommand(cmd); detail != "" {
-			out = append(out, runtimeIssue{kind: "hook", detail: detail})
+			out = append(out, runtimeIssue{kind: "hook", detail: detail, timeout: strings.HasPrefix(detail, "hook timed out:")})
 		}
 	}
 	for _, file := range managedRuntimeFiles(agentID) {
@@ -105,12 +107,13 @@ func isToklessManagedHook(fields []string) bool {
 	if len(fields) < 2 {
 		return false
 	}
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(fields[0], "\\", "/")))
-	if base != "tokless" && base != "tokless.exe" {
+	if !util.IsToklessBinary(fields[0]) {
 		return false
 	}
 	switch fields[1] {
-	case "rtk-hook", "codex-perm", "agy-hook", "copilot-hook", "index":
+	// "index" is deliberately excluded: it builds/refreshes indexes in cwd,
+	// so a doctor probe must never execute it.
+	case "rtk-hook", "codex-perm", "agy-hook", "copilot-hook":
 		return true
 	default:
 		return false
@@ -118,21 +121,32 @@ func isToklessManagedHook(fields []string) bool {
 }
 
 // liveHook runs the hook with empty stdin. tokless rtk-hook exits 0 on empty input.
+// The hook may be an older tokless without the probe gate, so it runs with every
+// home and cache env var pointed at a scratch dir and cannot write the user's state.
 func liveHook(fields []string) string {
 	exe, err := lookExe(fields[0])
 	if err != "" {
 		return "hook not runnable: " + shortPath(fields[0])
 	}
+	scratch, mkErr := os.MkdirTemp("", "tokless-probe-")
+	if mkErr != nil {
+		return "hook probe skipped: " + mkErr.Error()
+	}
+	defer os.RemoveAll(scratch)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, fields[1:]...)
+	cmd.Env = append(os.Environ(), "TOKLESS_DOCTOR_PROBE=1")
+	for _, k := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		cmd.Env = append(cmd.Env, k+"="+scratch)
+	}
 	cmd.Stdin = bytes.NewReader(nil)
-	var stderr bytes.Buffer
-	cmd.Stdout = &bytes.Buffer{}
+	var stderr util.CappedBuffer
+	cmd.Stdout = io.Discard
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return ""
+			return "hook timed out: " + shortPath(fields[0])
 		}
 		msg := stderr.String() + err.Error()
 		if isSpawnFail(err, msg) {
@@ -179,8 +193,7 @@ func probeMcpSpawn(command string, args []string) string {
 }
 
 func unwrapRunMcp(command string, args []string) (string, []string) {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(command, "\\", "/")))
-	if base != "tokless" && base != "tokless.exe" {
+	if !util.IsToklessBinary(command) {
 		return command, args
 	}
 	if len(args) == 0 || args[0] != "run-mcp" {
@@ -230,7 +243,7 @@ func liveCmdBatchVersion(comspec, batch string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, comspec, "/c", batch, "--version")
-	out, err := cmd.CombinedOutput()
+	out, err := util.CappedCombinedOutput(cmd)
 	text := string(out)
 	if err != nil {
 		if strings.Contains(text, "is not recognized") || strings.Contains(err.Error(), "is not recognized") {
@@ -250,7 +263,7 @@ func liveCodegraphVersion(exe string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
-	out, err := cmd.CombinedOutput()
+	out, err := util.CappedCombinedOutput(cmd)
 	if err != nil && isSpawnFail(err, string(out)) {
 		return "mcp not runnable: " + shortPath(exe)
 	}
@@ -490,9 +503,8 @@ func extractClineHookCommand(raw string) string {
 		if strings.HasPrefix(line, "exec ") {
 			if i := strings.Index(line, " rtk-hook cline"); i >= 0 {
 				exe := strings.TrimSpace(line[len("exec "):i])
-				exe = strings.Trim(exe, "'\"")
-				if exe != "" {
-					return exe + " rtk-hook cline"
+				if parts := util.SplitCommand(exe); len(parts) == 1 {
+					return util.PersistedToklessCommand(parts[0]) + " rtk-hook cline"
 				}
 			}
 		}
@@ -557,8 +569,7 @@ func managedMcpSpawns(agentID string) []util.McpSpawn {
 
 // isManagedClineMcpSpawn reports whether the spawn is the tokless-owned Cline server.
 func isManagedClineMcpSpawn(toolID string, spawn util.McpSpawn) bool {
-	base := strings.ToLower(filepath.Base(strings.ReplaceAll(spawn.Command, "\\", "/")))
-	if base != "tokless" && base != "tokless.exe" || len(spawn.Args) < 3 || spawn.Args[0] != "run-mcp" {
+	if !util.IsToklessBinary(spawn.Command) || len(spawn.Args) < 3 || spawn.Args[0] != "run-mcp" {
 		return false
 	}
 	switch toolID {

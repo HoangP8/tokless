@@ -135,6 +135,17 @@ func headroomVersionProbe() error {
 	return nil
 }
 
+// Usable reports whether the installed headroom meets the minimum version and runs.
+func Usable() bool {
+	if !util.HeadroomInstalled() {
+		return false
+	}
+	if v := util.HeadroomMetadataVersion(); v != nil {
+		return util.SemverGte(*v, util.HeadroomMinVersion)
+	}
+	return headroomVersionProbe() == nil
+}
+
 func EnsureInstalled(opts core.RunOpts) (bool, error) {
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		return true, nil

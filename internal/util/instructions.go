@@ -1,7 +1,7 @@
 package util
 
 import (
-	_ "embed"
+	"embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,14 +94,41 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 			}
 			continue
 		}
-		if _, err := os.Stat(path); err == nil {
+		// Existing rule or symlink, dangling included: never write through it.
+		if _, err := os.Lstat(path); err == nil {
 			continue
 		}
-		if err := os.WriteFile(path, []byte(CursorProjectRuleContent(spec)), 0o644); err != nil {
+		if err := createCursorRuleFile(path, CursorProjectRuleContent(spec)); err != nil {
+			if os.IsExist(err) {
+				// Appeared after the check above (or a symlink was
+				// planted): never overwrite, never follow.
+				continue
+			}
 			return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
 		}
 	}
 	return true, nil
+}
+
+// createCursorRuleFile creates path with content, failing with an IsExist
+// error if anything already sits at path. O_EXCL does not follow a symlink
+// planted at path, dangling included. A write error removes the partial
+// file; a crash mid-write does not, and later runs skip that rule.
+func createCursorRuleFile(path, content string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 var legacySectionsByOwner = map[string][]string{
@@ -143,12 +170,41 @@ func instructionIndexSection() string {
 	return body[:idx]
 }
 
+// ManagedSectionText returns the exact rendered section for an owner.
+func ManagedSectionText(owner string) string {
+	return instructionSection(owner)
+}
+
+// instructionsHistory holds each distinct agent_instructions.md a release shipped.
+//
+//go:embed instructions_history/*.md
+var instructionsHistory embed.FS
+
+// ManagedSectionTexts returns the current section text for owner, then every
+// distinct text a released version wrote, so older blocks still match exactly.
+func ManagedSectionTexts(owner string) []string {
+	out := []string{instructionSection(owner)}
+	entries, _ := instructionsHistory.ReadDir("instructions_history")
+	for _, e := range entries {
+		raw, _ := instructionsHistory.ReadFile("instructions_history/" + e.Name())
+		if s := sectionIn(string(raw), owner); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func instructionSection(owner string) string {
+	return sectionIn(agentInstructionsTemplate, owner)
+}
+
+// sectionIn extracts owner's section from one agent_instructions.md text.
+func sectionIn(template, owner string) string {
 	marker := SectionsByOwner[owner]
 	if marker == "" {
 		return ""
 	}
-	body := strings.TrimRight(normalizedAgentInstructions(), "\n")
+	body := strings.TrimRight(strings.ReplaceAll(template, "\r\n", "\n"), "\n")
 	start := strings.Index(body, marker)
 	if start < 0 {
 		return ""
