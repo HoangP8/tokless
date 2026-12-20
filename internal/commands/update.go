@@ -186,7 +186,9 @@ func RunUpdate(opts InitOptions) int {
 		refreshWiring()
 		toolsPkg.ConfigureInstructionConflicts(true)
 		repaired := resyncStaleWiring(scope, changed)
-		resyncInstructionWiring(opts.Tools...)
+		if resyncInstructionWiring(opts.Tools...) {
+			repaired = true
+		}
 		toolsPkg.ConfigureInstructionConflicts(false)
 		if !scoped {
 			agents.PiUpdatePackages()
@@ -397,9 +399,9 @@ func staleWiring(tool *core.ToolManifest, agentID string) bool {
 func resyncWiringOpts(tools []*core.ToolManifest, ro core.RunOpts, staleOnly bool) ([]string, map[string]error) {
 	errs := map[string]error{}
 	var rewritten []string
-	agents := core.ListAgents()
+	list := core.ListAgents()
 	for _, tool := range tools {
-		for _, agent := range agents {
+		for _, agent := range list {
 			wire, ok := tool.WireFor[agent.ID]
 			if !ok {
 				continue
@@ -458,7 +460,7 @@ func removeString(ss []string, s string) []string {
 }
 
 // resyncInstructionWiring refreshes already-wired static instructions on update.
-func resyncInstructionWiring(ids ...string) {
+func resyncInstructionWiring(ids ...string) bool {
 	var tools []*core.ToolManifest
 	for _, tool := range core.ListTools() {
 		if tool.InstructionOnly && (len(ids) == 0 || contains(ids, tool.ID)) {
@@ -466,6 +468,14 @@ func resyncInstructionWiring(ids ...string) {
 		}
 	}
 	resyncWiring(tools)
+	if len(ids) > 0 || !agents.HasCursorProjectRulesHookOwned() || agents.HasCursorProjectRulesHook() {
+		return false
+	}
+	if agents.InstallCursorProjectRulesHook() {
+		return true
+	}
+	util.L.Warn("cursor project-rules hook repair failed")
+	return false
 }
 
 func openCodeResyncNote(pin, hide, migrate bool) string {

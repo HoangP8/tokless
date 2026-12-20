@@ -452,25 +452,35 @@ func agentPathIsCopilotProject(path string) bool {
 	return filepath.HasPrefix(clean, root+string(os.PathSeparator))
 }
 
-// stripIndexPreamble drops overview when last owner is removed.
+// stripIndexPreamble drops the exact managed overview suffix when the last
+// owner is removed. User text is never matched by keywords.
 func stripIndexPreamble(head []string) []string {
-	for i, line := range head {
-		trimmed := strings.TrimSpace(line)
-		if (trimmed == "# Agent Instructions" || trimmed == "# Agent Operating System" || trimmed == "## Index" || trimmed == "## Index →") && isToklessIndexPreamble(head[i:]) {
-			return head[:i]
+	end := len(head)
+	for end > 0 && strings.TrimSpace(head[end-1]) == "" {
+		end--
+	}
+	trimmed := head[:end]
+	for _, preamble := range util.ManagedIndexPreambles() {
+		lines := strings.Split(strings.ReplaceAll(preamble, "\r", ""), "\n")
+		for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+			lines = lines[:len(lines)-1]
+		}
+		if len(lines) == 0 || len(trimmed) < len(lines) {
+			continue
+		}
+		start := len(trimmed) - len(lines)
+		match := true
+		for i, want := range lines {
+			if strings.TrimRight(trimmed[start+i], " \t\r") != strings.TrimRight(want, " \t\r") {
+				match = false
+				break
+			}
+		}
+		if match {
+			return trimmed[:start]
 		}
 	}
 	return head
-}
-
-func isToklessIndexPreamble(lines []string) bool {
-	body := strings.Join(lines, "\n")
-	return strings.Contains(body, "Principles —") ||
-		strings.Contains(body, "Response Style") ||
-		strings.Contains(body, "Code Index") ||
-		strings.Contains(body, "- **Principles**") ||
-		strings.Contains(body, "- **Response Style") ||
-		strings.Contains(body, "- **Code Index")
 }
 
 func writeOwnerAtPath(path, owner string) {

@@ -17,6 +17,18 @@ func TestDoctorDoesNotLiveProbeIndexHook(t *testing.T) {
 	if !isToklessManagedHook([]string{"tokless", "rtk-hook", "claude"}) {
 		t.Fatal("rtk-hook should stay live-probeable")
 	}
+	for _, cmd := range [][]string{
+		{"tokless", "agy-hook", "codegraph-index"},
+		{"tokless", "copilot-hook", "codegraph-index"},
+		{"tokless", "copilot-hook", "codegraph-index", "--vscode"},
+	} {
+		if !isToklessManagedHook(cmd) {
+			t.Fatalf("%v must stay managed so resolvability is checked", cmd)
+		}
+		if isLiveProbeHook(cmd) {
+			t.Fatalf("%v must not be live-probed by doctor", cmd)
+		}
+	}
 }
 
 func TestAgentTreeRowWarnsWhenUnwired(t *testing.T) {

@@ -162,12 +162,43 @@ func SectionMarkers(owner string) []string {
 var agentInstructionsTemplate string
 
 func instructionIndexSection() string {
-	body := strings.TrimRight(normalizedAgentInstructions(), "\n")
+	return instructionPreambleIn(agentInstructionsTemplate)
+}
+
+func instructionPreambleIn(template string) string {
+	body := strings.TrimRight(strings.ReplaceAll(template, "\r\n", "\n"), "\n")
 	idx := strings.Index(body, "\n## ")
 	if idx < 0 {
 		return body
 	}
 	return body[:idx]
+}
+
+// legacyV03IndexPreamble is the overview text shipped before the skills/tools split.
+const legacyV03IndexPreamble = `# Agent Instructions
+
+Apply on every coding task:
+
+- **Principles** — think, simplify, edit surgically, verify.
+- **Response Style (caveman)** — terse prose, full technical accuracy.
+- **Build Discipline (ponytail)** — reuse first, write only what must exist.
+- **Code Index (codegraph)** — one call for structure, flows, dependencies.
+- **Context Tools (context-mode)** — keep raw bytes out, derive answers in-sandbox.`
+
+// ManagedIndexPreambles returns every exact overview preamble tokless has written.
+func ManagedIndexPreambles() []string {
+	out := []string{instructionIndexSection()}
+	entries, _ := instructionsHistory.ReadDir("instructions_history")
+	for _, e := range entries {
+		raw, _ := instructionsHistory.ReadFile("instructions_history/" + e.Name())
+		if s := instructionPreambleIn(string(raw)); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if !slices.Contains(out, legacyV03IndexPreamble) {
+		out = append(out, legacyV03IndexPreamble)
+	}
+	return out
 }
 
 // ManagedSectionText returns the exact rendered section for an owner.
