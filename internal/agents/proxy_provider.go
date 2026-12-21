@@ -107,6 +107,36 @@ func proxyRouteStashLock() string {
 	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.stash.lock")
 }
 
+var proxyStashLockTimeout = 30 * time.Second
+
+var proxyStashLockAbandonedAfter = 5 * time.Minute
+
+func tryTakeOverProxyStashLock(path, expectedContent string) bool {
+	if expectedContent != "" {
+		content, err := os.ReadFile(path)
+		if err != nil || string(content) != expectedContent {
+			return false
+		}
+	}
+	stale := fmt.Sprintf("%s.stale.%d", path, time.Now().UnixNano())
+	if os.Rename(path, stale) != nil {
+		return false
+	}
+	if expectedContent != "" {
+		content, err := os.ReadFile(stale)
+		if err != nil || string(content) != expectedContent {
+			if _, serr := os.Stat(path); os.IsNotExist(serr) {
+				_ = os.Rename(stale, path)
+			} else {
+				_ = os.Remove(stale)
+			}
+			return false
+		}
+	}
+	_ = os.Remove(stale)
+	return true
+}
+
 // withProxyRouteStashLock runs fn with an exclusive advisory lock held for the
 // duration of the call.
 func withProxyRouteStashLock(fn func() error) error {
@@ -115,6 +145,13 @@ func withProxyRouteStashLock(fn func() error) error {
 	}
 	path := proxyRouteStashLock()
 	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	started := time.Now()
+	timedOut := func() (error, bool) {
+		if proxyStashLockTimeout > 0 && time.Since(started) >= proxyStashLockTimeout {
+			return fmt.Errorf("timed out after %s waiting for proxy route stash lock %s (held by another process; if no tokless process is running, remove the lock file)", proxyStashLockTimeout, path), true
+		}
+		return nil, false
+	}
 	for {
 		f, err := util.CreateLockFile(path)
 		if err == nil {
@@ -138,6 +175,9 @@ func withProxyRouteStashLock(fn func() error) error {
 		}
 		st, serr := os.Stat(path)
 		if serr != nil {
+			if err, ok := timedOut(); ok {
+				return err
+			}
 			continue
 		}
 		if time.Since(st.ModTime()) > 10*time.Second {
@@ -145,6 +185,9 @@ func withProxyRouteStashLock(fn func() error) error {
 			parts := strings.SplitN(strings.TrimSpace(string(content)), "-", 2)
 			pid, perr := strconv.Atoi(parts[0])
 			if rerr == nil && perr == nil && pid > 0 && pid == os.Getpid() {
+				if err, ok := timedOut(); ok {
+					return err
+				}
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
@@ -158,7 +201,14 @@ func withProxyRouteStashLock(fn func() error) error {
 					_ = util.RemoveLockFile(stale)
 					continue
 				}
+			} else if proxyStashLockAbandonedAfter > 0 && time.Since(st.ModTime()) > proxyStashLockAbandonedAfter {
+				if rerr == nil && len(content) > 0 && tryTakeOverProxyStashLock(path, string(content)) {
+					continue
+				}
 			}
+		}
+		if err, ok := timedOut(); ok {
+			return err
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

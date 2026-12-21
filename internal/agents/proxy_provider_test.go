@@ -1,9 +1,13 @@
 package agents
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -287,5 +291,163 @@ func TestRollbackBYOKRouteLeavesRecreatedRoute(t *testing.T) {
 	got, ok := util.ReadBYOKRoute("cmd:acme")
 	if !ok || got.Upstream != "https://other.example.test/v1" {
 		t.Fatalf("rollback clobbered a recreated route: %+v (exists=%v)", got, ok)
+	}
+}
+
+func TestProxyStashLockHelperProcess(t *testing.T) {
+	if os.Getenv("TOKLESS_STASH_LOCK_HELPER") != "1" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+}
+
+func startStashLockHelper(t *testing.T) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProxyStashLockHelperProcess$")
+	cmd.Env = append(os.Environ(), "TOKLESS_STASH_LOCK_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd
+}
+
+func stashLockTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride("") })
+	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.stash.lock")
+}
+
+func writeStashLock(t *testing.T, lockPath string, pid int, age time.Duration) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := fmt.Sprintf("%d-%d", pid, 12345)
+	if err := os.WriteFile(lockPath, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-age)
+	if err := os.Chtimes(lockPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func setStashLockTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := proxyStashLockTimeout
+	proxyStashLockTimeout = d
+	t.Cleanup(func() { proxyStashLockTimeout = old })
+}
+
+func TestProxyStashLockUncontended(t *testing.T) {
+	stashLockTestHome(t)
+	ran := false
+	if err := withProxyRouteStashLock(func() error { ran = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !ran {
+		t.Fatal("fn did not run under uncontended lock")
+	}
+	if _, err := os.Stat(proxyRouteStashLock()); !os.IsNotExist(err) {
+		t.Fatalf("lock file should be removed after release; stat err = %v", err)
+	}
+}
+
+func TestProxyStashLockLivePIDTimesOut(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 300*time.Millisecond)
+	child := startStashLockHelper(t)
+	token := writeStashLock(t, lockPath, child.Process.Pid, 15*time.Second)
+
+	ran := false
+	start := time.Now()
+	err := withProxyRouteStashLock(func() error { ran = true; return nil })
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error for lock held by live PID")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error should describe the timeout: %v", err)
+	}
+	if ran {
+		t.Fatal("fn must not run when lock acquisition times out")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("acquisition not bounded: elapsed = %v", elapsed)
+	}
+	content, rerr := os.ReadFile(lockPath)
+	if rerr != nil || string(content) != token {
+		t.Fatalf("live lock was disturbed: content=%q err=%v", content, rerr)
+	}
+}
+
+func TestProxyStashLockSelfPIDTimesOut(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 300*time.Millisecond)
+	token := writeStashLock(t, lockPath, os.Getpid(), 15*time.Second)
+
+	ran := false
+	start := time.Now()
+	err := withProxyRouteStashLock(func() error { ran = true; return nil })
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error for self-PID lock, got %v", err)
+	}
+	if ran {
+		t.Fatal("fn must not run when lock acquisition times out")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("acquisition not bounded: elapsed = %v", elapsed)
+	}
+	content, rerr := os.ReadFile(lockPath)
+	if rerr != nil || string(content) != token {
+		t.Fatalf("lock was disturbed: content=%q err=%v", content, rerr)
+	}
+}
+
+func TestProxyStashLockDeadPIDTakenOver(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 5*time.Second)
+	dead := exec.Command(os.Args[0], "-test.run=^TestProxyStashLockHelperProcess$")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	deadPID := dead.Process.Pid
+	if proxyProcessAlive(deadPID) {
+		t.Skipf("exited child PID %d unexpectedly still alive (recycled?)", deadPID)
+	}
+	writeStashLock(t, lockPath, deadPID, 15*time.Second)
+
+	ran := false
+	if err := withProxyRouteStashLock(func() error { ran = true; return nil }); err != nil {
+		t.Fatalf("dead-owner lock should be taken over: %v", err)
+	}
+	if !ran {
+		t.Fatal("fn did not run after stale takeover")
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("lock file should be removed after release; stat err = %v", err)
+	}
+}
+
+func TestProxyStashLockAbandonedLivePIDTakenOver(t *testing.T) {
+	lockPath := stashLockTestHome(t)
+	setStashLockTimeout(t, 5*time.Second)
+	child := startStashLockHelper(t)
+	writeStashLock(t, lockPath, child.Process.Pid, proxyStashLockAbandonedAfter+time.Minute)
+
+	ran := false
+	if err := withProxyRouteStashLock(func() error { ran = true; return nil }); err != nil {
+		t.Fatalf("abandoned lock should be taken over: %v", err)
+	}
+	if !ran {
+		t.Fatal("fn did not run after abandoned-lock takeover")
 	}
 }
