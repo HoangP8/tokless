@@ -14,6 +14,10 @@ import (
 
 const antigravityShimMarker = "# tokless:antigravity-launcher"
 
+// antigravityShimEnsureTimeout bounds the shim's __proxy-ensure call: a wedged
+// proxy start must not hang every agy launch indefinitely.
+const antigravityShimEnsureTimeout = 30
+
 type antigravityShimState struct {
 	Bin        string `json:"bin"`
 	Real       string `json:"real"`
@@ -129,7 +133,7 @@ func renderAntigravityShim() string {
 			"set \"REAL=" + util.BatchEscape(antigravityRealBinFile()) + "\"\r\n" +
 			"set \"TOKLESS=" + util.BatchEscape(util.ToklessAbsStrict()) + "\"\r\n" +
 			"set \"URL=" + u + "\"\r\n" +
-			"\"%TOKLESS%\" __proxy-ensure >nul 2>&1\r\n" +
+			"powershell -NoProfile -Command \"$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $env:TOKLESS; $psi.Arguments = '__proxy-ensure'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); if (-not $p.WaitForExit(" + fmt.Sprint(antigravityShimEnsureTimeout*1000) + ")) { $p.Kill(); exit 1 }; exit $p.ExitCode\" >nul 2>&1\r\n" +
 			"if errorlevel 1 (\r\n" +
 			"  echo agy: Headroom proxy unavailable; run tokless proxy up --agents antigravity 1>&2\r\n" +
 			"  exit /b 1\r\n" +
@@ -139,12 +143,22 @@ func renderAntigravityShim() string {
 			"\"%REAL%\" %*\r\n" +
 			"exit /b %errorlevel%\r\n"
 	}
+	timeout := fmt.Sprint(antigravityShimEnsureTimeout)
 	return "#!/bin/sh\n" +
 		antigravityShimMarker + "\n" +
 		"REAL=" + util.ShQuote(antigravityRealBinFile()) + "\n" +
 		"TOKLESS=" + util.ShQuote(util.ToklessAbsStrict()) + "\n" +
 		"URL=" + util.ShQuote(u) + "\n" +
-		"if ! \"$TOKLESS\" __proxy-ensure >/dev/null 2>&1; then\n" +
+		"ensure_proxy() {\n" +
+		"  if command -v timeout >/dev/null 2>&1; then\n" +
+		"    timeout " + timeout + " \"$TOKLESS\" __proxy-ensure\n" +
+		"  elif command -v gtimeout >/dev/null 2>&1; then\n" +
+		"    gtimeout " + timeout + " \"$TOKLESS\" __proxy-ensure\n" +
+		"  else\n" +
+		"    \"$TOKLESS\" __proxy-ensure\n" +
+		"  fi\n" +
+		"}\n" +
+		"if ! ensure_proxy >/dev/null 2>&1; then\n" +
 		"  echo 'agy: Headroom proxy unavailable; run tokless proxy up --agents antigravity' >&2\n" +
 		"  exit 1\n" +
 		"fi\n" +
@@ -293,10 +307,26 @@ func removeAntigravityShim() bool {
 	}
 	if util.IsWin {
 		raw, exists := util.ReadFileSafe(bin)
-		if !exists || !looksLikeAntigravityShim(raw) || !util.Exists(real) {
-			return false
-		}
-		if util.Exists(vendor) || removeFileRetry(bin) != nil || removeAntigravityShimRename(real, vendor) != nil {
+		if exists {
+			if !looksLikeAntigravityShim(raw) {
+				return false
+			}
+			// Restore the real binary before deleting the launcher: a failed
+			// rename then leaves a working shim in place and a retry can
+			// finish, instead of bricking agy with no runnable binary.
+			if util.Exists(real) {
+				if util.Exists(vendor) || removeAntigravityShimRename(real, vendor) != nil {
+					return false
+				}
+			} else if !util.Exists(vendor) {
+				return false
+			}
+			if removeFileRetry(bin) != nil {
+				return false
+			}
+		} else if util.Exists(real) || !util.Exists(vendor) {
+			// Launcher already gone: only finish when the real binary was
+			// already restored by an earlier partial removal.
 			return false
 		}
 	} else {

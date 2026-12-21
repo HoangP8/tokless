@@ -80,7 +80,8 @@ func antigravityIDECompatible() bool {
 		return !antigravityIDEApplicable()
 	}
 	value, exists := cfg.Get(antigravityIDEEndpointKey)
-	return !exists || value == "" || value == antigravityURL()
+	text, _ := value.(string)
+	return !exists || value == "" || antigravityOwnedURL(text)
 }
 
 func antigravityIDEApplicable() bool {
@@ -97,8 +98,21 @@ func configureAntigravityIDE() (bool, error) {
 		return false, os.ErrInvalid
 	}
 	old, had := cfg.Get(antigravityIDEEndpointKey)
-	if had && old != "" && old != antigravityURL() {
+	oldText, _ := old.(string)
+	if had && old != "" && !antigravityOwnedURL(oldText) {
 		return false, os.ErrExist
+	}
+	if had && old != antigravityURL() {
+		// Stale tokless endpoint from before a proxy port change, with the
+		// ownership state intact: migrate the endpoint in place and keep the
+		// recorded pre-tokless value untouched.
+		if _, hasState := readAntigravityIDEState(); hasState {
+			cfg.Set(antigravityIDEEndpointKey, antigravityURL())
+			if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 	}
 	if AntigravityIDEProxyWired() {
 		return false, nil
@@ -146,7 +160,8 @@ func removeAntigravityIDE() bool {
 	}
 	cfg := util.TryParseJsonc(raw)
 	current, has := cfg.Get(antigravityIDEEndpointKey)
-	if !has || current != antigravityURL() {
+	currentText, _ := current.(string)
+	if !has || !antigravityOwnedURL(currentText) {
 		return false
 	}
 	if state.HadValue {
