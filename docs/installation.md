@@ -18,7 +18,16 @@ Install and configure tokless for this user.
    irm https://raw.githubusercontent.com/HoangP8/tokless/main/scripts/install.ps1 | iex
    ```
 
-4. Configure selected agents explicitly:
+   Note: in a terminal, both installers finish by running bare `tokless`
+   themselves, which opens the interactive picker (tools first, then
+   agents). That picker is part of this step, not a separate install:
+   answer it with the selection collected in step 2. Tools are installed
+   before the agent picker appears, so cancelling at the agent picker
+   leaves the picked tools installed. The interactive picker pre-selects
+   no agents; non-interactive runs wire every detected agent instead.
+
+4. Configure selected agents explicitly (this re-runs init; it confirms
+   or adjusts the selection made in the installer picker):
 
    ```bash
    tokless --agents claude,opencode,codex
