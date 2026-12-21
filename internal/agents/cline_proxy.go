@@ -25,7 +25,7 @@ func clineDesiredProvider() *util.OrderedMap {
 	env := util.NewOrderedMap()
 	env.Set("provider", clineProviderType)
 	env.Set("apiKey", proxyWireKey())
-	env.Set("model", "deepseek-v4-flash")
+	env.Set("model", proxyWireModel())
 	env.Set("baseUrl", ProxyEndpointFor("cline"))
 	m := util.NewOrderedMap()
 	m.Set("settings", env)
@@ -120,16 +120,64 @@ func jsonValueEqual(a, b any) bool {
 	return string(x) == string(y)
 }
 
-func clineManagedValues(v any) bool {
+func clineSettingsOf(v any) (*util.OrderedMap, bool) {
 	m, ok := v.(*util.OrderedMap)
 	if !ok {
-		return false
+		return nil, false
 	}
 	settingsAny, present := m.Get("settings")
 	if !present {
-		return false
+		return nil, false
 	}
 	settings, ok := settingsAny.(*util.OrderedMap)
+	return settings, ok
+}
+
+// clineDesiredValues reports whether v is exactly the provider entry tokless
+// itself writes (clineDesiredProvider): every owned field — provider type,
+// proxy baseUrl, proxyWireKey() apiKey and proxyWireModel() model — must
+// match. The desired entry carries no x-headroom-base-url header, so any
+// entry bearing one is not the desired entry. Fail closed: a hand-written
+// entry that merely points at the proxy endpoint (any non-empty model, a
+// foreign apiKey) is not owned.
+func clineDesiredValues(v any) bool {
+	settings, ok := clineSettingsOf(v)
+	if !ok {
+		return false
+	}
+	for key, want := range map[string]any{
+		"provider": clineProviderType,
+		"apiKey":   proxyWireKey(),
+		"model":    proxyWireModel(),
+		"baseUrl":  ProxyEndpointFor("cline"),
+	} {
+		have, present := settings.Get(key)
+		if !present || !jsonValueEqual(have, want) {
+			return false
+		}
+	}
+	if headers, present := settings.Get("headers"); present {
+		h, ok := headers.(*util.OrderedMap)
+		if !ok {
+			return false
+		}
+		if _, exists := h.Get(headroomBaseURLHeader); exists {
+			return false
+		}
+	}
+	return true
+}
+
+// clineRoutedValues reports whether v is a user provider tokless routed in
+// place (see clineRoutedProvider): it keeps the user's own apiKey/model, so
+// those cannot be compared against the desired values. Ownership is instead
+// proven the Grok way — by tokless-owned side state: the x-headroom-base-url
+// header must be present, hold a well-formed normalized upstream, and match
+// the upstream of a BYOK route tokless registered for a reserved Cline slot.
+// A header copied into a hand-written entry, with no matching registered
+// route, proves nothing and is not managed.
+func clineRoutedValues(v any) bool {
+	settings, ok := clineSettingsOf(v)
 	if !ok {
 		return false
 	}
@@ -139,20 +187,42 @@ func clineManagedValues(v any) bool {
 			return false
 		}
 	}
-	if model, present := settings.Get("model"); !present || model == "" {
-		return false
-	}
-	if headers, present := settings.Get("headers"); present {
-		h, ok := headers.(*util.OrderedMap)
-		if !ok {
+	for _, key := range []string{"apiKey", "model"} {
+		s, ok := settingsValue(settings, key).(string)
+		if !ok || s == "" {
 			return false
 		}
-		if value, exists := h.Get(headroomBaseURLHeader); exists {
-			upstream, ok := value.(string)
-			return ok && upstream != ""
+	}
+	headers, present := settings.Get("headers")
+	if !present {
+		return false
+	}
+	h, ok := headers.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	value, exists := h.Get(headroomBaseURLHeader)
+	if !exists {
+		return false
+	}
+	upstream, ok := value.(string)
+	if !ok || upstream == "" || !isAbsoluteHTTP(upstream) ||
+		upstream != normalizedHeadroomUpstream(upstream, "openai-completions") {
+		return false
+	}
+	for _, name := range []string{clineProviderName, clineLegacyProviderName} {
+		if route, ok := util.ReadBYOKRoute("cline:" + name); ok && route.Upstream == upstream {
+			return true
 		}
 	}
-	return jsonValueEqual(settingsValue(settings, "model"), "deepseek-v4-flash")
+	return false
+}
+
+// clineManagedValues reports whether v is a tokless-owned provider entry:
+// either the exact desired entry, or a routed entry whose headroom header is
+// backed by a registered BYOK route (clineRoutedValues).
+func clineManagedValues(v any) bool {
+	return clineDesiredValues(v) || clineRoutedValues(v)
 }
 
 func settingsValue(settings *util.OrderedMap, key string) any {
@@ -355,6 +425,15 @@ func removeClineProxyLocked() bool {
 			cfg.Delete("lastUsedProvider")
 		}
 	} else {
+		// No ownership state file: fail closed. Delete only an entry that
+		// exactly matches the tokless-owned desired values
+		// (clineDesiredValues). A routed entry is never deleted here — with
+		// its state file gone there is no original provider left to restore
+		// and no proof the entry is ours — and neither is any other entry
+		// that does not strictly match the desired values.
+		if !clineDesiredValues(existing) {
+			return false
+		}
 		providers.Delete(slot)
 		if v, exists := cfg.Get("lastUsedProvider"); exists {
 			if name, ok := v.(string); ok && (name == clineProviderName || name == clineLegacyProviderName) {
