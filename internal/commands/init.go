@@ -266,6 +266,15 @@ func preWired(tool *core.ToolManifest, agentID string) bool {
 
 func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
+	if !opts.DryRun {
+		releaseLock, lockErr := acquireConfigLock()
+		if lockErr != nil {
+			util.SetQuiet(false)
+			util.L.Err("config lifecycle lock: " + lockErr.Error())
+			return 1
+		}
+		defer releaseLock()
+	}
 	agents.ProjectLocalDisabled = opts.NoProject
 	defer func() { agents.ProjectLocalDisabled = false }()
 	util.VersionCacheReadOnly = opts.DryRun

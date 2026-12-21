@@ -169,6 +169,14 @@ func runPurgeWith(ops purgeOps) int {
 }
 
 func disableImpl(opts InitOptions, removeTools bool, verb string) int {
+	if !opts.DryRun {
+		releaseLock, lockErr := acquireConfigLock()
+		if lockErr != nil {
+			util.L.Err("config lifecycle lock: " + lockErr.Error())
+			return 1
+		}
+		defer releaseLock()
+	}
 	util.L.Raw("")
 	util.L.Raw("  " + util.C.Bold(util.C.Cyan("tokless")) + util.C.Gray("  "+lower(verb)))
 

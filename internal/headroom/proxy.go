@@ -694,6 +694,19 @@ func AcquireProxyLifecycleLock() (func(), error) {
 	return acquireProxyLock(proxyLifecycleLock(), proxyNow)
 }
 
+func configLifecycleLock() string {
+	return filepath.Join(util.ToklessDataDir(), "config.lifecycle.lock")
+}
+
+// AcquireConfigLifecycleLock serializes config-mutating commands (init,
+// update, disable) against each other, using the same bounded lock
+// pattern as the proxy lifecycle lock but a separate lock file, so a
+// config command holding it can still run proxy sub-operations that
+// take the proxy lock.
+func AcquireConfigLifecycleLock() (func(), error) {
+	return acquireProxyLock(configLifecycleLock(), proxyNow)
+}
+
 func acquireProxyLock(path string, now func() time.Time) (func(), error) {
 	if err := util.EnsureDir(filepath.Dir(path)); err != nil {
 		return nil, err

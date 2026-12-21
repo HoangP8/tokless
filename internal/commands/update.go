@@ -55,6 +55,14 @@ func RunUpdate(opts InitOptions) int {
 	if !scoped {
 		MaybeSelfUpdate(opts)
 	}
+	if !opts.DryRun {
+		releaseLock, lockErr := acquireConfigLock()
+		if lockErr != nil {
+			util.L.Err("config lifecycle lock: " + lockErr.Error())
+			return 1
+		}
+		defer releaseLock()
+	}
 
 	cmdHeader("update", "refresh tools to latest")
 
