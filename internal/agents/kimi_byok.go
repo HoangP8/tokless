@@ -727,9 +727,7 @@ func removeKimiProxyLocked() bool {
 	}
 	if err := saveProxyRouteStash("kimi", remaining); err != nil {
 		_ = util.WriteFile(file, raw)
-		for _, route := range deletedRoutes {
-			_, _, _ = util.UpsertBYOKRoute(route.ID, route.Protocol, route.Upstream)
-		}
+		restoreDeletedBYOKRoutes(deletedRoutes)
 		return false
 	}
 	return true

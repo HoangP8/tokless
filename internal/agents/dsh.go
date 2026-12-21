@@ -687,9 +687,7 @@ func removeDshProxyLocked() bool {
 	}
 	if err := saveProxyRouteStash("dsh", remaining); err != nil {
 		_ = util.WriteFile(file, raw)
-		for _, route := range deletedRoutes {
-			_, _, _ = util.UpsertBYOKRoute(route.ID, route.Protocol, route.Upstream)
-		}
+		restoreDeletedBYOKRoutes(deletedRoutes)
 		return false
 	}
 	return true

@@ -328,9 +328,10 @@ func deleteBYOKRoute(agent, id string) error {
 }
 
 func restoreDeletedBYOKRoutes(routes []BYOKRoute) {
-	for _, route := range routes {
-		if _, _, err := util.UpsertBYOKRoute(route.ID, route.Protocol, route.Upstream); err != nil {
-			util.L.Err("BYOK route restore failed: " + err.Error())
-		}
+	if len(routes) == 0 {
+		return
+	}
+	if err := util.RestoreBYOKRoutes(routes); err != nil {
+		util.L.Err("BYOK route restore failed: " + err.Error())
 	}
 }

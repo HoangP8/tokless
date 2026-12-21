@@ -333,6 +333,37 @@ func byokRoutesFor(agentID string) []BYOKRoute {
 	return filtered
 }
 
+// RestoreBYOKRoutes re-adds deleted routes with their original tokens. An ID
+// that is registered again is left alone.
+func RestoreBYOKRoutes(routes []BYOKRoute) error {
+	byokRegistryLock.Lock()
+	defer byokRegistryLock.Unlock()
+	return withBYOKRegistryLock(func() error {
+		var current []BYOKRoute
+		raw, err := ReadFileRetry(byokRoutesPath())
+		if err == nil {
+			current, err = ParseBYOKRoutes(string(raw))
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		seen := make(map[string]bool, len(current))
+		for _, route := range current {
+			seen[route.ID] = true
+		}
+		for _, route := range routes {
+			if !seen[route.ID] {
+				current = append(current, route)
+			}
+		}
+		content, err := EncodeBYOKRoutes(current)
+		if err != nil {
+			return err
+		}
+		return WriteFileAtomic(byokRoutesPath(), content, 0o600)
+	})
+}
+
 // DeleteBYOKRoute removes a route from the registry by ID.
 func DeleteBYOKRoute(id string) error {
 	byokRegistryLock.Lock()
