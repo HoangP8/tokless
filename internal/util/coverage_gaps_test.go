@@ -125,7 +125,6 @@ func TestExtractTarGzTraversalAndSymlinkGuards(t *testing.T) {
 		{"../escape.txt", "evil", "", tar.TypeReg, 0o644},
 		{"sub/../../escape2.txt", "evil", "", tar.TypeReg, 0o644},
 		{"/abs.txt", "evil", "", tar.TypeReg, 0o644},
-		{"link-out", "", "../../outside", tar.TypeSymlink, 0o777},
 		{"link-in", "", "ok.txt", tar.TypeSymlink, 0o777},
 		{"suid", "x", "", tar.TypeReg, 0o7777},
 	})
@@ -150,6 +149,23 @@ func TestExtractTarGzTraversalAndSymlinkGuards(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dest, "suid")); err == nil && !IsWin && info.Mode()&os.ModeSetuid != 0 {
 		t.Fatal("setuid bit preserved from tarball")
+	}
+	// An escaping symlink is no longer skipped silently: extraction
+	// fails hard and the link is never materialised (tar link-target
+	// hardening; see tar_extract_test.go).
+	linkDest := t.TempDir()
+	linkArchive := writeTarGz(t, []struct {
+		name, body, link string
+		typ              byte
+		mode             int64
+	}{
+		{"link-out", "", "../../outside", tar.TypeSymlink, 0o777},
+	})
+	if err := ExtractTarGzFlat(linkArchive, linkDest); err == nil {
+		t.Fatal("escaping symlink: expected extraction error, got nil")
+	}
+	if _, err := os.Lstat(filepath.Join(linkDest, "link-out")); !os.IsNotExist(err) {
+		t.Fatal("escaping symlink materialised")
 	}
 	if !strings.Contains(filepath.Join(dest, "ok.txt"), dest) {
 		t.Fatal("sanity")
