@@ -3,17 +3,17 @@
   "owner": "HoangP8",
   "repo": "tokless",
   "visibility": "public",
-  "generatedAt": "2026-12-21T06:49:49.416Z",
+  "generatedAt": "2026-12-21T07:03:57.000Z",
   "stats": {
-    "total": 187,
-    "day": 123,
-    "week": 123,
-    "month": 123
+    "total": 188,
+    "day": 188,
+    "week": 188,
+    "month": 188
   },
   "partial": {
     "day": false,
-    "week": true,
-    "month": true
+    "week": false,
+    "month": false
   },
   "snapshots": {
     "windowDays": 45,
@@ -22,11 +22,21 @@
     "lastDate": "2026-12-21",
     "series": {
       "2026-12-20": 64,
-      "2026-12-21": 187
-    }
+      "2026-12-21": 188
+    },
+    "history": [
+      {
+        "at": "2026-12-21T06:49:49.416Z",
+        "total": 187
+      },
+      {
+        "at": "2026-12-21T07:03:57.000Z",
+        "total": 188
+      }
+    ]
   },
   "profile": {
-    "defaultMode": "daily",
-    "hourlyEnabled": false
+    "defaultMode": "hourly",
+    "hourlyEnabled": true
   }
 }
