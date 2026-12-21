@@ -312,22 +312,33 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 	}
 	// Latest (slow, network) is cached; installed (fast, local) is always live.
 	latest := cachedLatestFor(force, ids)
+	// Installed probes spawn (rtk --version, npm ls fallbacks): run them
+	// concurrently like the latest lookups instead of serially per tool.
 	out := map[string]VersionInfo{}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
 	for _, id := range ids {
 		ch, ok := versionChannels[id]
 		if !ok {
 			continue
 		}
-		installed := InstalledVersionFor(id)
-		present := installed != nil
-		switch id {
-		case "headroom":
-			present = HeadroomInstalled()
-		case "projectmem":
-			present = ProjectmemInstalled()
-		}
-		out[id] = VersionInfo{Installed: installed, Latest: latest[id], Channel: ch, Present: present}
+		wg.Add(1)
+		go func(id, ch string) {
+			defer wg.Done()
+			installed := InstalledVersionFor(id)
+			present := installed != nil
+			switch id {
+			case "headroom":
+				present = HeadroomInstalled()
+			case "projectmem":
+				present = ProjectmemInstalled()
+			}
+			mu.Lock()
+			out[id] = VersionInfo{Installed: installed, Latest: latest[id], Channel: ch, Present: present}
+			mu.Unlock()
+		}(id, ch)
 	}
+	wg.Wait()
 	return out
 }
 
