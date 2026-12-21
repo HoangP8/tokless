@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
@@ -1440,7 +1442,7 @@ func InstallCursorRtkHook() bool {
 	return true
 }
 
-// RemoveCursorRtkHook removes only Cursor's exact upstream RTK hook entry.
+// removeCursorRtkHook removes Cursor's upstream RTK hook entry and stale owned hooks.
 func removeCursorRtkHook(path string) bool {
 	p := path
 	raw, ok := util.ReadFileSafe(p)
@@ -1468,9 +1470,11 @@ func removeCursorRtkHook(path string) bool {
 	}
 	kept := make([]any, 0, len(entries))
 	for _, entry := range entries {
-		if !cursorRtkHookEntryMatchesFor(entry, cursorRtkHookCommandFor(cursorTargetBridge(p))) {
-			kept = append(kept, entry)
+		if cursorRtkHookEntryMatchesFor(entry, cursorRtkHookCommandFor(cursorTargetBridge(p))) ||
+			cursorOwnedRtkHookEntryMatches(entry) {
+			continue
 		}
+		kept = append(kept, entry)
 	}
 	if len(kept) == len(entries) {
 		return true
@@ -2184,8 +2188,12 @@ func cursorCLIIsCursor() bool {
 	return versionHit || helpHit
 }
 
+var cursorProbeTimeout = 5 * time.Second
+
 func cursorProbeHasCursor(bin, arg string) bool {
-	result := util.Run(bin, []string{arg}, util.RunOptions{Capture: true, Quiet: true})
+	ctx, cancel := context.WithTimeout(context.Background(), cursorProbeTimeout)
+	defer cancel()
+	result := util.Run(bin, []string{arg}, util.RunOptions{Capture: true, Quiet: true, Ctx: ctx})
 	return strings.Contains(strings.ToLower(result.Stdout+"\n"+result.Stderr), "cursor")
 }
 
