@@ -3,15 +3,15 @@
   "owner": "HoangP8",
   "repo": "tokless",
   "visibility": "public",
-  "generatedAt": "2026-12-21T14:58:30.237Z",
+  "generatedAt": "2026-12-21T15:49:32.713Z",
   "stats": {
-    "total": 257,
-    "day": 257,
-    "week": 257,
-    "month": 257
+    "total": 263,
+    "day": 76,
+    "week": 263,
+    "month": 263
   },
   "partial": {
-    "day": false,
+    "day": true,
     "week": false,
     "month": false
   },
@@ -22,7 +22,7 @@
     "lastDate": "2026-12-21",
     "series": {
       "2026-12-20": 64,
-      "2026-12-21": 257
+      "2026-12-21": 263
     },
     "history": [
       {
@@ -64,6 +64,10 @@
       {
         "at": "2026-12-21T14:58:30.237Z",
         "total": 257
+      },
+      {
+        "at": "2026-12-21T15:49:32.713Z",
+        "total": 263
       }
     ]
   },
