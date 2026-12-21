@@ -59,6 +59,9 @@ func ConfigureAmpMcp(toolID string) (bool, string, error) {
 	p := util.AmpPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
+	if util.HasJSONCComments(raw) {
+		return false, p.Config, nil
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -148,6 +151,9 @@ func removeAmpMcpSafe(toolID string) (bool, error) {
 	f := util.AmpPathsResolved().Config
 	raw, ok := util.ReadFileSafe(f)
 	if !ok {
+		return false, nil
+	}
+	if util.HasJSONCComments(raw) {
 		return false, nil
 	}
 	cfg := util.TryParseJsonc(raw)
