@@ -704,6 +704,18 @@ func removeKiloProxyLocked() bool {
 	p := util.KiloPathsResolved()
 	configRaw, configExists := util.ReadFileSafe(p.Config)
 	stashRaw, stashExists := util.ReadFileSafe(proxyRouteStashPath("kilo"))
+	// Snapshot the kilo: routes before the native remove deletes them:
+	// the rollback paths below restore config and stash, and without
+	// this the restored config would point at routes that no longer
+	// exist.
+	var kiloRoutes []BYOKRoute
+	if routes, err := util.ReadBYOKRoutes(); err == nil {
+		for _, route := range routes {
+			if strings.HasPrefix(route.ID, "kilo:") {
+				kiloRoutes = append(kiloRoutes, route)
+			}
+		}
+	}
 	legacyRemoved := removeKiloNativeLocked()
 	pluginWired := kiloTransportPluginPresent()
 	pluginRemoved := removeKiloTransportPlugin()
@@ -712,6 +724,7 @@ func removeKiloProxyLocked() bool {
 			_ = util.WriteFile(p.Config, configRaw)
 		}
 		restoreProxyRouteStashLogged("kilo", stashRaw, stashExists)
+		restoreDeletedBYOKRoutes(kiloRoutes)
 		return false
 	}
 	routeIDs := map[string]bool{}
@@ -733,6 +746,7 @@ func removeKiloProxyLocked() bool {
 				_ = util.WriteFile(p.Config, configRaw)
 			}
 			restoreProxyRouteStashLogged("kilo", stashRaw, stashExists)
+			restoreDeletedBYOKRoutes(kiloRoutes)
 			return false
 		}
 	}
