@@ -72,7 +72,12 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 	if dryRun {
 		return true, nil
 	}
-	rulesDir := filepath.Join(workspace, ".cursor", "rules")
+	// A checked-in .cursor (or rules) symlink must not redirect project
+	// writes outside the workspace.
+	rulesDir, safe := SafeProjectPath(workspace, filepath.Join(".cursor", "rules"))
+	if !safe {
+		return false, fmt.Errorf("refusing Cursor project rules through a symlinked .cursor directory")
+	}
 	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
 		return false, fmt.Errorf("create Cursor rules directory: %w", err)
 	}
