@@ -556,14 +556,26 @@ func AllowClaudeBashPattern(pattern string) {
 	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
+		if strings.TrimSpace(raw) != "" {
+			return
+		}
 		cfg = util.NewOrderedMap()
 	}
-	perms := getOrCreateMap(cfg, "permissions")
+	perms, ok := mapChild(cfg, "permissions")
+	if !ok {
+		if _, exists := cfg.Get("permissions"); exists {
+			return
+		}
+		perms = util.NewOrderedMap()
+		cfg.Set("permissions", perms)
+	}
 	var allow []any
 	if v, ok := perms.Get("allow"); ok {
-		if a, ok := v.([]any); ok {
-			allow = a
+		a, ok := v.([]any)
+		if !ok {
+			return
 		}
+		allow = a
 	}
 	for _, x := range allow {
 		if s, ok := x.(string); ok && s == pattern {
