@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,12 +28,60 @@ func antigravityEnvFile() string {
 
 func antigravityURL() string { return ProxyEndpointFor("antigravity") }
 
+type antigravityProxyState struct {
+	URL string `json:"url"`
+}
+
+func antigravityProxyStateFile() string {
+	return filepath.Join(util.ToklessDataDir(), "antigravity-proxy.json")
+}
+
+func readAntigravityProxyState() (antigravityProxyState, bool) {
+	var state antigravityProxyState
+	raw, ok := util.ReadFileSafe(antigravityProxyStateFile())
+	if !ok || json.Unmarshal([]byte(raw), &state) != nil || state.URL == "" {
+		return state, false
+	}
+	return state, true
+}
+
+func saveAntigravityProxyState() error {
+	raw, err := json.Marshal(antigravityProxyState{URL: antigravityURL()})
+	if err != nil {
+		return err
+	}
+	return util.WriteFile(antigravityProxyStateFile(), string(raw))
+}
+
+func antigravityOwnedURL(v string) bool {
+	if v == "" {
+		return false
+	}
+	if v == antigravityURL() {
+		return true
+	}
+	state, ok := readAntigravityProxyState()
+	return ok && v == state.URL
+}
+
 // antigravityEnvValue returns the current value of key, preferring the tokless
 // fenced block over any un-fenced occurrence.
 func antigravityEnvValue(raw, key string) string {
+	fenced, unfenced := antigravityEnvValues(raw, key)
+	if fenced != "" {
+		return fenced
+	}
+	return unfenced
+}
+
+func antigravityFencedValue(raw, key string) string {
+	fenced, _ := antigravityEnvValues(raw, key)
+	return fenced
+}
+
+func antigravityEnvValues(raw, key string) (fenced, unfenced string) {
 	lines := strings.Split(raw, "\n")
 	inFence := false
-	fenced, unfenced := "", ""
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == antigravityProxyFenceHead {
@@ -56,10 +106,7 @@ func antigravityEnvValue(raw, key string) string {
 			unfenced = v
 		}
 	}
-	if fenced != "" {
-		return fenced
-	}
-	return unfenced
+	return fenced, unfenced
 }
 
 func antigravityDotEnvBlock() string {
@@ -72,7 +119,7 @@ func antigravityDotEnvBlock() string {
 
 func antigravityCanReplace(raw, key, want string) bool {
 	v := antigravityEnvValue(raw, key)
-	return v == "" || v == want
+	return v == "" || v == want || antigravityOwnedURL(v)
 }
 
 // antigravityLegacyShellCleanupPaths covers older shell injection surfaces.
@@ -222,18 +269,17 @@ func antigravityWriteDotEnv() (changed bool, err error) {
 
 func antigravityApplyProcessEnv() {
 	u := antigravityURL()
-	if v := os.Getenv(antigravityProxyEnvKey); v == "" || v == u {
+	if v := os.Getenv(antigravityProxyEnvKey); v == "" || antigravityOwnedURL(v) {
 		_ = os.Setenv(antigravityProxyEnvKey, u)
 	}
-	if v := os.Getenv(antigravityCloudCodeKey); v == "" || v == u {
+	if v := os.Getenv(antigravityCloudCodeKey); v == "" || antigravityOwnedURL(v) {
 		_ = os.Setenv(antigravityCloudCodeKey, u)
 	}
 }
 
 func antigravityProcessEnvCompatible() bool {
-	u := antigravityURL()
 	for _, key := range []string{antigravityProxyEnvKey, antigravityCloudCodeKey} {
-		if v := os.Getenv(key); v != "" && v != u {
+		if v := os.Getenv(key); v != "" && !antigravityOwnedURL(v) {
 			return false
 		}
 	}
@@ -241,13 +287,32 @@ func antigravityProcessEnvCompatible() bool {
 }
 
 func antigravityClearProcessEnv() {
-	u := antigravityURL()
-	if os.Getenv(antigravityCloudCodeKey) == u {
+	if antigravityOwnedURL(os.Getenv(antigravityCloudCodeKey)) {
 		_ = os.Unsetenv(antigravityCloudCodeKey)
 	}
-	if os.Getenv(antigravityProxyEnvKey) == u {
+	if antigravityOwnedURL(os.Getenv(antigravityProxyEnvKey)) {
 		_ = os.Unsetenv(antigravityProxyEnvKey)
 	}
+}
+
+const antigravityProbeTimeout = 15 * time.Second
+
+func antigravityRunPowerShell(ps string) util.ExecResult {
+	ctx, cancel := context.WithTimeout(context.Background(), antigravityProbeTimeout)
+	defer cancel()
+	return util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{Capture: true, Ctx: ctx})
+}
+
+func antigravityOwnedPSArray() string {
+	urls := []string{antigravityURL()}
+	if state, ok := readAntigravityProxyState(); ok && state.URL != antigravityURL() {
+		urls = append(urls, state.URL)
+	}
+	parts := make([]string, len(urls))
+	for i, u := range urls {
+		parts[i] = "'" + strings.ReplaceAll(u, "'", "''") + "'"
+	}
+	return "@(" + strings.Join(parts, ",") + ")"
 }
 
 // antigravityWriteWindowsUserEnv persists both keys to the current-user
@@ -256,16 +321,16 @@ func antigravityWindowsUserEnvCompatible() bool {
 	if !util.IsWin {
 		return true
 	}
-	u := antigravityURL()
 	ps := `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
 if ($null -eq $k) { exit 0 }
+$owned = ` + antigravityOwnedPSArray() + `
 foreach ($name in @('` + antigravityProxyEnvKey + `','` + antigravityCloudCodeKey + `')) {
   $cur = $k.GetValue($name, $null)
-  if ($null -ne $cur -and $cur -ne '` + u + `') { $k.Close(); exit 2 }
+  if ($null -ne $cur -and $owned -notcontains $cur) { $k.Close(); exit 2 }
 }
 $k.Close()
 `
-	return util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{Capture: true}).Code == 0
+	return antigravityRunPowerShell(ps).Code == 0
 }
 
 func antigravityWriteWindowsUserEnv() (bool, bool) {
@@ -280,10 +345,11 @@ $want = @{
   '` + antigravityProxyEnvKey + `' = '` + u + `'
   '` + antigravityCloudCodeKey + `' = '` + u + `'
 }
+$owned = ` + antigravityOwnedPSArray() + `
 $names = @($want.Keys)
 foreach ($name in $names) {
   $cur = $k.GetValue($name, $null)
-  if ($null -ne $cur -and $cur -ne $want[$name]) { $k.Close(); exit 2 }
+  if ($null -ne $cur -and $owned -notcontains $cur) { $k.Close(); exit 2 }
 }
 $old = @{}
 foreach ($name in $want.Keys) { $old[$name] = $k.GetValue($name, $null) }
@@ -315,27 +381,31 @@ try {
 $k.Close()
 if ($changed) { Write-Output 'changed' }
 `
-	r := util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{Capture: true})
+	r := antigravityRunPowerShell(ps)
 	return r.Code == 0 && strings.Contains(r.Stdout, "changed"), r.Code == 0
 }
 
-func antigravityClearWindowsUserEnv() bool {
+func antigravityClearWindowsUserEnv() (bool, bool) {
 	if !util.IsWin {
-		return false
+		return false, true
 	}
-	u := antigravityURL()
 	ps := `$ErrorActionPreference='Stop'
 $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 if ($null -eq $k) { exit 0 }
 $names = @('` + antigravityProxyEnvKey + `','` + antigravityCloudCodeKey + `')
+$owned = ` + antigravityOwnedPSArray() + `
 $changed = $false
 $marker = $k.GetValue('` + antigravityWindowsMarker + `', $null)
-if ($marker -notmatch '^proxy=(\d+)$') { $k.Close(); exit 0 }
+if ($marker -notmatch '^proxy=(\d+)$') {
+  $k.Close()
+  if ($null -ne $marker) { Write-Output 'marker' }
+  exit 0
+}
 $mask = [int]$Matches[1]
 foreach ($name in $names) {
   $cur = $k.GetValue($name, $null)
   $bit = if ($name -eq '` + antigravityProxyEnvKey + `') { 1 } else { 2 }
-  if (($mask -band $bit) -ne 0 -and $cur -eq '` + u + `') {
+  if (($mask -band $bit) -ne 0 -and $owned -contains $cur) {
     $k.DeleteValue($name, $false)
     $changed = $true
   }
@@ -344,8 +414,9 @@ foreach ($name in $names) {
 $k.Close()
 if ($changed) { Write-Output 'changed' }
 `
-	r := util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{Capture: true})
-	return r.Code == 0 && strings.Contains(r.Stdout, "changed")
+	r := antigravityRunPowerShell(ps)
+	return r.Code == 0 && strings.Contains(r.Stdout, "changed"),
+		r.Code == 0 && !strings.Contains(r.Stdout, "marker")
 }
 
 // ConfigureAntigravityProxy points agy at headroom on every OS:
@@ -382,7 +453,7 @@ func ConfigureAntigravityProxy() (changed bool, file string) {
 	ideChanged, err := configureAntigravityIDE()
 	if err != nil {
 		if winChanged {
-			_ = antigravityClearWindowsUserEnv()
+			_, _ = antigravityClearWindowsUserEnv()
 		}
 		if existed {
 			_ = util.WriteFile(file, raw)
@@ -397,7 +468,7 @@ func ConfigureAntigravityProxy() (changed bool, file string) {
 			_ = removeAntigravityIDE()
 		}
 		if winChanged {
-			_ = antigravityClearWindowsUserEnv()
+			_, _ = antigravityClearWindowsUserEnv()
 		}
 		if existed {
 			_ = util.WriteFile(file, raw)
@@ -407,14 +478,21 @@ func ConfigureAntigravityProxy() (changed bool, file string) {
 		return false, file
 	}
 	antigravityApplyProcessEnv()
+	if err := saveAntigravityProxyState(); err != nil {
+		util.L.Err(fmt.Sprintf("antigravity proxy ownership record failed: %v", err))
+	}
 	return dotChanged || winChanged || ideChanged || shimChanged, file
+}
+
+func antigravityFenceOwned(raw string) bool {
+	return antigravityOwnedURL(antigravityFencedValue(raw, antigravityProxyEnvKey)) ||
+		antigravityOwnedURL(antigravityFencedValue(raw, antigravityCloudCodeKey))
 }
 
 // RemoveAntigravityProxy deletes tokless-owned proxy config when it still matches.
 func RemoveAntigravityProxy() bool {
 	file := antigravityEnvFile()
 	raw, ok := util.ReadFileSafe(file)
-	url := antigravityURL()
 	removed := false
 	if removeAntigravityShim() {
 		removed = true
@@ -422,24 +500,38 @@ func RemoveAntigravityProxy() bool {
 	if removeAntigravityIDE() {
 		removed = true
 	}
-	if ok && antigravityEnvValue(raw, antigravityProxyEnvKey) == url && antigravityEnvValue(raw, antigravityCloudCodeKey) == url {
+	if ok && antigravityFenceOwned(raw) {
 		next := antigravityStripFence(raw)
 		if next != raw {
 			next = strings.TrimSuffix(next, "\n")
+			written := false
 			if strings.TrimSpace(next) == "" {
-				removed = removeFileIfExists(file)
+				written = removeFileIfExists(file)
 			} else {
-				removed = util.WriteFile(file, next+"\n") == nil
+				written = util.WriteFile(file, next+"\n") == nil
+			}
+			if written {
+				if after, exists := util.ReadFileSafe(file); !exists || !antigravityFenceOwned(after) {
+					removed = true
+				}
 			}
 		}
 	}
 	if antigravityRemoveShellExports() {
 		removed = true
 	}
-	if antigravityClearWindowsUserEnv() {
+	winChanged, winClean := antigravityClearWindowsUserEnv()
+	if winChanged {
 		removed = true
 	}
 	antigravityClearProcessEnv()
+	fenceGone := true
+	if after, exists := util.ReadFileSafe(file); exists && antigravityFenceOwned(after) {
+		fenceGone = false
+	}
+	if fenceGone && !util.Exists(antigravityIDEStateFile()) && winClean {
+		_ = os.Remove(antigravityProxyStateFile())
+	}
 	return removed
 }
 
