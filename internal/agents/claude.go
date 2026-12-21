@@ -394,7 +394,14 @@ func DisallowClaudeMcpToolProjectLocal(toolID string) {
 	if err != nil {
 		return
 	}
-	settingsFile := filepath.Join(cwd, ".claude", "settings.local.json")
+	// Resolve through SafeProjectPath like the wire side
+	// (claudeProjectLocalSettings): a symlinked .claude directory or
+	// settings file must not let unwire rewrite or delete a file
+	// outside the project.
+	settingsFile, safe := util.SafeProjectPath(cwd, filepath.Join(".claude", "settings.local.json"))
+	if !safe {
+		return
+	}
 	raw, ok := util.ReadFileSafe(settingsFile)
 	if !ok || util.HasJSONCComments(raw) {
 		return
@@ -444,7 +451,9 @@ func DisallowClaudeMcpToolProjectLocal(toolID string) {
 	}
 	if cfg.Len() == 0 {
 		_ = os.Remove(settingsFile)
-		_ = os.Remove(filepath.Join(cwd, ".claude"))
+		if claudeDir, safe := util.SafeProjectPath(cwd, ".claude"); safe {
+			_ = os.Remove(claudeDir)
+		}
 		return
 	}
 	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))

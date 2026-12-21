@@ -33,13 +33,19 @@ func kiloProjectDir() string {
 }
 
 // KiloProjectFile resolves a path inside a legacy project .kilo directory.
+// A symlinked .kilo directory or leaf resolves to "" so callers never read
+// or remove a file outside the project through the link.
 func KiloProjectFile(name ...string) string {
 	root := kiloProjectDir()
 	if root == "" {
 		return ""
 	}
-	parts := append([]string{root, ".kilo"}, name...)
-	return filepath.Join(parts...)
+	parts := append([]string{".kilo"}, name...)
+	path, ok := util.SafeProjectPath(root, filepath.Join(parts...))
+	if !ok {
+		return ""
+	}
+	return path
 }
 
 func KiloInstructionsPath() string {

@@ -21,12 +21,23 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
+// removeProjectmemLegacyInstructions deletes the legacy AI_INSTRUCTIONS.md
+// inside .projectmem, refusing to follow a symlinked .projectmem directory
+// or leaf out of the project.
+func removeProjectmemLegacyInstructions(root string) {
+	path, ok := util.SafeProjectPath(root, filepath.Join(".projectmem", "AI_INSTRUCTIONS.md"))
+	if !ok {
+		return
+	}
+	_ = os.Remove(path)
+}
+
 // EnsureProjectmemProject creates .projectmem/ and restores git hooks; idempotent.
 func EnsureProjectmemProject(root string) error {
 	if root == "" {
 		return nil
 	}
-	_ = os.Remove(filepath.Join(root, ".projectmem", "AI_INSTRUCTIONS.md"))
+	removeProjectmemLegacyInstructions(root)
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		return nil
 	}
@@ -38,7 +49,7 @@ func EnsureProjectmemProject(root string) error {
 		if out, err := runPjm(root, pjm, 90*time.Second, "init", "--no-mcp-config", "--no-claude-md", "--no-watch"); err != nil {
 			return fmt.Errorf("pjm init: %w: %s", err, pjmOutputSnippet(out))
 		}
-		_ = os.Remove(filepath.Join(root, ".projectmem", "AI_INSTRUCTIONS.md"))
+		removeProjectmemLegacyInstructions(root)
 	}
 	if cd := gitCommonDir(root); cd != "" && !gitHookHasProjectmem(root) {
 		runDir := root
