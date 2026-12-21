@@ -1410,16 +1410,7 @@ func InstallCodexRtkHook() bool {
 	}
 	features := util.NewTomlBlock("features")
 	features.Set("hooks", true)
-	cnext = util.UpsertBlock(cnext, features, true)
-	if !strings.Contains(cnext, codexFeaturesHookMarker) {
-		if i := strings.Index(cnext, "[features]"); i >= 0 {
-			lineEnd := strings.IndexByte(cnext[i:], '\n')
-			if lineEnd >= 0 {
-				lineEnd += i + 1
-				cnext = cnext[:lineEnd] + codexFeaturesHookMarker + cnext[lineEnd:]
-			}
-		}
-	}
+	cnext = codexMarkFeaturesHook(craw, util.UpsertBlock(cnext, features, true))
 	if cnext != craw {
 		if err := util.WriteFile(p.Config, cnext); err != nil {
 			return fail()
@@ -1705,6 +1696,22 @@ func removeCodexFeaturesHook(raw string) (string, bool) {
 const codexFeaturesHookMarker = "# tokless-managed: features.hooks\n"
 const codexApprovalPolicyMarker = "# tokless-managed: approval_policy\n"
 
+func codexMarkFeaturesHook(before, raw string) string {
+	if strings.Contains(raw, codexFeaturesHookMarker) {
+		return raw
+	}
+	if _, had := removeCodexFeaturesHook(before); had {
+		return raw // the user already enabled hooks
+	}
+	if i := strings.Index(raw, "[features]"); i >= 0 {
+		if lineEnd := strings.IndexByte(raw[i:], '\n'); lineEnd >= 0 {
+			lineEnd += i + 1
+			return raw[:lineEnd] + codexFeaturesHookMarker + raw[lineEnd:]
+		}
+	}
+	return raw
+}
+
 func codexAddMarker(raw, marker string) string {
 	if strings.Contains(raw, marker) {
 		return raw
@@ -1747,7 +1754,7 @@ func codexCleanupOrphanedConfig() {
 // codexHasAnyToklessHook reports whether any tokless-managed hook group
 // is still present in hooks.json.
 func codexHasAnyToklessHook() bool {
-	return HasCodexRtkHook() || HasCodexPermissionHook()
+	return HasCodexRtkHook() || HasCodexPermissionHook() || HasCodexProjectmemHook()
 }
 
 // mapChild fetches an OrderedMap child by key.
@@ -1891,7 +1898,7 @@ func InstallCodexProjectmemHook() bool {
 	cnext := util.UpsertBlock(craw, block, false)
 	features := util.NewTomlBlock("features")
 	features.Set("hooks", true)
-	cnext = util.UpsertBlock(cnext, features, true)
+	cnext = codexMarkFeaturesHook(craw, util.UpsertBlock(cnext, features, true))
 	if cnext != craw {
 		if err := util.WriteFile(p.Config, cnext); err != nil {
 			return false
@@ -1938,6 +1945,7 @@ func RemoveCodexProjectmemHook() {
 	if cnext := codexRewriteHookState(craw, hooksFile, "session_start", moved, removed); cnext != craw {
 		_ = util.WriteFile(p.Config, cnext)
 	}
+	codexCleanupOrphanedConfig()
 }
 
 // HasCodexProjectmemHook reports whether the SessionStart hook and its trust entry are present.
