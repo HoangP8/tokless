@@ -186,23 +186,36 @@ func TestTomlSingleQuotedApostrophe(t *testing.T) {
 }
 
 // (5) Unsafe shapes refuse the edit instead of corrupting/duplicating.
+// The valid canonical shapes that the wave-3 rewrite originally refused
+// wholesale (quoted/escaped/spaced header spellings, a single array-table
+// header, a root-level inline table) are handled by
+// TestUpsertCanonicalShapes below instead: UpsertBlock canonicalizes them
+// first. RemoveBlock still refuses every shape in both maps - it does not
+// canonicalize.
 func TestUpsertRemoveRefuseUnsafeShapes(t *testing.T) {
 	cases := map[string]string{
-		"multiline":     "note = \"\"\"\n[mcp_servers.codegraph]\n\"\"\"\n",
+		"multiline": "note = \"\"\"\n[mcp_servers.codegraph]\n\"\"\"\n",
+		"dotted":    "mcp_servers.codegraph.command = \"old\"\n",
+		"duplicate": "[mcp_servers.codegraph]\ncommand = \"a\"\n[mcp_servers.codegraph]\ncommand = \"b\"\n",
+	}
+	for name, src := range cases {
+		if out := UpsertBlock(src, mcpBlock(), false); out != src {
+			t.Errorf("%s: upsert should refuse:\n%q", name, out)
+		}
+		if out := RemoveBlock(src, "mcp_servers.codegraph"); out != src {
+			t.Errorf("%s: remove should refuse:\n%q", name, out)
+		}
+	}
+	removeOnly := map[string]string{
 		"quoted-seg":    "[mcp_servers.\"codegraph\"]\ncommand = \"old\"\n",
 		"escaped-seg":   "[mcp_servers.\"codegrap\\u0068\"]\ncommand = \"old\"\n",
 		"array-quoted":  "[[mcp_servers.\"codegraph\"]]\ncommand = \"old\"\n",
 		"array-spaced":  "[[mcp_servers . codegraph]]\ncommand = \"old\"\n",
 		"dotted-spaced": "[mcp_servers . codegraph]\ncommand = \"old\"\n",
 		"inline":        "mcp_servers.codegraph = { command = \"old\" }\n",
-		"dotted":        "mcp_servers.codegraph.command = \"old\"\n",
 		"array-table":   "[[mcp_servers.codegraph]]\ncommand = \"old\"\n",
-		"duplicate":     "[mcp_servers.codegraph]\ncommand = \"a\"\n[mcp_servers.codegraph]\ncommand = \"b\"\n",
 	}
-	for name, src := range cases {
-		if out := UpsertBlock(src, mcpBlock(), false); out != src {
-			t.Errorf("%s: upsert should refuse:\n%q", name, out)
-		}
+	for name, src := range removeOnly {
 		if out := RemoveBlock(src, "mcp_servers.codegraph"); out != src {
 			t.Errorf("%s: remove should refuse:\n%q", name, out)
 		}

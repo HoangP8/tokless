@@ -382,11 +382,56 @@ func tomlHeaderVariantExists(src, header string) bool {
 	return found
 }
 
+// tomlMultiLineSpans returns the byte spans of the multi-line strings
+// (triple-quoted basic and literal forms) in src, delimiters included,
+// using the same scanning rules as tomlMaskStrings.
+func tomlMultiLineSpans(src string) [][2]int {
+	var spans [][2]int
+	for i := 0; i < len(src); i++ {
+		switch {
+		case src[i] == '#':
+			nl := strings.IndexByte(src[i:], '\n')
+			if nl < 0 {
+				return spans
+			}
+			i += nl
+		case strings.HasPrefix(src[i:], `"""`) || strings.HasPrefix(src[i:], "'''"):
+			delim, stop := src[i:i+3], len(src)
+			for j := i + 3; j+3 <= len(src); j++ {
+				if delim == `"""` && src[j] == '\\' {
+					j++
+				} else if src[j:j+3] == delim {
+					stop = j + 3
+					for k := 0; k < 2 && stop < len(src) && src[stop] == delim[0]; k++ {
+						stop++
+					}
+					break
+				}
+			}
+			spans = append(spans, [2]int{i, stop})
+			i = stop - 1
+		case src[i] == '"' || src[i] == '\'':
+			j := i + 1
+			for j < len(src) && src[j] != '\n' && src[j] != src[i] {
+				if src[i] == '"' && src[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			i = j
+		}
+	}
+	return spans
+}
+
 // tomlBlockEditUnsafe reports whether UpsertBlock/RemoveBlock must refuse:
 // the shared guard (multi-line strings, ambiguous/inline/dotted shapes),
 // quoted-segment header variants, or a multi-line string/array/inline value
-// in the direct body that line-level preservation would orphan.
-func tomlBlockEditUnsafe(src, header string) bool {
+// in the direct body that line-level preservation would orphan. A multi-line
+// string value in the direct body is exempt when its key is one the new
+// block sets (managed): the rendered block replaces the whole assignment,
+// so nothing is orphaned. Unmanaged multi-line values still refuse.
+func tomlBlockEditUnsafe(src, header string, managed map[string]bool) bool {
 	if tomlUnsafeReason(src, header) != "" {
 		return true
 	}
@@ -395,7 +440,24 @@ func tomlBlockEditUnsafe(src, header string) bool {
 	}
 	if r := findBlockRange(src, header, false); r != nil {
 		if masked, _ := tomlMaskStrings(src); masked[r.start:r.end] != src[r.start:r.end] {
-			return true
+			for _, span := range tomlMultiLineSpans(src[r.start:r.end]) {
+				lineStart := strings.LastIndex(src[r.start:r.start+span[0]], "\n") + 1
+				line := src[r.start+lineStart : r.start+span[0]]
+				m := reScalarField.FindStringSubmatch(line)
+				if m == nil {
+					return true
+				}
+				key := m[1]
+				if key == "" {
+					key = m[2]
+				}
+				if key == "" {
+					key = m[3]
+				}
+				if !managed[key] {
+					return true
+				}
+			}
 		}
 		for _, line := range strings.Split(src[r.start:r.end], "\n")[1:] {
 			m := reScalarField.FindStringSubmatch(line)
@@ -417,7 +479,27 @@ func tomlBlockEditUnsafe(src, header string) bool {
 // Managed keys are overwritten by the rendered block.
 func preservedDirectLines(body string, managed map[string]bool) []string {
 	var kept []string
-	lines := strings.Split(body, "\n")
+	// Group physical lines into logical lines: a line that starts inside
+	// a multi-line string is a continuation of the assignment that opened
+	// the string, so the whole assignment is kept or dropped as one unit.
+	spans := tomlMultiLineSpans(body)
+	var lines []string
+	off := 0
+	for _, line := range strings.Split(body, "\n") {
+		inside := false
+		for _, span := range spans {
+			if span[0] < off && off < span[1] {
+				inside = true
+				break
+			}
+		}
+		if inside && len(lines) > 0 {
+			lines[len(lines)-1] += "\n" + line
+		} else {
+			lines = append(lines, line)
+		}
+		off += len(line) + 1
+	}
 	for _, line := range lines[1:] { // skip header line
 		t := strings.TrimSpace(line)
 		if t == "" {
@@ -427,13 +509,17 @@ func preservedDirectLines(body string, managed map[string]bool) []string {
 			kept = append(kept, line)
 			continue
 		}
-		m := reScalarField.FindStringSubmatch(line)
+		first := line
+		if i := strings.IndexByte(first, '\n'); i >= 0 {
+			first = first[:i]
+		}
+		m := reScalarField.FindStringSubmatch(first)
 		if m == nil {
 			// A dotted key rooted at a managed key (env.TOKEN = ...)
 			// would collide with the rendered value/sub-table and
 			// produce invalid TOML; the rendered block replaces it.
-			if eq := strings.Index(line, "="); eq > 0 {
-				if segs, ok := parseTomlKeyPath(strings.TrimSpace(line[:eq])); ok && len(segs) > 1 && managed[segs[0]] {
+			if eq := strings.Index(first, "="); eq > 0 {
+				if segs, ok := parseTomlKeyPath(strings.TrimSpace(first[:eq])); ok && len(segs) > 1 && managed[segs[0]] {
 					continue
 				}
 			}
@@ -533,6 +619,307 @@ func parseScalarFields(blockText string) *TomlBlock {
 	return b
 }
 
+// tomlCanonicalizeForUpsert rewrites the target table's own representation
+// into the canonical [header] form UpsertBlock edits, without touching any
+// other content. It handles the valid shapes the parse-based guard in
+// tomlBlockEditUnsafe otherwise refuses wholesale:
+//
+//   - a header spelled with quoted, escaped or spaced segments
+//     ([mcp_servers."codegraph"], [mcp_servers . codegraph]): the same
+//     table by parsed segment value, so the header line is respelled.
+//   - a single array-table header ([[mcp_servers.codegraph]]): the one
+//     element becomes the table. More than one array element, or an array
+//     header alongside a plain one, still refuses (ok is false).
+//   - a root-level inline table defining exactly the header
+//     (mcp_servers.codegraph = { command = "old" }): expanded into a
+//     [header] table with one key per line. Inline definitions under a
+//     parent table or of a parent table are NOT expanded here; the guard
+//     keeps refusing those variant shapes.
+//
+// ok is false when the shape cannot be canonicalized safely; the caller
+// then falls back to the guard's refusal (src unchanged).
+func tomlCanonicalizeForUpsert(src, header string) (string, bool) {
+	headerSegs, ok := parseTomlKeyPath(header)
+	if !ok {
+		return src, false
+	}
+	type hdrLine struct {
+		start, end int
+		array      bool
+		canonical  bool
+	}
+	var singles, arrays []hdrLine
+	tomlWalk(src, func(l tomlLine) {
+		t := strings.TrimSpace(stripTomlComment(l.text))
+		segs, array, ok := parseTomlHeaderLine(t)
+		if !ok || !tomlSegsEqual(segs, headerSegs) {
+			return
+		}
+		inner := t[1 : len(t)-1]
+		if array {
+			inner = t[2 : len(t)-2]
+		}
+		hl := hdrLine{start: l.start, end: l.end, array: array, canonical: !array && strings.TrimSpace(inner) == header}
+		if array {
+			arrays = append(arrays, hl)
+		} else {
+			singles = append(singles, hl)
+		}
+	})
+	switch {
+	case len(singles) > 1 || len(arrays) > 1 || (len(arrays) == 1 && len(singles) > 0):
+		return src, false // duplicate or mixed forms: guard refuses
+	case len(arrays) == 1 || (len(singles) == 1 && !singles[0].canonical):
+		hl := singles
+		if len(arrays) == 1 {
+			hl = arrays
+		}
+		line := src[hl[0].start:hl[0].end]
+		open := strings.Index(line, "[")
+		close := strings.LastIndex(line, "]") + 1
+		if hl[0].array {
+			if c := strings.LastIndex(line, "]]"); c >= 0 {
+				close = c + 2
+			}
+		}
+		if open < 0 || close <= open {
+			return src, false
+		}
+		return src[:hl[0].start] + line[:open] + "[" + header + "]" + line[close:] + src[hl[0].end:], true
+	case len(singles) == 1:
+		return src, true // already canonical
+	}
+	// No header in any spelling: look for a root-level inline table that
+	// defines exactly the header, before the first table header. Absence
+	// is not a refusal - UpsertBlock's append path handles it; only a
+	// matching definition that cannot be expanded refuses.
+	var out string
+	state := 0 // 0 searching, 1 expanded, 2 refuse
+	tomlWalk(src, func(l tomlLine) {
+		if state != 0 {
+			return
+		}
+		t := strings.TrimSpace(stripTomlComment(l.text))
+		if _, _, ok := parseTomlHeaderLine(t); ok {
+			state = 1 // left the root region; out stays empty (no-op)
+			return
+		}
+		m := reKeyPathLine.FindStringSubmatch(t)
+		if m == nil {
+			return
+		}
+		keys, ok := parseTomlKeyPath(m[1])
+		if !ok || !tomlSegsEqual(keys, headerSegs) {
+			return
+		}
+		value := strings.TrimSpace(t[len(m[0]):])
+		expanded, ok := tomlExpandInlineTable(header, value)
+		if !ok {
+			state = 2
+			return
+		}
+		out = src[:l.start] + expanded + src[l.end:]
+		state = 1
+	})
+	if state == 2 {
+		return src, false
+	}
+	if out == "" {
+		return src, true
+	}
+	return out, true
+}
+
+// tomlExpandInlineTable renders a single-line inline table value
+// ({ k = v, ... }) as a [header] table with one key per line. Nested
+// braces/brackets and quoted strings inside values are preserved verbatim.
+// Multi-line strings and unbalanced values refuse.
+func tomlExpandInlineTable(header, value string) (string, bool) {
+	if !strings.HasPrefix(value, "{") || strings.Contains(value, `"""`) || strings.Contains(value, "'''") {
+		return "", false
+	}
+	end := tomlInlineTableEnd(value)
+	if end < 0 || strings.TrimSpace(value[end:]) != "" {
+		return "", false
+	}
+	inner := value[1 : end-1]
+	var lines []string
+	if strings.TrimSpace(inner) != "" {
+		for _, entry := range tomlSplitInlineEntries(inner) {
+			eq := tomlTopLevelEquals(entry)
+			if eq < 0 {
+				return "", false
+			}
+			keyText := strings.TrimSpace(entry[:eq])
+			segs, ok := parseTomlKeyPath(keyText)
+			if !ok || len(segs) != 1 {
+				return "", false
+			}
+			val := strings.TrimSpace(entry[eq+1:])
+			if val == "" {
+				return "", false
+			}
+			lines = append(lines, keyText+" = "+val)
+		}
+	}
+	return "[" + header + "]\n" + strings.Join(lines, "\n"), true
+}
+
+// tomlInlineTableEnd returns the offset just past the closing brace that
+// matches the opening brace at the start of s, or -1.
+func tomlInlineTableEnd(s string) int {
+	depth := 0
+	inStr, inLiteral, esc := false, false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if inLiteral {
+			if c == '\'' {
+				inLiteral = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inLiteral = true
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+			if depth < 0 {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+// tomlSplitInlineEntries splits an inline table body on top-level commas.
+func tomlSplitInlineEntries(inner string) []string {
+	var parts []string
+	depth := 0
+	inStr, inLiteral, esc := false, false, false
+	start := 0
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if inStr {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if inLiteral {
+			if c == '\'' {
+				inLiteral = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inLiteral = true
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, inner[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(parts, inner[start:])
+}
+
+// tomlTopLevelEquals returns the index of the first '=' at bracket depth
+// zero in an inline-table entry, or -1.
+func tomlTopLevelEquals(entry string) int {
+	depth := 0
+	inStr, inLiteral, esc := false, false, false
+	for i := 0; i < len(entry); i++ {
+		c := entry[i]
+		if inStr {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if inLiteral {
+			if c == '\'' {
+				inLiteral = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inLiteral = true
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case '=':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// findVariantBlockRange locates [header] spelled with quoted, escaped or
+// spaced segments - a form findBlockRange's canonical regex cannot match -
+// for read-only callers (HasBlock, TomlBlockField). Edit paths keep using
+// findBlockRange plus the variant guard.
+func findVariantBlockRange(src, header string) *blockRange {
+	headerSegs, ok := parseTomlKeyPath(header)
+	if !ok {
+		return nil
+	}
+	var found *blockRange
+	tomlWalk(src, func(l tomlLine) {
+		if found != nil {
+			return
+		}
+		t := strings.TrimSpace(stripTomlComment(l.text))
+		segs, array, ok := parseTomlHeaderLine(t)
+		if !ok || array || !tomlSegsEqual(segs, headerSegs) {
+			return
+		}
+		inner := strings.TrimSpace(t[1 : len(t)-1])
+		if inner == header {
+			return // canonical: findBlockRange's job
+		}
+		found = &blockRange{start: l.start, end: tomlBodyEnd(src, l.next, func([]string, bool) bool { return true })}
+	})
+	return found
+}
+
 // UpsertBlock inserts or replaces a block's direct body; child tables
 // ([header.*], e.g. an MCP env sub-table) and direct keys the block does
 // not set are preserved — including a managed key or env table an older
@@ -542,7 +929,20 @@ func parseScalarFields(blockText string) *TomlBlock {
 // unchanged rather than risk corrupting the file. BOM/CRLF style is kept.
 func UpsertBlock(src string, block *TomlBlock, merge bool) string {
 	norm, st := tomlNormalize(src)
-	if tomlBlockEditUnsafe(norm, block.Header) {
+	// Valid canonical shapes the guard cannot edit in place (quoted or
+	// spaced header spellings, a single array-table header, a root-level
+	// inline table) are first rewritten to the canonical [header] form;
+	// shapes that cannot be canonicalized keep the guard's refusal.
+	canon, ok := tomlCanonicalizeForUpsert(norm, block.Header)
+	if !ok {
+		return src
+	}
+	norm = canon
+	managed := map[string]bool{}
+	for _, k := range block.Keys {
+		managed[k] = true
+	}
+	if tomlBlockEditUnsafe(norm, block.Header, managed) {
 		return src
 	}
 	// A rendered env sub-table replaces any existing [header.env]; without
@@ -586,7 +986,7 @@ func UpsertBlock(src string, block *TomlBlock, merge bool) string {
 	}
 	// Preserve unmanaged direct lines (user keys, comments) after the
 	// rendered managed fields, before any child table.
-	managed := map[string]bool{}
+	managed = map[string]bool{}
 	for _, k := range effective.Keys {
 		managed[k] = true
 	}
@@ -682,7 +1082,7 @@ func BlockText(src, header string) (string, bool) {
 
 func HasBlock(src, header string) bool {
 	norm, _ := tomlNormalize(src)
-	return findBlockRange(norm, header, false) != nil
+	return findBlockRange(norm, header, false) != nil || findVariantBlockRange(norm, header) != nil
 }
 
 // TomlBlockField reads one scalar field from a [header] table's direct
@@ -690,6 +1090,9 @@ func HasBlock(src, header string) bool {
 func TomlBlockField(src, header, key string) string {
 	norm, _ := tomlNormalize(src)
 	r := findBlockRange(norm, header, false)
+	if r == nil {
+		r = findVariantBlockRange(norm, header)
+	}
 	if r == nil {
 		return ""
 	}
