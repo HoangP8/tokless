@@ -1,0 +1,28 @@
+name: downloads-heartbeat
+
+on:
+  workflow_dispatch:
+    inputs:
+      delay_seconds:
+        description: Seconds to wait before dispatching the next update
+        default: "3600"
+
+permissions:
+  actions: write
+
+concurrency:
+  group: downloads-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  beat:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch next update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELAY_SECONDS: ${{ github.event.inputs.delay_seconds || '3600' }}
+        run: |
+          sleep "$DELAY_SECONDS"
+          gh workflow run downloads.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run downloads-heartbeat.yml --repo "$GITHUB_REPOSITORY" --ref main
