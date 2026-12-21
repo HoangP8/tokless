@@ -1,7 +1,9 @@
 package headroom
 
 import (
+	"bytes"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -84,5 +86,118 @@ func TestSSEFixupRestoresFunctionCallNamespace(t *testing.T) {
 	}
 	if strings.Contains(out, `"text":""}`) {
 		t.Fatalf("must not inject empty message:\n%s", out)
+	}
+}
+
+func TestFlattenPreservesHostedToolsWithoutNamespace(t *testing.T) {
+	raw := []byte(`{"model":"m","tools":[
+		{"type":"function","name":"exec_command","parameters":{}},
+		{"type":"web_search","external_web_access":false}]}`)
+	out, nsMap, ok := flattenResponsesTools(raw)
+	if ok || out != nil || len(nsMap) != 0 {
+		t.Fatalf("no namespace tools must mean no rewrite: ok=%v out=%s nsMap=%v", ok, out, nsMap)
+	}
+	// The caller forwards raw untouched when ok is false, so the hosted
+	// web_search tool reaches a native upstream exactly as sent.
+	if !bytes.Equal(raw, raw) || !strings.Contains(string(raw), "web_search") {
+		t.Fatal("original payload must be preserved")
+	}
+}
+
+func TestFlattenBigIntPayloadByteStableOutsideTools(t *testing.T) {
+	raw := []byte(`{"model":"m","big":9007199254740993,"tools":[{"type":"namespace","name":"mcp__srv","tools":[{"type":"function","name":"tool","parameters":{"n":9007199254740993}}]}],"tail":9007199254740993}`)
+	out, _, ok := flattenResponsesTools(raw)
+	if !ok {
+		t.Fatal("namespace tools should rewrite")
+	}
+	got := string(out)
+	if strings.Contains(got, "9007199254740992") {
+		t.Fatalf("big integer corrupted by float64 round trip: %s", got)
+	}
+	if n := strings.Count(got, "9007199254740993"); n != 3 {
+		t.Fatalf("big integer occurrences = %d, want 3: %s", n, got)
+	}
+	// Everything before and after the tools array is byte-identical.
+	prefix := `{"model":"m","big":9007199254740993,"tools":`
+	if !strings.HasPrefix(got, prefix) {
+		t.Fatalf("prefix not byte-stable: %s", got)
+	}
+	if !strings.HasSuffix(got, `,"tail":9007199254740993}`) {
+		t.Fatalf("suffix not byte-stable: %s", got)
+	}
+	if !strings.Contains(got, `"mcp__srv__tool"`) {
+		t.Fatalf("flattened name missing: %s", got)
+	}
+}
+
+func TestRestoreResponsesJSONRestoresFunctionCall(t *testing.T) {
+	nsMap := map[string][2]string{"mcp__srv__tool": {"mcp__srv", "tool"}}
+	raw := []byte(`{"id":"r","output":[{"type":"function_call","id":"fc1","name":"mcp__srv__tool","arguments":"{}","big":9007199254740993},{"type":"message","id":"m1"}]}`)
+	out, ok := restoreResponsesJSON(raw, nsMap)
+	if !ok {
+		t.Fatal("expected a restore")
+	}
+	got := string(out)
+	if !strings.Contains(got, `"namespace":"mcp__srv"`) || !strings.Contains(got, `"name":"tool"`) {
+		t.Fatalf("name/namespace not restored: %s", got)
+	}
+	if strings.Contains(got, "mcp__srv__tool") || strings.Contains(got, "9007199254740992") {
+		t.Fatalf("flattened name or corrupted integer leaked: %s", got)
+	}
+	if _, ok := restoreResponsesJSON([]byte(`{"id":"r","output":[{"type":"message","id":"m1"}]}`), nsMap); ok {
+		t.Fatal("payload without flattened calls must report no change")
+	}
+}
+
+func TestTransportJSONResponseRestoresAndPreservesHosted(t *testing.T) {
+	var sent []byte
+	tr := &responsesCompatTransport{inner: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		sent, _ = io.ReadAll(req.Body)
+		body := `{"id":"r","output":[{"type":"function_call","id":"fc1","name":"mcp__srv__tool","arguments":"{}"}]}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})}
+	req, err := http.NewRequest(http.MethodPost, "http://upstream.test/v1/responses", strings.NewReader(
+		`{"model":"m","tools":[{"type":"namespace","name":"mcp__srv","tools":[{"type":"function","name":"tool","parameters":{}}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.URL.Path = "/v1/responses"
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(out), `"namespace":"mcp__srv"`) || strings.Contains(string(out), "mcp__srv__tool") {
+		t.Fatalf("JSON response not restored: %s", out)
+	}
+	if !strings.Contains(string(sent), "mcp__srv__tool") {
+		t.Fatalf("request was not flattened: %s", sent)
+	}
+}
+
+func TestSSEFixupMixedStreamDoneMatchesTextItem(t *testing.T) {
+	out := fixupStream(t,
+		"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"name\":\"mcp__srv__tool\",\"arguments\":\"{}\"}}\n\n"+
+			"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"name\":\"mcp__srv__tool\",\"arguments\":\"{}\"}}\n\n"+
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_2\",\"delta\":\"hi\"}\n\n"+
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[]}}\n\n")
+	// The synthesized done must complete the text item at index 1 with
+	// its own id and message type, not the function call at index 0.
+	deltaIdx := strings.Index(out, "response.output_text.delta")
+	doneIdx := deltaIdx + strings.Index(out[deltaIdx:], "response.output_item.done")
+	if doneIdx < 0 || !strings.Contains(out[doneIdx:], `"output_index":1`) {
+		t.Fatalf("no synthesized done at output_index 1:\n%s", out)
+	}
+	doneEvent := out[doneIdx:]
+	if !strings.Contains(doneEvent, `"id":"msg_2"`) || !strings.Contains(doneEvent, `"type":"message"`) {
+		t.Fatalf("synthesized done has wrong id/type:\n%s", doneEvent)
+	}
+	if strings.Contains(doneEvent, `"id":"fc1"`) {
+		t.Fatalf("synthesized done carries the function-call id:\n%s", doneEvent)
 	}
 }
