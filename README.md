@@ -113,16 +113,19 @@ https://raw.githubusercontent.com/HoangP8/tokless/main/docs/installation.md
 
 Three tools run as MCP servers. Headroom and rtk wire through their own mechanisms (proxy, hooks, plugins) — no MCP needed.
 
-Upstream those three expose **27 tools**. Tokless spawns each server through a bounded proxy that filters its tool list, so **10 land in your context — 17 are trimmed automatically**, at install, nothing to configure.
+Upstream those three expose **31 tools**. Tokless spawns each server through a bounded proxy that filters its tool list, so **13 land in your context — 18 are trimmed automatically**, at install, nothing to configure.
 
 ```text
 Tools
 ├── CodeGraph · 1/1
 │   └── codegraph_explore
-├── Context Mode · 4/9
+├── Context Mode · 7/13
 │   ├── ctx_execute
+│   ├── ctx_execute_file
+│   ├── ctx_batch_execute
 │   ├── ctx_batch
 │   ├── ctx_index
+│   ├── ctx_fetch_and_index
 │   └── ctx_search
 └── ProjectMem · 5/17
     ├── log_issue
@@ -137,10 +140,10 @@ Tools
 | Server | Upstream | Kept | Trimmed | Why |
 | :--- | :---: | :--- | :--- | :--- |
 | CodeGraph | 1 | ✅ 1 | — | one tool, nothing to cut |
-| Context Mode | 9 | ✅ 4 | ❌ `ctx_resume` · `ctx_stats` · `ctx_doctor` · `ctx_upgrade` · `ctx_purge` | session resume, diagnostics, and package maintenance — not part of a coding turn |
+| Context Mode | 13 | ✅ 7 | ❌ `ctx_resume` · `ctx_stats` · `ctx_doctor` · `ctx_upgrade` · `ctx_insight` · `ctx_purge` | session resume, diagnostics, and package maintenance — not part of a coding turn |
 | ProjectMem | 17 | ✅ 5 | ❌ `current_project` · `get_context` · `get_global_gotchas` · `get_instructions` · `get_issue` · `get_plan` · `get_project_map` · `get_score` · `get_summary` · `list_projects` · `precheck_file` · `search_events` | its reads arrive before the first prompt |
 
-**Context Mode wiring.** Always the latest 2.x. OpenCode loads it as a config plugin (no MCP entry) and hides the admin tools via permission deny. Other agents use the MCP proxy, which exposes 4 tools: `ctx_execute`, `ctx_batch`, `ctx_index`, `ctx_search`. 1.x users must run `tokless update`.
+**Context Mode wiring.** Always the latest 2.x. OpenCode loads it as a config plugin (no MCP entry) and hides the admin tools via permission deny. Other agents use the MCP proxy, which exposes 7 tools: `ctx_execute`, `ctx_execute_file`, `ctx_batch_execute`, `ctx_batch`, `ctx_index`, `ctx_fetch_and_index`, `ctx_search`. 1.x users must run `tokless update`.
 
 **ProjectMem is the case that matters.** Its 12 read tools (`get_summary`, `get_plan`, …) are replaced by a memory block pushed at session start — hook, plugin/extension, or rule file depending on the harness. Nothing to call: only the 5 writers stay on the list. `tokless doctor` reports the exposed set.
 
@@ -159,6 +162,7 @@ tokless update                    # upgrade CLI + all tools
 tokless self-update               # upgrade the tokless binary only
 tokless doctor                    # health: tools, harnesses, routes
 tokless doctor --fix              # start proxy / build index, interactively
+tokless doctor --offline          # skip update checks (no network)
 tokless info                      # install paths, config locations
 tokless index                     # build this project's codegraph index
 
@@ -253,7 +257,7 @@ Where each tool lands. `mcp.json`-style shapes hold MCP server entries; instruct
 | Harness | MCP / tool config | Instruction file |
 | :--- | :--- | :--- |
 | Claude Code | `~/.claude.json` (+ `~/.claude/settings.json` for hooks, permissions) | `~/.claude/CLAUDE.md` |
-| OpenCode | `~/.config/opencode/opencode.json` (`mcp.*`, plugins) | `~/.config/opencode/AGENTS.md` |
+| OpenCode | `~/.config/opencode/opencode.jsonc` (or existing `opencode.json` / `config.json`; `mcp.*`, plugins) | `~/.config/opencode/AGENTS.md` |
 | Codex | `~/.codex/config.toml` (`[mcp_servers.*]`, hooks) | `~/.codex/AGENTS.md` |
 | Antigravity | `~/.gemini/config/mcp_config.json` (+ `~/.gemini/config/hooks.json` for hooks) | `~/.gemini/GEMINI.md` |
 | GitHub Copilot | `~/.copilot/mcp-config.json` (+ `~/.copilot/settings.json`) | `~/.copilot/copilot-instructions.md` |
@@ -290,7 +294,7 @@ harness → 127.0.0.1:8787 (Headroom) → provider
 
 Grok uses Headroom on both paths: its BYOK `base_url` is rewritten to the shared daemon (`8787/v1`), and its OAuth login runs on a Headroom-owned proxy (`28787`). Cursor's proxy route is deprecated and Amp is never auto-wired — those two stay on their native provider.
 
-Manage it with `tokless proxy up | down | status`. Turn start-at-login off with `tokless proxy autostart off` (or `tokless init --no-autostart`). `--agents` scopes any of them to one harness, and `down --agents <list>` leaves shared Headroom running for the rest.
+Manage it with `tokless proxy up | down | status`. Turn start-at-login off with `tokless proxy autostart off` (or `tokless init --no-autostart`). `--agents` scopes `up`, `down` and `status` to one harness (autostart is global), and `down --agents <list>` leaves shared Headroom running for the rest.
 
 ## Contributors
 
