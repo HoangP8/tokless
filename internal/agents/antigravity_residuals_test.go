@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -534,7 +535,11 @@ func TestAntigravityRealLegacyShapes(t *testing.T) {
 		if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		in := `{"rtk":{"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"` + script + `","timeout":10}]}]}}`
+		command, err := json.Marshal(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := `{"rtk":{"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":` + string(command) + `,"timeout":10}]}]}}`
 		writeAntigravityHooks(t, home, in)
 		if !InstallAntigravityRtkHook() || !HasAntigravityRtkHook() {
 			t.Fatal("legacy rewrite-script rtk hook was not migrated")

@@ -379,19 +379,20 @@ func TestRunExcludedToolsUnwireCopilotHalfWired(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, toklessName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	realBin := t.TempDir()
 	copilotName := "copilot"
 	if util.IsWin {
 		copilotName = "copilot.cmd"
 	}
-	if err := os.WriteFile(filepath.Join(bin, copilotName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(realBin, copilotName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if util.IsWin {
-		if err := os.WriteFile(filepath.Join(bin, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(realBin, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", bin)
+	t.Setenv("PATH", realBin+string(os.PathListSeparator)+bin)
 	ext := filepath.Join(home, "extensions")
 	if err := os.MkdirAll(filepath.Join(ext, "github.copilot-chat-1"), 0o755); err != nil {
 		t.Fatal(err)

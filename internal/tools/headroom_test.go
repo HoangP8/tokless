@@ -146,18 +146,20 @@ func TestHeadroomUnwireCopilotHalfWired(t *testing.T) {
 	if shimDir == "." || shimDir == "" {
 		t.Fatal("unexpected tokless shim dir")
 	}
+	realBin := t.TempDir()
 	copilot := "copilot"
 	if util.IsWin {
 		copilot = "copilot.cmd"
 	}
-	if err := os.WriteFile(filepath.Join(shimDir, copilot), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(realBin, copilot), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if util.IsWin {
-		if err := os.WriteFile(filepath.Join(shimDir, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(realBin, "copilot.bat"), []byte("@echo off\r\nexit /b 0\r\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("PATH", realBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ext := filepath.Join(home, "extensions")
 	if err := os.MkdirAll(filepath.Join(ext, "github.copilot-chat-1"), 0o755); err != nil {
 		t.Fatal(err)
