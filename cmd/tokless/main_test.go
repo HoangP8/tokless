@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/HoangP8/tokless/internal/commands"
 )
 
 func TestIsSessionBootArg(t *testing.T) {
@@ -251,5 +253,40 @@ func TestRunProxyCliAutostartRejectsBadArgs(t *testing.T) {
 		if got := runProxyCli(argv); got != 2 {
 			t.Errorf("runProxyCli(%v) = %d, want 2", argv, got)
 		}
+	}
+}
+
+func TestUnknownFlags(t *testing.T) {
+	for _, argv := range [][]string{
+		{"--agentz", "claude"},
+		{"init", "--bogus"},
+		{"-x"},
+	} {
+		if got := unknownFlags(parseArgs(argv)); len(got) == 0 {
+			t.Errorf("unknownFlags(parseArgs(%v)) = none, want a rejection", argv)
+		}
+	}
+	for _, argv := range [][]string{
+		{"--agents", "claude", "--tools", "rtk", "init"},
+		{"init", "--dry-run", "--add", "--no-project"},
+		{"-h"},
+		{"--help"},
+		{"-v"},
+		{"index", "--auto"},
+	} {
+		if got := unknownFlags(parseArgs(argv)); len(got) != 0 {
+			t.Errorf("unknownFlags(parseArgs(%v)) = %v, want none", argv, got)
+		}
+	}
+}
+func TestProxyHelpListsOnlyProxyAgents(t *testing.T) {
+	help := proxyHelpText()
+	for _, id := range commands.ProxyAgentIDs() {
+		if !strings.Contains(help, id) {
+			t.Errorf("proxy help does not list proxy agent %q", id)
+		}
+	}
+	if strings.Contains(help, "amp,") || strings.Contains(help, ",amp") {
+		t.Errorf("proxy help still advertises amp, which proxy up rejects:\n%s", help)
 	}
 }
