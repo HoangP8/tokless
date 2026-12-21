@@ -100,6 +100,22 @@ func configureAntigravityIDE() (bool, error) {
 	if had && old != "" && old != antigravityURL() {
 		return false, os.ErrExist
 	}
+	if had && old == antigravityURL() {
+		if _, hasState := readAntigravityIDEState(); !hasState {
+			// The endpoint is already ours but the ownership state is gone
+			// (deleted, or the settings path moved): adopt the endpoint as a
+			// tokless-written value, so removal deletes the key instead of
+			// "restoring" our own URL as the user's original value.
+			state, err := json.Marshal(antigravityIDEProxyState{Path: path, HadValue: false})
+			if err != nil {
+				return false, err
+			}
+			if err := util.WriteFile(antigravityIDEStateFile(), string(state)); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+	}
 	if AntigravityIDEProxyWired() {
 		return false, nil
 	}
@@ -145,6 +161,9 @@ func removeAntigravityIDE() bool {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
 	current, has := cfg.Get(antigravityIDEEndpointKey)
 	if !has || current != antigravityURL() {
 		return false
@@ -174,6 +193,9 @@ func AntigravityIDEProxyWired() bool {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
 	value, ok := cfg.Get(antigravityIDEEndpointKey)
 	return ok && value == antigravityURL()
 }
