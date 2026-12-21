@@ -2,11 +2,15 @@ name: downloads
 
 on:
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: downloads
+  cancel-in-progress: false
 
 jobs:
   update:
@@ -14,7 +18,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Publish download stats
-        uses: justagwas/github-downloads-action@v1
+      - uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: gh-pages
+          path: gh-pages
+
+      - name: Publish download stats
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/downloads.py \
+            --owner "${GITHUB_REPOSITORY_OWNER}" \
+            --repo "${GITHUB_REPOSITORY#*/}" \
+            --output gh-pages/gh-dl/downloads.json
+
+      - name: Commit gh-pages
+        run: |
+          cd gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gh-dl/downloads.json
+          if git diff --cached --quiet; then
+            echo "No download stats changes"
+          else
+            git commit -m "chore(gh-dl): update downloads snapshot"
+            git push origin HEAD:gh-pages
+          fi
