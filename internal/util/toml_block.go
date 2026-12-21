@@ -18,9 +18,11 @@ func tomlNormalize(src string) (string, tomlStyle) {
 		st.bom = true
 		src = strings.TrimPrefix(src, tomlBOM)
 	}
-	if strings.Contains(src, "\r\n") {
-		st.crlf = true
+	if strings.ContainsAny(src, "\r") {
+		rest := strings.ReplaceAll(src, "\r\n", "")
+		st.crlf = !strings.ContainsAny(rest, "\r\n")
 		src = strings.ReplaceAll(src, "\r\n", "\n")
+		src = strings.ReplaceAll(src, "\r", "\n")
 	}
 	return src, st
 }
