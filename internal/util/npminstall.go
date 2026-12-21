@@ -14,6 +14,7 @@ import (
 )
 
 const defaultRegistryURL = "https://registry.npmjs.org/"
+
 var npmInstallTimeout = 15 * time.Minute
 var npmConfigTimeout = 30 * time.Second
 
@@ -304,12 +305,18 @@ var npmPrefix = func() string {
 	if npmPrefixSet {
 		return npmPrefixCached
 	}
-	npmPrefixSet = true
 	r := runNpmConfig([]string{"config", "get", "prefix"})
 	if r.Code != 0 {
+		// Do not memoize failure: an early probe failure (npm not yet
+		// installed, PATH not settled) used to pin an empty prefix for
+		// the whole process, so installed packages looked missing
+		// until restart.
 		return ""
 	}
 	npmPrefixCached = strings.TrimSpace(r.Stdout)
+	if npmPrefixCached != "" {
+		npmPrefixSet = true
+	}
 	return npmPrefixCached
 }
 

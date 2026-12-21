@@ -409,8 +409,15 @@ func ContextModeLatest() (version, minNode string, err error) {
 	ctxLatest.Lock()
 	defer ctxLatest.Unlock()
 	if !ctxLatest.done {
-		ctxLatest.done = true
-		ctxLatest.ver, ctxLatest.minNode, ctxLatest.err = fetchContextModeLatest()
+		ver, minNode, err := fetchContextModeLatest()
+		if err == nil {
+			// Memoize success only: a registry blip at process start
+			// used to pin the error for the life of long-lived
+			// proxy/MCP processes.
+			ctxLatest.done = true
+			ctxLatest.ver, ctxLatest.minNode = ver, minNode
+		}
+		return ver, minNode, err
 	}
 	return ctxLatest.ver, ctxLatest.minNode, ctxLatest.err
 }

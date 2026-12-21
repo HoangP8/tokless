@@ -28,6 +28,25 @@ type VersionInfo struct {
 type cacheShape struct {
 	Ts  int64                  `json:"ts"`
 	Map map[string]VersionInfo `json:"map"`
+	// EntryTs is the per-entry fetch time. The global Ts alone let one
+	// tool's successful refresh re-stamp (launder) every other entry's
+	// TTL, so a failing tool's stale "latest" could be extended
+	// indefinitely. Entries written before EntryTs existed fall back
+	// to the global Ts.
+	EntryTs map[string]int64 `json:"entryTs,omitempty"`
+}
+
+func (c *cacheShape) entryFetchedAt(id string) int64 {
+	if c.EntryTs != nil {
+		if ts, ok := c.EntryTs[id]; ok {
+			return ts
+		}
+	}
+	return c.Ts
+}
+
+func (c *cacheShape) entryFresh(id string, now time.Time) bool {
+	return now.Sub(time.UnixMilli(c.entryFetchedAt(id))) <= cacheTTL
 }
 
 func cachePath() string {
@@ -63,13 +82,22 @@ func loadCache() (*cacheShape, bool) {
 // VersionCacheReadOnly makes saveCache a no-op for doctor and --dry-run.
 var VersionCacheReadOnly bool
 
-func saveCache(m map[string]VersionInfo) {
+func saveCache(m map[string]VersionInfo, entryTs map[string]int64) {
+	if VersionCacheReadOnly {
+		return
+	}
 	p := cachePath()
 	if p == "" || VersionCacheReadOnly {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	b, _ := json.MarshalIndent(cacheShape{Ts: time.Now().UnixMilli(), Map: m}, "", "  ")
+	var maxTs int64
+	for _, ts := range entryTs {
+		if ts > maxTs {
+			maxTs = ts
+		}
+	}
+	b, _ := json.MarshalIndent(cacheShape{Ts: maxTs, Map: m, EntryTs: entryTs}, "", "  ")
 	_ = os.WriteFile(p, b, 0o644)
 }
 
@@ -472,7 +500,8 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 		return m
 	}
 
-	cache, fresh := loadCache()
+	cache, _ := loadCache()
+	now := time.Now()
 	result := map[string]*string{}
 	if cache != nil {
 		for k, v := range cache.Map {
@@ -486,12 +515,12 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 	// wall-clock time rather than once per tool.
 	var todo []string
 	for _, id := range ids {
-		if result[id] != nil && fresh && !force {
+		if result[id] != nil && !force && cache != nil && cache.entryFresh(id, now) {
 			continue
 		}
 		todo = append(todo, id)
 	}
-	fetched := false
+	fetchedIDs := map[string]bool{}
 	if len(todo) > 0 {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
@@ -510,19 +539,32 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 		wg.Wait()
 		for id, v := range got {
 			result[id] = v
-			fetched = true
+			fetchedIDs[id] = true
 		}
 	}
 
-	// Persist on any successful fetch, or when forced.
-	if fetched || force {
+	// Persist only when at least one fetch succeeded, and stamp only
+	// the entries actually fetched: a forced refresh where every fetch
+	// fails must not re-stamp the cache and suppress retries for
+	// another TTL, and one tool's success must not extend another
+	// tool's stale entry.
+	if len(fetchedIDs) > 0 {
 		store := map[string]VersionInfo{}
+		entryTs := map[string]int64{}
+		stamp := time.Now().UnixMilli()
 		for k, v := range result {
 			if v != nil {
 				store[k] = VersionInfo{Latest: v}
+				if fetchedIDs[k] {
+					entryTs[k] = stamp
+				} else if cache != nil {
+					entryTs[k] = cache.entryFetchedAt(k)
+				} else {
+					entryTs[k] = stamp
+				}
 			}
 		}
-		saveCache(store)
+		saveCache(store, entryTs)
 	}
 	return result
 }
