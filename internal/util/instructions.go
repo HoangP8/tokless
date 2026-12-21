@@ -55,6 +55,22 @@ func CursorProjectRuleContent(spec CursorProjectRuleSpec) string {
 	return "---\ndescription: " + spec.Description + "\nalwaysApply: true\n---\n" + instructionSection(spec.Owner) + "\n"
 }
 
+// CursorProjectRuleContents returns every rendering of a rule tokless may
+// have written: the current one, then one per distinct historical section
+// text for the owner (see ManagedSectionTexts). Stale renderings stay
+// recognisable, so they can be updated on install and removed on deselect
+// instead of becoming immortal; anything else in the file is user content.
+func CursorProjectRuleContents(spec CursorProjectRuleSpec) []string {
+	out := []string{CursorProjectRuleContent(spec)}
+	for _, section := range ManagedSectionTexts(spec.Owner) {
+		content := "---\ndescription: " + spec.Description + "\nalwaysApply: true\n---\n" + section + "\n"
+		if !slices.Contains(out, content) {
+			out = append(out, content)
+		}
+	}
+	return out
+}
+
 // InstallCursorProjectRules installs Cursor rules in workspace, never overwriting
 // existing files.
 // A non-nil add marks an additive run: its tools count as selected and no existing rule is removed.
@@ -83,19 +99,34 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 	}
 	for _, spec := range cursorProjectRuleSpecs {
 		path := filepath.Join(rulesDir, spec.Filename)
+		known := CursorProjectRuleContents(spec)
 		if !selected(spec.Owner) && !slices.Contains(add, spec.Owner) {
 			if add != nil {
 				continue
 			}
-			if current, err := os.ReadFile(path); err == nil && string(current) == CursorProjectRuleContent(spec) {
+			if current, err := os.ReadFile(path); err == nil && slices.Contains(known, string(current)) {
 				if err := os.Remove(path); err != nil {
 					return false, fmt.Errorf("remove Cursor rule %s: %w", spec.Filename, err)
 				}
 			}
 			continue
 		}
-		// Existing rule or symlink, dangling included: never write through it.
-		if _, err := os.Lstat(path); err == nil {
+		// Symlinks, dangling included: never write through one.
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if current, err := os.ReadFile(path); err == nil {
+			if string(current) == known[0] || !slices.Contains(known, string(current)) {
+				// Current rendering, or a file tokless did not write: keep.
+				continue
+			}
+			// A rendering from an older release: update it in place.
+			if err := os.WriteFile(path, []byte(known[0]), 0o644); err != nil {
+				return false, fmt.Errorf("update Cursor rule %s: %w", spec.Filename, err)
+			}
+			continue
+		} else if _, statErr := os.Stat(path); statErr == nil {
+			// Exists but unreadable: never overwrite.
 			continue
 		}
 		if err := createCursorRuleFile(path, CursorProjectRuleContent(spec)); err != nil {

@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
@@ -1468,9 +1470,14 @@ func removeCursorRtkHook(path string) bool {
 	}
 	kept := make([]any, 0, len(entries))
 	for _, entry := range entries {
-		if !cursorRtkHookEntryMatchesFor(entry, cursorRtkHookCommandFor(cursorTargetBridge(p))) {
-			kept = append(kept, entry)
+		// Remove every tokless-owned variant, not only the exact current
+		// command: a stale-path entry from before a tokless move is still
+		// ours, and install already treats it that way.
+		if cursorRtkHookEntryMatchesFor(entry, cursorRtkHookCommandFor(cursorTargetBridge(p))) ||
+			cursorOwnedRtkHookEntryMatches(entry) {
+			continue
 		}
+		kept = append(kept, entry)
 	}
 	if len(kept) == len(entries) {
 		return true
@@ -2184,8 +2191,15 @@ func cursorCLIIsCursor() bool {
 	return versionHit || helpHit
 }
 
+// cursorProbeTimeout bounds the cursor-agent detection probes: the first
+// binary named cursor-agent or the generic `agent` on PATH may be a foreign
+// program that hangs, so detection must not block on it indefinitely.
+var cursorProbeTimeout = 5 * time.Second
+
 func cursorProbeHasCursor(bin, arg string) bool {
-	result := util.Run(bin, []string{arg}, util.RunOptions{Capture: true, Quiet: true})
+	ctx, cancel := context.WithTimeout(context.Background(), cursorProbeTimeout)
+	defer cancel()
+	result := util.Run(bin, []string{arg}, util.RunOptions{Capture: true, Quiet: true, Ctx: ctx})
 	return strings.Contains(strings.ToLower(result.Stdout+"\n"+result.Stderr), "cursor")
 }
 
