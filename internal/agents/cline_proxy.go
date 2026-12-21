@@ -13,6 +13,15 @@ const clineProviderName = "tokless-headroom"
 const clineProviderType = "openai-compatible"
 const clineLegacyProviderName = "openai-compatible"
 
+const clineDefaultModel = "deepseek-v4-flash"
+
+func clineProxyModel() string {
+	if v := strings.TrimSpace(os.Getenv("TOKLESS_PROXY_MODEL")); v != "" {
+		return v
+	}
+	return clineDefaultModel
+}
+
 func clineProvidersFile() string {
 	return filepath.Join(util.ClinePathsResolved().DataDir, "settings", "providers.json")
 }
@@ -25,7 +34,7 @@ func clineDesiredProvider() *util.OrderedMap {
 	env := util.NewOrderedMap()
 	env.Set("provider", clineProviderType)
 	env.Set("apiKey", proxyWireKey())
-	env.Set("model", "deepseek-v4-flash")
+	env.Set("model", clineProxyModel())
 	env.Set("baseUrl", ProxyEndpointFor("cline"))
 	m := util.NewOrderedMap()
 	m.Set("settings", env)
@@ -120,16 +129,51 @@ func jsonValueEqual(a, b any) bool {
 	return string(x) == string(y)
 }
 
-func clineManagedValues(v any) bool {
+func clineSettingsOf(v any) (*util.OrderedMap, bool) {
 	m, ok := v.(*util.OrderedMap)
 	if !ok {
-		return false
+		return nil, false
 	}
 	settingsAny, present := m.Get("settings")
 	if !present {
-		return false
+		return nil, false
 	}
 	settings, ok := settingsAny.(*util.OrderedMap)
+	return settings, ok
+}
+
+func clineDesiredValues(v any) bool {
+	settings, ok := clineSettingsOf(v)
+	if !ok {
+		return false
+	}
+	for key, want := range map[string]any{
+		"provider": clineProviderType,
+		"apiKey":   proxyWireKey(),
+		"baseUrl":  ProxyEndpointFor("cline"),
+	} {
+		have, present := settings.Get(key)
+		if !present || !jsonValueEqual(have, want) {
+			return false
+		}
+	}
+	if model := settingsValue(settings, "model"); model != clineProxyModel() && model != clineDefaultModel {
+		return false
+	}
+	if headers, present := settings.Get("headers"); present {
+		h, ok := headers.(*util.OrderedMap)
+		if !ok {
+			return false
+		}
+		if _, exists := h.Get(headroomBaseURLHeader); exists {
+			return false
+		}
+	}
+	return true
+}
+
+func clineRoutedValues(v any) bool {
+	settings, ok := clineSettingsOf(v)
 	if !ok {
 		return false
 	}
@@ -139,20 +183,39 @@ func clineManagedValues(v any) bool {
 			return false
 		}
 	}
-	if model, present := settings.Get("model"); !present || model == "" {
-		return false
-	}
-	if headers, present := settings.Get("headers"); present {
-		h, ok := headers.(*util.OrderedMap)
-		if !ok {
+	for _, key := range []string{"apiKey", "model"} {
+		s, ok := settingsValue(settings, key).(string)
+		if !ok || s == "" {
 			return false
 		}
-		if value, exists := h.Get(headroomBaseURLHeader); exists {
-			upstream, ok := value.(string)
-			return ok && upstream != ""
+	}
+	headers, present := settings.Get("headers")
+	if !present {
+		return false
+	}
+	h, ok := headers.(*util.OrderedMap)
+	if !ok {
+		return false
+	}
+	value, exists := h.Get(headroomBaseURLHeader)
+	if !exists {
+		return false
+	}
+	upstream, ok := value.(string)
+	if !ok || upstream == "" || !isAbsoluteHTTP(upstream) ||
+		upstream != normalizedHeadroomUpstream(upstream, "openai-completions") {
+		return false
+	}
+	for _, name := range []string{clineProviderName, clineLegacyProviderName} {
+		if route, ok := util.ReadBYOKRoute("cline:" + name); ok && route.Upstream == upstream {
+			return true
 		}
 	}
-	return jsonValueEqual(settingsValue(settings, "model"), "deepseek-v4-flash")
+	return false
+}
+
+func clineManagedValues(v any) bool {
+	return clineDesiredValues(v) || clineRoutedValues(v)
 }
 
 func settingsValue(settings *util.OrderedMap, key string) any {
@@ -355,6 +418,9 @@ func removeClineProxyLocked() bool {
 			cfg.Delete("lastUsedProvider")
 		}
 	} else {
+		if !clineDesiredValues(existing) {
+			return false
+		}
 		providers.Delete(slot)
 		if v, exists := cfg.Get("lastUsedProvider"); exists {
 			if name, ok := v.(string); ok && (name == clineProviderName || name == clineLegacyProviderName) {
