@@ -842,10 +842,16 @@ func StopBYOKGateway() error {
 		return server.Shutdown(ctx)
 	}
 	if !byokGatewayOwnerLive() {
-		_ = os.Remove(byokGatewayPIDPath())
 		if byokGatewayLive() {
+			// A gateway is running but its ownership record does not
+			// verify (transient identity failure, e.g. PowerShell/CIM
+			// on Windows or a /proc race on Linux). Keep the record:
+			// deleting it would orphan the live gateway, leaving it
+			// running with nothing able to stop or reclaim it. This
+			// matches the Copilot/Grok verify-then-remove stops.
 			return fmt.Errorf("BYOK gateway is running but ownership cannot be verified")
 		}
+		_ = os.Remove(byokGatewayPIDPath())
 		return nil
 	}
 	record, ok := byokGatewayOwned()
