@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Paths below are repo-relative; refuse to run from a subdirectory, where
+# OUT and the winres paths would silently point at the wrong tree.
+cd "$(dirname "$0")/.."
+
 VERSION="${1:-$(git describe --tags --abbrev=0 2>/dev/null || echo 0.0.0)}"
 VERSION="${VERSION#v}"
+# The version is interpolated into -ldflags and the Windows version
+# resource; reject anything that is not a plain semver shape.
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+  echo "invalid version: $VERSION (want X.Y.Z[-prerelease][+build])" >&2
+  exit 1
+fi
 PKG="github.com/HoangP8/tokless/internal/util"
 OUT="dist/release"
 
@@ -25,13 +35,14 @@ echo "$TARGETS" | while read -r asset goos goarch; do
   printf 'compiling %s (%s/%s) … ' "$asset" "$goos" "$goarch"
   ldflags="-s -w -X ${PKG}.Version=${VERSION}"
   if [ "$goos" = windows ]; then
+    # Windows keeps its symbols (no -s -w, unlike the other targets).
     ldflags="-X ${PKG}.Version=${VERSION}"
     go run github.com/tc-hib/go-winres@v0.3.3 make --arch "$goarch" \
       --in cmd/tokless/winres/winres.json --out cmd/tokless/rsrc \
       --product-version "$VERSION" --file-version "$VERSION"
   fi
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags "$ldflags" \
+    go build -trimpath -buildvcs=false -ldflags "$ldflags" \
     -o "${OUT}/${asset}" ./cmd/tokless
   rm -f "$SYSO"
   echo "ok"

@@ -29,7 +29,7 @@ asset="tokless-${os}-${arch}"
 # Resolve via the releases/latest page redirect (-> /releases/tag/<tag>),
 # NOT latest/download/<asset>: following that chain ends at a signed
 # release-assets URL with no tag in it.
-effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${OWNER}/${REPO}/releases/latest")" || effective=""
+effective="$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/${OWNER}/${REPO}/releases/latest")" || effective=""
 tag="$(printf '%s' "$effective" | sed -n 's|.*/releases/tag/\([^/]*\)$|\1|p')"
 # Only version-shaped tags get interpolated into the download URL.
 if ! printf '%s' "$tag" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
@@ -43,13 +43,13 @@ url="${base}/${asset}"
 mkdir -p "$DEST"
 tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
 printf '\033[36m↓\033[0m Downloading %s…\n' "$asset"
-if ! curl -fSL --progress-bar -o "$tmp" "$url" || [ ! -s "$tmp" ]; then
+if ! curl -fSL --proto '=https' --proto-redir '=https' --progress-bar -o "$tmp" "$url" || [ ! -s "$tmp" ]; then
   err "Download failed ($asset). See https://github.com/${OWNER}/${REPO}/releases"
   exit 1
 fi
 # Verify against published SHA256SUMS, fail closed (parity with install.ps1).
 sums="$(mktemp)"; trap 'rm -f "$tmp" "$sums"' EXIT
-if ! curl -fsSL -o "$sums" "${base}/SHA256SUMS"; then
+if ! curl -fsSL --proto '=https' --proto-redir '=https' -o "$sums" "${base}/SHA256SUMS"; then
   err "Could not download SHA256SUMS; refusing to install unverified binary."
   exit 1
 fi
@@ -71,15 +71,28 @@ if [ "$actual" != "$expected" ]; then
   exit 1
 fi
 chmod +x "$tmp"
-install -m 0755 "$tmp" "${DEST}/tokless"
+# Keep the previous binary until the new one is in place (parity with
+# install.ps1, which backs up and rolls back on failure).
+bak=""
+if [ -f "${DEST}/tokless" ]; then
+  bak="${DEST}/tokless.bak"
+  cp "${DEST}/tokless" "$bak"
+fi
+if ! install -m 0755 "$tmp" "${DEST}/tokless"; then
+  if [ -n "$bak" ] && [ -f "$bak" ]; then mv "$bak" "${DEST}/tokless"; fi
+  err "Install failed; previous binary restored."
+  exit 1
+fi
+rm -f "$bak"
 ok "installed tokless $("${DEST}/tokless" --version 2>/dev/null) → ${DEST}/tokless"
 
 # install.json for `tokless info`
 data_dir="${HOME}/.local/share/tokless"
 mkdir -p "$data_dir"
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 printf '{"method":"install script","path":"%s","version":"%s","at":"%s"}\n' \
-  "${DEST}/tokless" \
-  "$("${DEST}/tokless" --version 2>/dev/null)" \
+  "$(json_escape "${DEST}/tokless")" \
+  "$(json_escape "$("${DEST}/tokless" --version 2>/dev/null)")" \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${data_dir}/install.json"
 
 # Do not edit shell startup files. PATH remains user-owned and process-local.

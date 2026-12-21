@@ -62,6 +62,9 @@ $Owner = "HoangP8"
 $Repo  = "tokless"
 
 $asset = "tokless-windows-x64.exe"
+if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+    Write-Warning "Windows ARM64: installing the x64 build, which runs under emulation. tokless self-update does not support windows/arm64 yet; update by re-running this installer."
+}
 $selfUpdatePath = $env:TOKLESS_SELF_UPDATE_PATH
 if ($selfUpdatePath) {
     $dest = $selfUpdatePath
