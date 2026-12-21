@@ -3,11 +3,13 @@ package util
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -151,9 +153,42 @@ func runCmd(c *exec.Cmd, ctx context.Context) error {
 // that cannot be spawned directly.
 var executableExts = map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
 
+var (
+	whichMu    sync.Mutex
+	whichCache = map[string]string{}
+)
+
+func whichCacheKey(bin, pathEnv string) string {
+	win := "0"
+	if IsWin {
+		win = "1"
+	}
+	return bin + "\x00" + pathEnv + "\x00" + os.Getenv("PATHEXT") + "\x00" + win
+}
+
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
 func Which(bin string) string {
 	pathEnv := os.Getenv("PATH")
+	key := whichCacheKey(bin, pathEnv)
+	whichMu.Lock()
+	if cached, ok := whichCache[key]; ok {
+		whichMu.Unlock()
+		return cached
+	}
+	whichMu.Unlock()
+	found := whichUncached(bin, pathEnv)
+	if found != "" {
+		whichMu.Lock()
+		if len(whichCache) > 512 {
+			whichCache = map[string]string{}
+		}
+		whichCache[key] = found
+		whichMu.Unlock()
+	}
+	return found
+}
+
+func whichUncached(bin, pathEnv string) string {
 	var exts []string
 	sep := ":"
 	if IsWin {
@@ -258,6 +293,86 @@ func RtkInstallDirs() []string {
 // the caller; generous enough for a first run under AV/Gatekeeper scans.
 var binaryHealthyTimeout = 8 * time.Second
 
+type binaryHealthEntry struct {
+	Size int64 `json:"size"`
+	Mod  int64 `json:"mod"`
+	OK   bool  `json:"ok"`
+	Ts   int64 `json:"ts"`
+}
+
+const binaryHealthTTL = time.Hour
+
+var (
+	binaryHealthMu  sync.Mutex
+	binaryHealthMem = map[string]binaryHealthEntry{}
+)
+
+func binaryHealthCachePath() string {
+	home := Home()
+	if home == "" || os.Getenv("TOKLESS_TEST") == "1" {
+		return ""
+	}
+	return filepath.Join(home, ".cache", "tokless", "binary-health.json")
+}
+
+func loadBinaryHealthDisk() map[string]binaryHealthEntry {
+	path := binaryHealthCachePath()
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var m map[string]binaryHealthEntry
+	if json.Unmarshal(b, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func storeBinaryHealthDisk(p string, entry binaryHealthEntry) {
+	path := binaryHealthCachePath()
+	if path == "" {
+		return
+	}
+	m := loadBinaryHealthDisk()
+	if m == nil {
+		m = map[string]binaryHealthEntry{}
+	}
+	now := time.Now().UnixMilli()
+	for k, v := range m {
+		if now-v.Ts > binaryHealthTTL.Milliseconds() {
+			delete(m, k)
+		}
+	}
+	m[p] = entry
+	b, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o755) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "binary-health-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return
+	}
+	if tmp.Close() != nil {
+		os.Remove(tmpName)
+		return
+	}
+	if os.Rename(tmpName, path) != nil {
+		os.Remove(tmpName)
+	}
+}
+
 // BinaryHealthyTimeout is the --version probe bound for callers outside util.
 func BinaryHealthyTimeout() time.Duration { return binaryHealthyTimeout }
 
@@ -270,10 +385,36 @@ func BinaryHealthy(p string) bool {
 }
 
 func binaryHealthyWithin(p string, timeout time.Duration) bool {
+	info, statErr := os.Stat(p)
+	if statErr == nil {
+		binaryHealthMu.Lock()
+		entry, ok := binaryHealthMem[p]
+		binaryHealthMu.Unlock()
+		if !ok {
+			if disk := loadBinaryHealthDisk(); disk != nil {
+				entry, ok = disk[p]
+			}
+		}
+		if ok && entry.Size == info.Size() && entry.Mod == info.ModTime().UnixNano() &&
+			time.Since(time.UnixMilli(entry.Ts)) <= binaryHealthTTL {
+			binaryHealthMu.Lock()
+			binaryHealthMem[p] = entry
+			binaryHealthMu.Unlock()
+			return entry.OK
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
-	return r.Code == 0 && strings.Contains(r.Stdout, ".")
+	ok := r.Code == 0 && strings.Contains(r.Stdout, ".")
+	if statErr == nil && ctx.Err() == nil {
+		entry := binaryHealthEntry{Size: info.Size(), Mod: info.ModTime().UnixNano(), OK: ok, Ts: time.Now().UnixMilli()}
+		binaryHealthMu.Lock()
+		binaryHealthMem[p] = entry
+		binaryHealthMu.Unlock()
+		storeBinaryHealthDisk(p, entry)
+	}
+	return ok
 }
 
 // ResolveRtkBin finds a working rtk binary, surviving PATH drift. A binary that
