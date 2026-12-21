@@ -529,6 +529,11 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 
 func parseSemverParts(s string) []int {
 	s = strings.TrimPrefix(s, "v")
+	// Drop prerelease/build suffixes before splitting: without this,
+	// Atoi("3-rc1") fails and 1.2.3-rc1 parses as [1 2 0].
+	if i := strings.IndexAny(s, "-+"); i >= 0 {
+		s = s[:i]
+	}
 	parts := strings.Split(s, ".")
 	out := make([]int, len(parts))
 	for i, p := range parts {
