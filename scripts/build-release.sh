@@ -26,7 +26,10 @@ echo "$TARGETS" | while read -r asset goos goarch; do
   ldflags="-s -w -X ${PKG}.Version=${VERSION}"
   if [ "$goos" = windows ]; then
     ldflags="-X ${PKG}.Version=${VERSION}"
-    go run github.com/tc-hib/go-winres@v0.3.3 make --arch "$goarch" \
+    # No @version: go-winres is pinned in go.mod/go.sum (see
+    # internal/winrestool), so this runs the reviewed, hash-verified
+    # module instead of resolving one from the proxy at release time.
+    go run github.com/tc-hib/go-winres make --arch "$goarch" \
       --in cmd/tokless/winres/winres.json --out cmd/tokless/rsrc \
       --product-version "$VERSION" --file-version "$VERSION"
   fi
