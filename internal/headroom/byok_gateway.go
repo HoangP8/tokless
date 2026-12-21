@@ -27,6 +27,12 @@ import (
 
 const byokRouteHeader = "X-Tokless-Route"
 
+// byokLaneAuthHeader carries the route token on the gateway -> lane hop
+// only. The gateway proxy sets it after route authorization; the lane
+// handler verifies it and strips it before proxying upstream, so the
+// token never leaves the gateway process pair.
+const byokLaneAuthHeader = "X-Tokless-Lane-Auth"
+
 type BYOKRoute = util.BYOKRoute
 
 type byokGatewayOwnership struct {
@@ -489,7 +495,7 @@ func RunBYOKGatewayServe() error {
 	laneServers := make([]*http.Server, 0, len(routes))
 	laneErrors := make(chan error, len(routes))
 	for i, route := range routes {
-		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+		laneServer := byokLaneServer(route, targets[i])
 		laneServers = append(laneServers, laneServer)
 		go func(errors chan<- error, server *http.Server, listener net.Listener) {
 			errors <- server.Serve(listener)
@@ -584,7 +590,7 @@ func RunBYOKGatewayServe() error {
 					util.L.Warn("rebuild BYOK routes: invalid upstream for " + route.ID)
 					break
 				}
-				laneServer := &http.Server{Handler: byokProxy(route.ID, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+				laneServer := byokLaneServer(route, target)
 				nextServers = append(nextServers, laneServer)
 				go func(errors chan<- error, s *http.Server, l net.Listener) { errors <- s.Serve(l) }(nextErrors, laneServer, nextListeners[i])
 			}
@@ -1145,6 +1151,12 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 			http.Error(w, "invalid BYOK upstream", http.StatusBadGateway)
 			return
 		}
+		if coordinator != nil {
+			// proxyTarget is a per-lane listener, not the upstream: the
+			// lane requires the route token on this hop (byokLaneHandler).
+			byokLaneProxy(route, target).ServeHTTP(w, r)
+			return
+		}
 		proxy := byokProxy(route.ID, target)
 		proxy.ServeHTTP(w, r)
 	})
@@ -1187,4 +1199,69 @@ func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
 		tbl.proxyMu.Unlock()
 	}
 	return proxy
+}
+
+var byokLaneProxyMu sync.Mutex
+var byokLaneProxies = map[string]*httputil.ReverseProxy{}
+
+// byokLaneProxy proxies an authorized gateway request to a per-lane
+// listener, presenting the route token on the internal lane-auth header.
+// The lane listener is loopback-only but shared with every local process,
+// so it must not serve requests that never passed gateway authorization.
+func byokLaneProxy(route BYOKRoute, target *url.URL) *httputil.ReverseProxy {
+	key := route.ID + "\x00" + target.String() + "\x00" + route.Token
+	byokLaneProxyMu.Lock()
+	defer byokLaneProxyMu.Unlock()
+	if proxy := byokLaneProxies[key]; proxy != nil {
+		return proxy
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = byokTransportFactory()
+	proxy.BufferPool = byokBufferPool
+	originalDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		req.URL.Path = byokTargetPath(target.Path, req.URL.Path)
+		req.URL.RawPath = ""
+		originalDirector(req)
+		req.Host = target.Host
+		req.Header.Del(byokRouteHeader)
+		req.Header.Set(byokLaneAuthHeader, route.Token)
+	}
+	proxy.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, _ error) {
+		http.Error(rw, "BYOK upstream unavailable", http.StatusBadGateway)
+	}
+	byokLaneProxies[key] = proxy
+	return proxy
+}
+
+// byokLaneHandler guards a per-lane listener. Before this check the lane
+// served byokProxy directly: any local process could proxy any method and
+// path through the route's upstream (including loopback model servers)
+// without the route token. The lane now applies the same checks as the
+// gateway path - route-token credential, POST only, canonical
+// protocol-scoped path, no query - before proxying upstream.
+func byokLaneHandler(route BYOKRoute, target *url.URL) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		credentials := r.Header.Values(byokLaneAuthHeader)
+		if route.Token == "" || len(credentials) != 1 || subtle.ConstantTimeCompare([]byte(credentials[0]), []byte(route.Token)) != 1 {
+			http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.RawPath != "" || strings.Contains(r.URL.Path, "%") || !util.RouteProtocolPath(route.Protocol, r.URL.Path) {
+			http.Error(w, "non-canonical route path", http.StatusBadGateway)
+			return
+		}
+		r.Header.Del(byokLaneAuthHeader)
+		byokProxy(route.ID, target).ServeHTTP(w, r)
+	})
+}
+
+// byokLaneServer builds a lane server with the same timeout set as the
+// gateway server, instead of the previous zero-value http.Server.
+func byokLaneServer(route BYOKRoute, target *url.URL) *http.Server {
+	return &http.Server{Handler: byokLaneHandler(route, target), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
 }
