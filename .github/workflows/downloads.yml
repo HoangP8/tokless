@@ -4,13 +4,22 @@ on:
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
+    inputs:
+      delay_seconds:
+        description: Seconds to wait before scheduling the next update
+        default: "3600"
+  push:
+    branches: [main]
+  release:
+    types: [published]
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: downloads
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   update:
@@ -44,3 +53,12 @@ jobs:
             git commit -m "chore(gh-dl): update downloads snapshot"
             git push origin HEAD:gh-pages
           fi
+
+      - name: Schedule next update
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELAY_SECONDS: ${{ github.event.inputs.delay_seconds || '3600' }}
+        run: |
+          sleep "$DELAY_SECONDS"
+          gh workflow run downloads.yml --repo "$GITHUB_REPOSITORY" --ref main
