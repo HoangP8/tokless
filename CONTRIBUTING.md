@@ -22,7 +22,7 @@ tokless/
 | Add a... | Create | Register |
 | :--- | :--- | :--- |
 | **Tool** | a `ToolManifest` in `internal/tools/<name>.go` | one `core.RegisterTool(...)` line in `Register()` (`tools/contextmode.go`) |
-| **Agent** | an `AgentManifest` in `internal/agents/<name>.go` | one `core.RegisterAgent(...)` line in `Register()` (`agents/codex.go`) |
+| **Agent** | an `AgentManifest` in `internal/agents/<name>.go` | one `core.RegisterAgent(...)` line in `Register()` (`agents/codex.go`), or an `init()` in the agent file (amp, omp, pi, droid) |
 
 Copy the nearest existing file as a template. A tool manifest carries its install step plus `WireFor`, `UnwireFor` and `VerifyFor` maps keyed by agent ID. Tools that only write instructions set `InstructionOnly`.
 

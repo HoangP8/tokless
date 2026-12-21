@@ -159,6 +159,7 @@ tokless update                    # upgrade CLI + all tools
 tokless self-update               # upgrade the tokless binary only
 tokless doctor                    # health: tools, harnesses, routes
 tokless doctor --fix              # start proxy / build index, interactively
+tokless doctor --offline          # skip update checks (no network)
 tokless info                      # install paths, config locations
 tokless index                     # build this project's codegraph index
 
@@ -253,7 +254,7 @@ Where each tool lands. `mcp.json`-style shapes hold MCP server entries; instruct
 | Harness | MCP / tool config | Instruction file |
 | :--- | :--- | :--- |
 | Claude Code | `~/.claude.json` (+ `~/.claude/settings.json` for hooks, permissions) | `~/.claude/CLAUDE.md` |
-| OpenCode | `~/.config/opencode/opencode.json` (`mcp.*`, plugins) | `~/.config/opencode/AGENTS.md` |
+| OpenCode | `~/.config/opencode/opencode.jsonc` (or existing `opencode.json` / `config.json`; `mcp.*`, plugins) | `~/.config/opencode/AGENTS.md` |
 | Codex | `~/.codex/config.toml` (`[mcp_servers.*]`, hooks) | `~/.codex/AGENTS.md` |
 | Antigravity | `~/.gemini/config/mcp_config.json` (+ `~/.gemini/config/hooks.json` for hooks) | `~/.gemini/GEMINI.md` |
 | GitHub Copilot | `~/.copilot/mcp-config.json` (+ `~/.copilot/settings.json`) | `~/.copilot/copilot-instructions.md` |
@@ -290,7 +291,7 @@ harness → 127.0.0.1:8787 (Headroom) → provider
 
 Grok uses Headroom on both paths: its BYOK `base_url` is rewritten to the shared daemon (`8787/v1`), and its OAuth login runs on a Headroom-owned proxy (`28787`). Cursor's proxy route is deprecated and Amp is never auto-wired — those two stay on their native provider.
 
-Manage it with `tokless proxy up | down | status`. Turn start-at-login off with `tokless proxy autostart off` (or `tokless init --no-autostart`). `--agents` scopes any of them to one harness, and `down --agents <list>` leaves shared Headroom running for the rest.
+Manage it with `tokless proxy up | down | status`. Turn start-at-login off with `tokless proxy autostart off` (or `tokless init --no-autostart`). `--agents` scopes `up`, `down` and `status` to one harness (autostart is global), and `down --agents <list>` leaves shared Headroom running for the rest.
 
 ## Contributors
 
