@@ -26,9 +26,27 @@ func grokBuildHomeDir() string {
 
 func grokBuildConfigFile() string { return filepath.Join(grokBuildHomeDir(), "config.toml") }
 
+// grokBuildBareTableOwned reports whether a bare [model.grok-build] section
+// (one outside the marker fences) is tokless-owned. Ownership is proven only
+// by the section's own base_url pointing at the headroom proxy endpoint:
+// every bare table tokless/the legacy flow wrote carries that base_url,
+// while a user's own xAI override points elsewhere (or has no base_url at
+// all). Marker presence is deliberately not proof — the fenced block and a
+// bare table are separate sections, and the bare one may be the user's
+// replacement written after the marker block was installed.
+func grokBuildBareTableOwned(section string) bool {
+	base := util.TomlBlockField(section, "model.grok-build", "base_url")
+	return base != "" && sameProxyBase(base, grokProxyEndpoint())
+}
+
 func stripGrokBuildBlocks(content string) string {
+	// The marker-fenced block is always tokless-owned: strip it unconditionally.
 	stripped := grokBuildBlockRE.ReplaceAllString(content, "")
-	if _, start, end := grokBuildTableSection(stripped); start >= 0 {
+	// A bare [model.grok-build] table is stripped only when it is
+	// tokless-owned (proxy base_url). Any other bare table — a foreign
+	// base_url, or foreign keys such as api_key with no proxy base_url —
+	// is the user's own model override and is preserved verbatim.
+	if section, start, end := grokBuildTableSection(stripped); section != "" && grokBuildBareTableOwned(section) {
 		stripped = stripped[:start] + stripped[end:]
 	}
 	if stripped == content {
