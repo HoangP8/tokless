@@ -117,6 +117,32 @@ func TestUpsertMultilineStringShape(t *testing.T) {
 	}
 }
 
+// An unterminated multi-line string (invalid TOML, found by fuzzing
+// after the four seed shapes were fixed) swallows any appended block
+// under masking; the read paths fall back to an unmasked scan only for
+// that case, so an upsert stays readable by HasBlock/TomlBlockField.
+// Terminated strings keep hiding their contents (see the regression
+// tests for header-hiding strings).
+func TestUpsertAfterUnterminatedString(t *testing.T) {
+	for _, src := range []string{`"""`, "x = \"\"\"abc", "'''\n"} {
+		out := UpsertBlock(src, shapeBlock(), false)
+		if !HasBlock(out, "mcp_servers.codegraph") {
+			t.Errorf("%q: HasBlock false after upsert:\n%q", src, out)
+		}
+		if got := TomlBlockField(out, "mcp_servers.codegraph", "command"); got != "tokless" {
+			t.Errorf("%q: command readback = %q:\n%q", src, got, out)
+		}
+		if out2 := UpsertBlock(out, shapeBlock(), false); out2 != out {
+			t.Errorf("%q: not idempotent:\n1:%q\n2:%q", src, out, out2)
+		}
+	}
+	// A header inside a TERMINATED string stays hidden.
+	hidden := "note = \"\"\"\n[mcp_servers.codegraph]\ncommand = \"x\"\n\"\"\"\n"
+	if HasBlock(hidden, "mcp_servers.codegraph") {
+		t.Errorf("header inside terminated string reported present:\n%q", hidden)
+	}
+}
+
 // The variant guard is not weakened: shapes that would duplicate the
 // table or orphan a child still refuse in UpsertBlock.
 func TestUpsertVariantGuardIntactAfterShapeFix(t *testing.T) {

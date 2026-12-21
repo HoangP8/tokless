@@ -324,6 +324,7 @@ func tomlBodyEnd(src string, offset int, stop func(segs []string, array bool) bo
 // whitespace or a comment, but must be in canonical segment form:
 // variant spellings of the table itself are refused by the unsafe guard.
 func findBlockRange(src, header string, includeChildren bool) *blockRange {
+	orig := src
 	src, _ = tomlMaskStrings(src)
 	headerSegs, ok := parseTomlKeyPath(header)
 	if !ok {
@@ -331,6 +332,21 @@ func findBlockRange(src, header string, includeChildren bool) *blockRange {
 	}
 	reHeader := regexp.MustCompile(`(?m)^[ \t]*\[\s*` + escapeRe(header) + `\s*\][ \t]*(?:#.*)?$`)
 	loc := reHeader.FindStringIndex(src)
+	if loc == nil && tomlHasUnterminatedString(orig) {
+		// The file is invalid TOML: an unterminated multi-line string
+		// masks everything after it, including a block appended by a
+		// previous upsert. Fall back to the unmasked scan so an upsert
+		// stays readable by its own read paths; terminated strings keep
+		// hiding their contents exactly as before.
+		if fb := reHeader.FindStringIndex(orig); fb != nil {
+			end := len(orig)
+			if !includeChildren {
+				return &blockRange{start: fb[0], end: end}
+			}
+			loc = fb
+			src = orig
+		}
+	}
 	if loc == nil {
 		return nil
 	}
@@ -380,6 +396,48 @@ func tomlHeaderVariantExists(src, header string) bool {
 		}
 	})
 	return found
+}
+
+// tomlHasUnterminatedString reports whether src opens a multi-line
+// string that is never closed. Such a file is invalid TOML; lexically the
+// string swallows everything after it, including any table appended
+// later, which is why findBlockRange has a fallback for it.
+func tomlHasUnterminatedString(src string) bool {
+	for i := 0; i < len(src); i++ {
+		switch {
+		case src[i] == '#':
+			nl := strings.IndexByte(src[i:], '\n')
+			if nl < 0 {
+				return false
+			}
+			i += nl
+		case strings.HasPrefix(src[i:], `"""`) || strings.HasPrefix(src[i:], "'''"):
+			delim := src[i : i+3]
+			closed := false
+			for j := i + 3; j+3 <= len(src); j++ {
+				if delim == `"""` && src[j] == '\\' {
+					j++
+				} else if src[j:j+3] == delim {
+					closed = true
+					i = j + 2
+					break
+				}
+			}
+			if !closed {
+				return true
+			}
+		case src[i] == '"' || src[i] == '\'':
+			j := i + 1
+			for j < len(src) && src[j] != '\n' && src[j] != src[i] {
+				if src[i] == '"' && src[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			i = j
+		}
+	}
+	return false
 }
 
 // tomlMultiLineSpans returns the byte spans of the multi-line strings
@@ -1098,6 +1156,11 @@ func TomlBlockField(src, header, key string) string {
 	}
 	masked, _ := tomlMaskStrings(norm)
 	b := parseScalarFields(masked[r.start:r.end])
+	if _, ok := b.Fields[key]; !ok && tomlHasUnterminatedString(norm) {
+		// The range came from findBlockRange's unmasked fallback for an
+		// unterminated string; the masked slice is blank there.
+		b = parseScalarFields(norm[r.start:r.end])
+	}
 	if v, ok := b.Fields[key].(string); ok {
 		return v
 	}
