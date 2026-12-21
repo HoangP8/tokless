@@ -75,6 +75,42 @@ func TestStripGrokBuildBlocksRemovesBareTableAtEOF(t *testing.T) {
 	}
 }
 
+func TestStripGrokBuildBlocksPreservesForeignBareTableWithAPIKey(t *testing.T) {
+	content := "[models]\ndefault = \"grok-4.6\"\n\n[model.grok-build]\nbase_url = \"https://api.x.ai/v1\"\napi_key = \"test-key\"\n"
+	if got := stripGrokBuildBlocks(content); got != content {
+		t.Fatalf("foreign bare table not preserved verbatim:\nwant:\n%s\ngot:\n%s", content, got)
+	}
+}
+
+func TestStripGrokBuildBlocksPreservesBareTableWithAPIKeyAndNoBaseURL(t *testing.T) {
+	content := "[models]\ndefault = \"grok-4.6\"\n\n[model.grok-build]\napi_key = \"test-key\"\n"
+	if got := stripGrokBuildBlocks(content); got != content {
+		t.Fatalf("bare table with api_key and no base_url not preserved verbatim:\nwant:\n%s\ngot:\n%s", content, got)
+	}
+}
+
+func TestStripGrokBuildBlocksRemovesProxyOwnedBareTable(t *testing.T) {
+	content := "[models]\ndefault = \"grok-4.6\"\n\n[model.grok-build]\nbase_url = \"" + grokProxyEndpoint() + "\"\napi_key = \"test-key\"\n\n[model.other]\nname = \"keep\"\n"
+	got := stripGrokBuildBlocks(content)
+	if strings.Contains(got, "[model.grok-build]") || strings.Contains(got, grokProxyEndpoint()) {
+		t.Fatalf("proxy-owned bare table survived strip:\n%s", got)
+	}
+	if !strings.Contains(got, "[model.other]") || !strings.Contains(got, "keep") {
+		t.Fatalf("following table lost:\n%s", got)
+	}
+}
+
+func TestStripGrokBuildBlocksStripsMarkerAlongsideForeignBareTable(t *testing.T) {
+	content := "[models]\ndefault = \"grok-4.6\"\n\n" + renderStripFixture() + "\n\n[model.grok-build]\nbase_url = \"https://api.x.ai/v1\"\napi_key = \"test-key\"\n"
+	got := stripGrokBuildBlocks(content)
+	if strings.Contains(got, "headroom:grok-build") || strings.Contains(got, "127.0.0.1") {
+		t.Fatalf("marker block survived strip:\n%s", got)
+	}
+	if !strings.Contains(got, "[model.grok-build]") || !strings.Contains(got, "https://api.x.ai/v1") || !strings.Contains(got, "test-key") {
+		t.Fatalf("foreign bare table lost alongside marker block:\n%s", got)
+	}
+}
+
 func renderStripFixture() string {
 	return grokBuildMarkerStart + "\n[model.grok-build]\nbase_url = \"http://127.0.0.1:8787/v1\"\n" + grokBuildMarkerEnd
 }

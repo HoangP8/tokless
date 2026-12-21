@@ -26,9 +26,14 @@ func grokBuildHomeDir() string {
 
 func grokBuildConfigFile() string { return filepath.Join(grokBuildHomeDir(), "config.toml") }
 
+func grokBuildBareTableOwned(section string) bool {
+	base := util.TomlBlockField(section, "model.grok-build", "base_url")
+	return base != "" && sameProxyBase(base, grokProxyEndpoint())
+}
+
 func stripGrokBuildBlocks(content string) string {
 	stripped := grokBuildBlockRE.ReplaceAllString(content, "")
-	if _, start, end := grokBuildTableSection(stripped); start >= 0 {
+	if section, start, end := grokBuildTableSection(stripped); section != "" && grokBuildBareTableOwned(section) {
 		stripped = stripped[:start] + stripped[end:]
 	}
 	if stripped == content {
