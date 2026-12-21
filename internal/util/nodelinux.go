@@ -10,17 +10,27 @@ import (
 	"strings"
 )
 
-// DownloadAndExtractTarGz fetches a tar.gz and unpacks it as-is into dest.
+// DownloadAndExtractTarGz fetches a tar.gz and unpacks it into dest.
+// Extraction completes in a staging directory first and files are then
+// swapped into place one by one, so a failed or corrupt extraction never
+// truncates files already installed in dest. Callers that have upstream
+// checksums available must verify the download before calling this (see
+// InstallVerifiedSingleFile); this helper itself has no sums to check.
 func DownloadAndExtractTarGz(url, dest string) error {
 	tmp, err := downloadToTemp(url)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
+	stage, err := stagingDirFor(dest)
+	if err != nil {
 		return err
 	}
-	return ExtractTarGzFlat(tmp, dest)
+	defer os.RemoveAll(stage)
+	if err := ExtractTarGzFlat(tmp, stage); err != nil {
+		return err
+	}
+	return moveTreeIntoPlace(stage, dest)
 }
 
 // nodeUnixArch maps GOARCH to the nodejs.org arch token ("" = unsupported).
@@ -70,7 +80,7 @@ func installNodeUnixTarball() bool {
 		return false
 	}
 	L.Info("Downloading Node.js " + v + " from nodejs.org…")
-	_, _, url := nodeUnixArtifact(runtime.GOOS, arch, v)
+	_, fileBase, url := nodeUnixArtifact(runtime.GOOS, arch, v)
 	tarPath, err := downloadToTemp(url)
 	if err != nil {
 		L.Err("Node download failed: " + err.Error())
@@ -78,10 +88,33 @@ func installNodeUnixTarball() bool {
 	}
 	defer os.Remove(tarPath)
 
+	// Verify against the SHASUMS256.txt nodejs.org publishes next to the
+	// tarball, exactly like EnsurePortableNode. A mismatch or a missing
+	// sum fails closed and leaves any existing install untouched.
+	archive := fileBase + ".tar.gz"
+	sums, err := nodeShasums("https://nodejs.org/dist/" + v + "/SHASUMS256.txt")
+	if err != nil {
+		L.Err("Node checksum fetch failed: " + err.Error())
+		return false
+	}
+	if err := verifySha256(tarPath, archive, sums); err != nil {
+		L.Err("Node checksum verification failed: " + err.Error())
+		return false
+	}
+
 	dest := nodeUnixInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractTarGzStripRoot(tarPath, dest); err != nil {
+	stage, err := stagingDirFor(dest)
+	if err != nil {
+		L.Err("Node staging failed: " + err.Error())
+		return false
+	}
+	defer os.RemoveAll(stage)
+	if err := extractTarGzStripRoot(tarPath, stage); err != nil {
 		L.Err("Node extract failed: " + err.Error())
+		return false
+	}
+	if err := swapDirIntoPlace(stage, dest); err != nil {
+		L.Err("Node install swap failed: " + err.Error())
 		return false
 	}
 

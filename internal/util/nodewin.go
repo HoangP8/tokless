@@ -182,7 +182,8 @@ func installNodeWindowsZip() bool {
 		L.Err("no Node LTS zip available for win-" + arch)
 		return false
 	}
-	url := "https://nodejs.org/dist/" + v + "/node-" + v + "-win-" + arch + ".zip"
+	archive := "node-" + v + "-win-" + arch + ".zip"
+	url := "https://nodejs.org/dist/" + v + "/" + archive
 	L.Info("Downloading Node.js " + v + " from nodejs.org…")
 	tmp, err := downloadToTemp(url)
 	if err != nil {
@@ -190,10 +191,30 @@ func installNodeWindowsZip() bool {
 		return false
 	}
 	defer os.Remove(tmp)
+	// Verify against SHASUMS256.txt, like EnsurePortableNode; fail closed
+	// and leave any existing install untouched on mismatch or missing sum.
+	sums, err := nodeShasums("https://nodejs.org/dist/" + v + "/SHASUMS256.txt")
+	if err != nil {
+		L.Err("Node checksum fetch failed: " + err.Error())
+		return false
+	}
+	if err := verifySha256(tmp, archive, sums); err != nil {
+		L.Err("Node checksum verification failed: " + err.Error())
+		return false
+	}
 	dest := nodeInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractZipStripRoot(tmp, dest); err != nil {
+	stage, err := stagingDirFor(dest)
+	if err != nil {
+		L.Err("Node staging failed: " + err.Error())
+		return false
+	}
+	defer os.RemoveAll(stage)
+	if err := extractZipStripRoot(tmp, stage); err != nil {
 		L.Err("Node unpack failed: " + err.Error())
+		return false
+	}
+	if err := swapDirIntoPlace(stage, dest); err != nil {
+		L.Err("Node install swap failed: " + err.Error())
 		return false
 	}
 	PrependProcessPath(dest)

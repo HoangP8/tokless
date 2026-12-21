@@ -89,35 +89,37 @@ func rtkEnsureInstalled(opts core.RunOpts) (bool, error) {
 	return false, nil
 }
 
+// rtkReleaseBase is the rtk release download prefix (test seam).
+var rtkReleaseBase = "https://github.com/rtk-ai/rtk/releases/latest/download/"
+
 func rtkInstallPrebuilt(asset string, opts core.RunOpts) bool {
-	url := "https://github.com/rtk-ai/rtk/releases/latest/download/" + asset
+	url := rtkReleaseBase + asset
 	dest := filepath.Join(util.Home(), ".local", "bin")
 	_ = os.MkdirAll(dest, 0o755)
 	opts.Reportf("downloading binary", 0.3)
 	util.L.Sub("downloading " + asset + "…")
-	if util.IsWin {
-		ps := strings.Join([]string{
-			"$ErrorActionPreference='Stop'",
-			"Invoke-WebRequest -UseBasicParsing -Uri '" + url + "' -OutFile $env:TEMP\\rtk.zip",
-			"Expand-Archive -Force -Path $env:TEMP\\rtk.zip -DestinationPath '" + dest + "'",
-			"Remove-Item $env:TEMP\\rtk.zip",
-		}, "; ")
-		if util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{}).Code != 0 {
-			return false
-		}
-		util.PrependProcessPath(dest)
-		return true
-	}
 	opts.Reportf("extracting", 0.8)
-	if err := util.DownloadAndExtractTarGz(url, dest); err != nil {
+	// rtk publishes a checksums.txt alongside every release (its own
+	// install.sh refuses to install without it). Verify the archive
+	// against it and swap the binary into place from a staging directory
+	// instead of extracting over the live bin directory; a mismatch, a
+	// missing sum, or a failed extraction leaves an existing rtk binary
+	// untouched. This replaces the old Windows PowerShell path too, which
+	// expanded the zip in place with no verification at all.
+	binName := "rtk"
+	if util.IsWin {
+		binName = "rtk.exe"
+	}
+	if err := util.InstallVerifiedSingleFile(url, asset, rtkReleaseBase+"checksums.txt", dest, binName); err != nil {
+		util.L.Debug("rtk verified install failed: " + err.Error())
 		return false
 	}
-	rtkBin := filepath.Join(dest, "rtk")
+	rtkBin := filepath.Join(dest, binName)
 	_ = os.Chmod(rtkBin, 0o755)
 	if !util.Exists(rtkBin) {
 		return false
 	}
-	if !util.BinaryHealthy(rtkBin) {
+	if !util.IsWin && !util.BinaryHealthy(rtkBin) {
 		util.L.Debug("rtk prebuilt binary failed --version probe; trying fallback installers")
 		_ = os.Remove(rtkBin)
 		return false
