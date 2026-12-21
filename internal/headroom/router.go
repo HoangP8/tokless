@@ -110,7 +110,7 @@ var routerTransport http.RoundTripper = &http.Transport{
 	Proxy:                 nil,
 	DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 	TLSHandshakeTimeout:   10 * time.Second,
-	ResponseHeaderTimeout: 60 * time.Second,
+	ResponseHeaderTimeout: llmResponseHeaderTimeout,
 	IdleConnTimeout:       90 * time.Second,
 }
 

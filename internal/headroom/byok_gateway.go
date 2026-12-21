@@ -74,7 +74,18 @@ func (p *reverseProxyBufferPool) Put(b []byte) {
 
 var byokBufferPool = newReverseProxyBufferPool()
 
-var byokTransportFactory = func() http.RoundTripper {
+// llmResponseHeaderTimeout bounds how long the LLM data path waits for
+// upstream response headers. Reasoning models routinely take longer than
+// the old 60s bound to produce a first byte on non-streaming calls, so
+// healthy upstreams were cut off with a 502. Streaming responses deliver
+// headers promptly, so a generous bound still fails genuinely dead
+// upstreams while tolerating slow ones. It is a var so tests can shrink
+// it to test-scale values.
+var llmResponseHeaderTimeout = 10 * time.Minute
+
+var byokTransportFactory = newByokTransport
+
+func newByokTransport() http.RoundTripper {
 	return &http.Transport{
 		DialContext:           safeDialContext,
 		Proxy:                 nil,
@@ -82,7 +93,7 @@ var byokTransportFactory = func() http.RoundTripper {
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: llmResponseHeaderTimeout,
 	}
 }
 
