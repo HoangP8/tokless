@@ -140,10 +140,8 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		if ec != spawn.Command {
 			return false, f
 		}
-		for _, k := range em.Keys() {
-			if k != "command" && k != "args" && k != "enabledTools" {
-				return false, f
-			}
+		if !droidMcpEntryToklessShaped(em, spawn, toolID) {
+			return false, f
 		}
 	}
 
@@ -160,6 +158,60 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		file = f
 	}
 	return changed, file
+}
+
+// droidMcpArgsManaged accepts args an earlier install wrote, such as a target
+// path from a previous Node version.
+func droidMcpArgsManaged(toolID string, v any) bool {
+	args, ok := ompStrings(v)
+	if !ok {
+		return false
+	}
+	switch toolID {
+	case "codegraph":
+		return len(args) > 3 && args[0] == "run-mcp" && args[1] == "--agent" && args[2] == "droid" && ompCodegraphTarget(args[3:])
+	case "context-mode":
+		_, target, ok := util.SplitContextModeArgs(args)
+		return ok && ompContextModeTarget(target)
+	case "projectmem":
+		return len(args) == 4 && args[0] == "run-mcp" && args[1] == "--tool" && args[2] == "projectmem" && isOmpBinary(args[3], "pjm-mcp")
+	}
+	return false
+}
+
+func droidMcpEntryToklessShaped(em *util.OrderedMap, spawn util.McpSpawn, toolID string) bool {
+	_, hasTools := droidEnabledTools[toolID]
+	for _, k := range em.Keys() {
+		switch k {
+		case "command", "args":
+		case "enabledTools":
+			if !hasTools {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if ec, _ := em.Get("command"); ec != spawn.Command {
+		return false
+	}
+	if ea, exists := em.Get("args"); exists {
+		if !argsEq(ea, spawn.Args) && !droidMcpArgsManaged(toolID, ea) {
+			return false
+		}
+	}
+	if et, exists := em.Get("enabledTools"); exists {
+		arr, ok := et.([]any)
+		if !ok {
+			return false
+		}
+		for _, v := range arr {
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // enabledToolsEq compares an enabledTools value read from JSONC (any) against
@@ -657,7 +709,7 @@ func RemoveDroidCodegraphIndexHook() {
 
 // HasDroidCodegraphIndexHook reports whether the codegraph SessionStart hook is installed.
 func HasDroidCodegraphIndexHook() bool {
-	return droidHasHook("SessionStart", "index --auto droid")
+	return droidHasManagedHook("SessionStart", "", true, "index", "--auto", "droid")
 }
 
 // --- projectmem SessionStart hook ---
@@ -694,7 +746,7 @@ func RemoveDroidProjectmemHook() {
 }
 
 func HasDroidProjectmemHook() bool {
-	return droidHasHook("SessionStart", "projectmem-hook claude")
+	return droidHasManagedHook("SessionStart", "", true, "projectmem-hook", "claude")
 }
 
 // --- Context-Mode: MCP + AGENTS.md instruction only, no PreToolUse hook (agy pattern) ---

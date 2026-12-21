@@ -450,6 +450,212 @@ func TestDroidRegistered(t *testing.T) {
 	}
 }
 
+func droidCodegraphSpawn() util.McpSpawn {
+	return util.WrapAutoIndex("droid", util.PickMcpSpawn("codegraph", "serve", "--mcp"))
+}
+
+func writeDroidMcpEntry(t *testing.T, toolID string, entry *util.OrderedMap) string {
+	t.Helper()
+	cfg := util.NewOrderedMap()
+	servers := util.NewOrderedMap()
+	servers.Set(toolID, entry)
+	cfg.Set("mcpServers", servers)
+	raw := util.StringifyJSON(cfg)
+	if err := util.WriteFile(droidMcpFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestConfigureDroidMcp_RefusesForeignSameCommandEntry(t *testing.T) {
+	spawn := droidCodegraphSpawn()
+	cases := []struct {
+		name   string
+		mutate func(entry *util.OrderedMap)
+	}{
+		{"env and disabled", func(e *util.OrderedMap) {
+			env := util.NewOrderedMap()
+			env.Set("API_TOKEN", "user-secret")
+			e.Set("env", env)
+			e.Set("disabled", true)
+		}},
+		{"env only", func(e *util.OrderedMap) {
+			env := util.NewOrderedMap()
+			env.Set("API_TOKEN", "user-secret")
+			e.Set("env", env)
+		}},
+		{"disabled only", func(e *util.OrderedMap) { e.Set("disabled", true) }},
+		{"timeout only", func(e *util.OrderedMap) { e.Set("timeout", 30) }},
+		{"custom args", func(e *util.OrderedMap) {
+			e.Set("args", append(append([]string{}, spawn.Args...), "--user-flag"))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			entry := util.NewOrderedMap()
+			entry.Set("command", spawn.Command)
+			entry.Set("args", spawn.Args)
+			entry.Set("enabledTools", CodegraphDroidToolNames)
+			tc.mutate(entry)
+			raw := writeDroidMcpEntry(t, "codegraph", entry)
+
+			changed, _ := ConfigureDroidMcp("codegraph")
+			if changed {
+				t.Fatal("foreign same-command entry must not be replaced")
+			}
+			got, _ := util.ReadFileSafe(droidMcpFile())
+			if got != raw {
+				t.Fatalf("foreign entry changed:\n got: %s\nwant: %s", got, raw)
+			}
+		})
+	}
+}
+
+func TestConfigureDroidMcp_UpdatesToklessShapedEntry(t *testing.T) {
+	setTestHome(t)
+	spawn := droidCodegraphSpawn()
+	entry := util.NewOrderedMap()
+	entry.Set("command", spawn.Command)
+	entry.Set("args", spawn.Args)
+	entry.Set("enabledTools", []string{"stale_tool"})
+	raw := writeDroidMcpEntry(t, "codegraph", entry)
+
+	changed, file := ConfigureDroidMcp("codegraph")
+	if !changed || file == "" {
+		t.Fatalf("tokless-shaped entry must still update: changed=%v file=%q", changed, file)
+	}
+	got, _ := util.ReadFileSafe(droidMcpFile())
+	if got == raw {
+		t.Fatal("tokless-shaped entry was not updated")
+	}
+	cfg := util.TryParseJsonc(got)
+	servers, _ := cfg.Get("mcpServers")
+	sm, _ := servers.(*util.OrderedMap)
+	v, _ := sm.Get("codegraph")
+	em, _ := v.(*util.OrderedMap)
+	et, _ := em.Get("enabledTools")
+	if !enabledToolsEq(et, CodegraphDroidToolNames) {
+		t.Fatalf("enabledTools not refreshed: %v", et)
+	}
+	if _, exists := em.Get("env"); exists {
+		t.Fatal("updated entry must not gain foreign keys")
+	}
+	if changed, _ := ConfigureDroidMcp("codegraph"); changed {
+		t.Fatal("expected idempotent after update")
+	}
+}
+
+func TestConfigureDroidMcp_RefreshesStaleBinaryTarget(t *testing.T) {
+	setTestHome(t)
+	spawn := droidCodegraphSpawn()
+	entry := util.NewOrderedMap()
+	entry.Set("command", spawn.Command)
+	entry.Set("args", []string{"run-mcp", "--agent", "droid", "/old/node/bin/codegraph", "serve", "--mcp"})
+	entry.Set("enabledTools", CodegraphDroidToolNames)
+	raw := writeDroidMcpEntry(t, "codegraph", entry)
+
+	changed, _ := ConfigureDroidMcp("codegraph")
+	if !changed {
+		t.Fatal("stale tokless-shaped target was not refreshed")
+	}
+	got, _ := util.ReadFileSafe(droidMcpFile())
+	if got == raw {
+		t.Fatal("stale target was not rewritten")
+	}
+	cfg := util.TryParseJsonc(got)
+	servers, _ := cfg.Get("mcpServers")
+	sm, _ := servers.(*util.OrderedMap)
+	v, _ := sm.Get("codegraph")
+	em, _ := v.(*util.OrderedMap)
+	ea, _ := em.Get("args")
+	if !argsEq(ea, spawn.Args) {
+		t.Fatalf("args not refreshed: got %v want %v", ea, spawn.Args)
+	}
+}
+
+func TestDroidHooks_ForeignSubstringDoesNotVerify(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"codegraph substring", `{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"echo index --auto droid"}]}]}`},
+		{"projectmem substring", `{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"echo projectmem-hook claude"}]}]}`},
+		{"codegraph wrapper", `{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"custom-wrapper index --auto droid"}]}]}`},
+		{"projectmem wrapper", `{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"custom-wrapper projectmem-hook claude"}]}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			if err := util.WriteFile(droidHooksFile(), tc.raw); err != nil {
+				t.Fatal(err)
+			}
+			if HasDroidCodegraphIndexHook() {
+				t.Fatal("foreign substring/wrapper hook must not verify as codegraph index hook")
+			}
+			if HasDroidProjectmemHook() {
+				t.Fatal("foreign substring/wrapper hook must not verify as projectmem hook")
+			}
+		})
+	}
+}
+
+func TestDroidHooks_ExactFixtureVerifies(t *testing.T) {
+	setTestHome(t)
+	cg := toklessCommand("index", "--auto", "droid")
+	pm := toklessCommand("projectmem-hook", "claude")
+	if cg == "" || pm == "" {
+		t.Skip("no persisted tokless command in test env")
+	}
+	raw := `{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"` + cg + `","timeout":120},{"type":"command","command":"` + pm + `","timeout":15}]}]}`
+	if err := util.WriteFile(droidHooksFile(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if !HasDroidCodegraphIndexHook() {
+		t.Fatal("exact codegraph fixture must verify")
+	}
+	if !HasDroidProjectmemHook() {
+		t.Fatal("exact projectmem fixture must verify")
+	}
+	for _, bad := range []string{
+		`{"SessionStart":[{"matcher":"Other","hooks":[{"type":"command","command":"` + cg + `"}]}]}`,
+		`{"SessionStart":[{"matcher":"","hooks":[{"type":"prompt","command":"` + cg + `"}]}]}`,
+	} {
+		if err := util.WriteFile(droidHooksFile(), bad); err != nil {
+			t.Fatal(err)
+		}
+		if HasDroidCodegraphIndexHook() {
+			t.Fatalf("non-exact hook must not verify: %s", bad)
+		}
+	}
+}
+
+func TestInstallDroidHooks_GenuineHooksVerify(t *testing.T) {
+	setTestHome(t)
+	if !InstallDroidCodegraphIndexHook() {
+		t.Fatal("codegraph index hook install failed")
+	}
+	if !HasDroidCodegraphIndexHook() {
+		t.Fatal("installed codegraph index hook must verify")
+	}
+	if !InstallDroidProjectmemHook() {
+		t.Fatal("projectmem hook install failed")
+	}
+	if !HasDroidProjectmemHook() {
+		t.Fatal("installed projectmem hook must verify")
+	}
+	if !HasDroidCodegraphIndexHook() {
+		t.Fatal("codegraph hook must survive projectmem install")
+	}
+	RemoveDroidProjectmemHook()
+	if HasDroidProjectmemHook() {
+		t.Fatal("projectmem hook must not verify after remove")
+	}
+	if !HasDroidCodegraphIndexHook() {
+		t.Fatal("codegraph hook must survive projectmem remove")
+	}
+}
+
 // --- helpers ---
 
 func containsStr(s, sub string) bool {
