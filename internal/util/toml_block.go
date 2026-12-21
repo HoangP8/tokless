@@ -18,7 +18,9 @@ func tomlNormalize(src string) (string, tomlStyle) {
 		st.bom = true
 		src = strings.TrimPrefix(src, tomlBOM)
 	}
-	if strings.Contains(src, "\r\n") {
+	// CRLF style only when every newline is CRLF; a lone CR or mixed
+	// endings must not flip style on the next edit (idempotency).
+	if strings.Contains(src, "\r\n") && !strings.Contains(strings.ReplaceAll(src, "\r\n", ""), "\n") {
 		st.crlf = true
 		src = strings.ReplaceAll(src, "\r\n", "\n")
 	}
