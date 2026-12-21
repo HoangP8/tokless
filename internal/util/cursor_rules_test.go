@@ -170,3 +170,43 @@ func TestCreateCursorRuleFileNoReplace(t *testing.T) {
 		t.Fatal("symlink target outside dir was created")
 	}
 }
+
+func TestInstallCursorProjectRulesRefusesSymlinkedCursorDir(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(workspace, ".cursor")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err == nil || ok {
+		t.Fatalf("symlinked .cursor accepted: ok=%v err=%v", ok, err)
+	}
+	if ok, err := InstallCursorProjectRules(workspace, true, nil); err == nil || ok {
+		t.Fatalf("symlinked .cursor accepted in dry-run: ok=%v err=%v", ok, err)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("rules written outside workspace: %v", entries)
+	}
+
+	workspace = t.TempDir()
+	outside = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(workspace, ".cursor", "rules")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err == nil || ok {
+		t.Fatalf("symlinked .cursor/rules accepted: ok=%v err=%v", ok, err)
+	}
+	entries, err = os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("rules written outside workspace: %v", entries)
+	}
+}

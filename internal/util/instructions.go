@@ -69,10 +69,13 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 	if !info.IsDir() {
 		return false, fmt.Errorf("Cursor workspace is not a directory: %s", workspace)
 	}
+	rulesDir, safe := SafeProjectPath(workspace, filepath.Join(".cursor", "rules"))
+	if !safe {
+		return false, fmt.Errorf("refusing Cursor project rules through a symlinked .cursor directory")
+	}
 	if dryRun {
 		return true, nil
 	}
-	rulesDir := filepath.Join(workspace, ".cursor", "rules")
 	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
 		return false, fmt.Errorf("create Cursor rules directory: %w", err)
 	}
