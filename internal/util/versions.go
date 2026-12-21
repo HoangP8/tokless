@@ -312,16 +312,20 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 	}
 	// Latest (slow, network) is cached; installed (fast, local) is always live.
 	latest := cachedLatestFor(force, ids)
-	out := map[string]VersionInfo{}
+	// Installed probes spawn per tool; run them concurrently.
+	type probe struct {
+		id        string
+		installed *string
+		present   bool
+	}
+	probes := make([]probe, len(ids))
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, id := range ids {
-		ch, ok := versionChannels[id]
-		if !ok {
+	for i, id := range ids {
+		if _, ok := versionChannels[id]; !ok {
 			continue
 		}
 		wg.Add(1)
-		go func(id, ch string) {
+		go func(i int, id string) {
 			defer wg.Done()
 			installed := InstalledVersionFor(id)
 			present := installed != nil
@@ -331,12 +335,17 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 			case "projectmem":
 				present = ProjectmemInstalled()
 			}
-			mu.Lock()
-			out[id] = VersionInfo{Installed: installed, Latest: latest[id], Channel: ch, Present: present}
-			mu.Unlock()
-		}(id, ch)
+			probes[i] = probe{id, installed, present}
+		}(i, id)
 	}
 	wg.Wait()
+	out := map[string]VersionInfo{}
+	for _, pr := range probes {
+		if pr.id == "" {
+			continue
+		}
+		out[pr.id] = VersionInfo{Installed: pr.installed, Latest: latest[pr.id], Channel: versionChannels[pr.id], Present: pr.present}
+	}
 	return out
 }
 

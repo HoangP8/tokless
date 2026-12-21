@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -302,6 +303,7 @@ func runDoctorCommandTimeout(d time.Duration, binary string, args ...string) (st
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.WaitDelay = time.Second
 	util.HideWindow(cmd)
 	out, err := util.CappedOutput(cmd)
 	return strings.TrimSpace(string(out)), err
@@ -318,41 +320,58 @@ func toolStatsBinary(tool string) string {
 }
 
 func doctorToolStats(projectDir string, isProject bool) map[string][]string {
+	// Each tool stats call spawns a process (headroom Python alone takes
+	// seconds); they are independent, so run them concurrently.
+	tools := []string{"headroom", "projectmem", "rtk", "codegraph", "context-mode"}
+	results := make([][]string, len(tools))
+	var wg sync.WaitGroup
+	for i, tool := range tools {
+		wg.Add(1)
+		go func(i int, tool string) {
+			defer wg.Done()
+			results[i] = doctorOneToolStats(tool, projectDir, isProject)
+		}(i, tool)
+	}
+	wg.Wait()
 	stats := make(map[string][]string)
-	for _, tool := range []string{"headroom", "projectmem", "rtk", "codegraph", "context-mode"} {
-		if tool == "context-mode" {
-			if toolStatsBinary(tool) != "" {
-				stats[tool] = contextModeStats(util.Home())
-			}
-			continue
+	for i, tool := range tools {
+		if results[i] != nil {
+			stats[tool] = results[i]
 		}
-		bin := toolStatsBinary(tool)
-		if bin == "" {
-			continue
-		}
-		var args []string
-		switch tool {
-		case "headroom":
-			stats[tool] = headroomStatsSummary()
-			continue
-		case "projectmem":
-			args = []string{"stats", "--format", "json"}
-		case "rtk":
-			args = []string{"gain"}
-		case "codegraph":
-			if !isProject {
-				continue
-			}
-			args = []string{"status", "--json", projectDir}
-		}
-		out, err := runDoctorCommand(bin, args...)
-		if err != nil {
-			stats[tool] = []string{statusInfo("unavailable")}
-			continue
-		}
-		stats[tool] = labelledStats(tool, out)
 	}
 	return stats
+}
+
+func doctorOneToolStats(tool, projectDir string, isProject bool) []string {
+	if tool == "context-mode" {
+		if toolStatsBinary(tool) != "" {
+			return contextModeStats(util.Home())
+		}
+		return nil
+	}
+	bin := toolStatsBinary(tool)
+	if bin == "" {
+		return nil
+	}
+	var args []string
+	switch tool {
+	case "headroom":
+		return headroomStatsSummary()
+	case "projectmem":
+		args = []string{"stats", "--format", "json"}
+	case "rtk":
+		args = []string{"gain"}
+	case "codegraph":
+		if !isProject {
+			return nil
+		}
+		args = []string{"status", "--json", projectDir}
+	}
+	out, err := runDoctorCommand(bin, args...)
+	if err != nil {
+		return []string{statusInfo("unavailable")}
+	}
+	return labelledStats(tool, out)
 }
 
 func contextModeStats(home string) []string {
@@ -406,13 +425,22 @@ func headroomStatsSummary() []string {
 	if bin == "" {
 		return []string{util.C.Dim("unavailable")}
 	}
-	raw, err := runDoctorCommandTimeout(20*time.Second, bin, "savings", "--json")
+	// savings and perf are independent Python spawns, seconds each.
+	var raw, perfRaw string
+	var err error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		raw, err = runDoctorCommandTimeout(20*time.Second, bin, "savings", "--json")
+	}()
+	go func() {
+		defer wg.Done()
+		perfRaw, _ = runDoctorCommandTimeout(20*time.Second, bin, "perf", "--format", "json", "--hours", "720")
+	}()
+	wg.Wait()
 	if err != nil {
 		return []string{util.C.Dim("unavailable")}
-	}
-	perfRaw, perfErr := runDoctorCommandTimeout(20*time.Second, bin, "perf", "--format", "json", "--hours", "720")
-	if perfErr != nil {
-		perfRaw = ""
 	}
 	return headroomStatsRows(raw, perfRaw)
 }
