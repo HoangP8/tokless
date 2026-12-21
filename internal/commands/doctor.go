@@ -238,6 +238,9 @@ func RunDoctor(offline, fix bool) int {
 	}
 	util.TreeClose()
 
+	if fix && !util.IsInteractive() {
+		util.L.Raw("  " + util.C.Yellow(util.Sym.Warn) + " --fix in a non-interactive shell: applying fixes without prompting (previously --fix was silently ignored here).")
+	}
 	if fix && util.IsInteractive() {
 		repaired := false
 		if !proxyRunningNow && util.Confirm("Start proxy now?", false) {
@@ -258,6 +261,9 @@ func RunDoctor(offline, fix bool) int {
 			}
 		}
 	}
+	doctorApplyFixes(fix, util.IsInteractive(), util.Confirm,
+		!proxyRunningNow,
+		isProject && projectErr == nil && !toolindex.HasCodegraphIndex(projectDir))
 
 	broken := 0
 	installedAgents := len(reports)
@@ -910,3 +916,28 @@ func listToolVersions(tools []*core.ToolManifest, v map[string]util.VersionInfo,
 }
 
 func stdoutTTY() bool { return util.StdoutANSI() && !util.RunningInsideClaudeCode() }
+
+// Doctor --fix actions, behind seams for tests.
+var (
+	doctorFixStartProxy = func() { RunProxyUp(InitOptions{}) }
+	doctorFixBuildIndex = func() { RunIndex(InitOptions{}, false) }
+)
+
+// doctorApplyFixes runs the repairs --fix promises. Interactively each
+// repair is confirmed first; in a non-interactive shell (pipe/CI) the
+// repairs are applied directly - before this, --fix was a silent no-op
+// there because the whole block was gated on IsInteractive.
+func doctorApplyFixes(fix, interactive bool, confirm func(string, bool) bool, needsProxy, needsIndex bool) (startedProxy, builtIndex bool) {
+	if !fix {
+		return false, false
+	}
+	if needsProxy && (!interactive || confirm("Start proxy now?", false)) {
+		doctorFixStartProxy()
+		startedProxy = true
+	}
+	if needsIndex && (!interactive || confirm("Build project index now?", false)) {
+		doctorFixBuildIndex()
+		builtIndex = true
+	}
+	return startedProxy, builtIndex
+}
