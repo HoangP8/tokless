@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 VERSION="${1:-$(git describe --tags --abbrev=0 2>/dev/null || echo 0.0.0)}"
 VERSION="${VERSION#v}"
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+  echo "invalid version: $VERSION (want X.Y.Z[-prerelease][+build])" >&2
+  exit 1
+fi
 PKG="github.com/HoangP8/tokless/internal/util"
 OUT="dist/release"
 
