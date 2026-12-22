@@ -298,6 +298,10 @@ func antigravityClearProcessEnv() {
 const antigravityProbeTimeout = 15 * time.Second
 
 func antigravityRunPowerShell(ps string) util.ExecResult {
+	// Parallel test processes share the real HKCU Environment key.
+	if os.Getenv("TOKLESS_TEST") == "1" {
+		return util.ExecResult{}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), antigravityProbeTimeout)
 	defer cancel()
 	return util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{Capture: true, Ctx: ctx})
