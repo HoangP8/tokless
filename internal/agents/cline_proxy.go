@@ -152,7 +152,7 @@ func clineRoutedProvider(existing *util.OrderedMap, register bool) (*util.Ordere
 	rollback := func() {}
 	if register {
 		// Headroom rejects upstreams that have no registered route.
-		_, _, previous, ok := registerBYOKRoute("cline", clineProviderName, "openai-completions", upstream)
+		_, previous, ok := registerBYOKRoute("cline", clineProviderName, "openai-completions", upstream)
 		if !ok {
 			return nil, false, nil
 		}

@@ -900,7 +900,7 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 			routed[id] = true
 			continue
 		}
-		_, routeHeader, previousRoute, routeOK := registerBYOKRoute("droid", id, "openai-completions", upstream)
+		routeHeader, previousRoute, routeOK := registerBYOKRoute("droid", id, "openai-completions", upstream)
 		if strings.HasPrefix(strings.ToLower(upstream), "https://") && !routeOK {
 			for _, route := range registeredRoutes {
 				_ = rollbackBYOKRoute("droid", route.id, route.previous)
@@ -954,12 +954,6 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 }
 
 func droidSettingsFile() string { return filepath.Join(droidDir(), "settings.json") }
-
-// isBYOKGatewayBase reports the tokless BYOK gateway, with or without /v1.
-func isBYOKGatewayBase(base string) bool {
-	gateway := util.BYOKGatewayEndpoint()
-	return sameProxyBase(base, gateway) || sameProxyBase(base, gateway+"/v1")
-}
 
 // droidEntryManaged reports the reserved headroom entry, ignoring droid-rewritten id/index/noImageSupport; other extras mean foreign.
 func droidEntryManaged(em, desired *util.OrderedMap) bool {

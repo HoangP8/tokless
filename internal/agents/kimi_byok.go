@@ -177,7 +177,6 @@ func DiscoverKimiBYOK() []openCodeBYOK {
 	return out
 }
 
-// kimiGatewayBase accepts the bare gateway and the /v1 form.
 // kimiHeadroomUpstream splits a real provider base URL into the origin
 // headroom forwards to (x-headroom-base-url) and the chat-completions
 // path (x-headroom-original-path). ok is false when the URL cannot be
@@ -200,15 +199,10 @@ func kimiHeadroomBase(base string) bool {
 	return sameProxyBase(base, ProxyEndpointFor("kimi"))
 }
 
-func kimiGatewayBase(base string) bool {
-	g := util.BYOKGatewayEndpoint()
-	return sameProxyBase(base, g) || sameProxyBase(base, g+"/v1")
-}
-
 // kimiProxyBase matches either the headroom front (current) or the
 // gateway (legacy) form.
 func kimiProxyBase(base string) bool {
-	return kimiHeadroomBase(base) || kimiGatewayBase(base)
+	return kimiHeadroomBase(base) || isBYOKGatewayBase(base)
 }
 
 // kimiHasGatewayProvider reports whether an eligible provider already points at
@@ -587,7 +581,7 @@ func configureKimiProxyLocked() (changed bool, file string) {
 			continue
 		}
 		upstream := normalizedHeadroomUpstream(provider.BaseURL, provider.Protocol)
-		_, routeHeader, previous, routeOK := registerBYOKRoute("kimi", provider.ID, provider.Protocol, upstream)
+		routeHeader, previous, routeOK := registerBYOKRoute("kimi", provider.ID, provider.Protocol, upstream)
 		if !routeOK {
 			rollback()
 			return false, file

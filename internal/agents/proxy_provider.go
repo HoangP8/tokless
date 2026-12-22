@@ -324,6 +324,12 @@ func byokGatewayBase(base string) string {
 	return gateway + "/v1"
 }
 
+// isBYOKGatewayBase reports the tokless BYOK gateway, with or without /v1.
+func isBYOKGatewayBase(base string) bool {
+	gateway := util.BYOKGatewayEndpoint()
+	return sameProxyBase(base, gateway) || sameProxyBase(base, gateway+"/v1")
+}
+
 func proxyEndpointForAPI(api string) string {
 	if api == "anthropic-messages" {
 		return util.HeadroomProxyURL()
@@ -336,17 +342,17 @@ func proxyEndpointForAPI(api string) string {
 
 // registerBYOKRoute records native-provider routing metadata before wiring the
 // provider. Credentials remain in the provider's native configuration.
-func registerBYOKRoute(agent, id, api, upstream string) (string, string, BYOKRoute, bool) {
+func registerBYOKRoute(agent, id, api, upstream string) (string, BYOKRoute, bool) {
 	protocol := util.BYOKRouteProtocol(api)
 	if protocol == "" || strings.TrimSpace(upstream) == "" {
-		return "", "", BYOKRoute{}, false
+		return "", BYOKRoute{}, false
 	}
 	namespacedID := agent + ":" + id
 	route, previous, err := util.UpsertBYOKRoute(namespacedID, protocol, upstream)
 	if err != nil {
-		return "", "", BYOKRoute{}, false
+		return "", BYOKRoute{}, false
 	}
-	return util.BYOKGatewayEndpoint(), util.BYOKRouteHeader(route), previous, true
+	return util.BYOKRouteHeader(route), previous, true
 }
 
 // rollbackBYOKRoute restores prior state without clobbering a route recreated by another writer.

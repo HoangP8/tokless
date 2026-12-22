@@ -528,7 +528,7 @@ func kiloNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEntr
 			routed[id] = true
 			continue
 		}
-		_, routeHeader, previousRoute, routeOK := registerBYOKRoute("kilo", id, "openai-completions", upstream)
+		routeHeader, previousRoute, routeOK := registerBYOKRoute("kilo", id, "openai-completions", upstream)
 		if strings.HasPrefix(strings.ToLower(upstream), "https://") && !routeOK {
 			for _, route := range registeredRoutes {
 				_ = rollbackBYOKRoute("kilo", route.id, route.previous)

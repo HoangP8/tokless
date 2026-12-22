@@ -117,12 +117,6 @@ func zcodeRestoreBase(api *util.OrderedMap, original string) {
 	}
 }
 
-// zcodeGatewayBase accepts the bare gateway and the /v1 form.
-func zcodeGatewayBase(base string) bool {
-	g := util.BYOKGatewayEndpoint()
-	return sameProxyBase(base, g) || sameProxyBase(base, g+"/v1")
-}
-
 // zcodeHeadroomBase reports whether base points at the headroom front.
 func zcodeHeadroomBase(base string) bool {
 	return sameProxyBase(base, ProxyEndpointFor("zcode"))
@@ -131,7 +125,7 @@ func zcodeHeadroomBase(base string) bool {
 // zcodeProxyBase matches either the headroom front (current) or the
 // gateway (legacy) form.
 func zcodeProxyBase(base string) bool {
-	return zcodeHeadroomBase(base) || zcodeGatewayBase(base)
+	return zcodeHeadroomBase(base) || isBYOKGatewayBase(base)
 }
 
 // zcodeHeadroomUpstream splits a real provider base URL into the origin
@@ -501,7 +495,7 @@ func configureZcodeProxyLocked() (changed bool, file string) {
 			continue
 		}
 		upstream := normalizedHeadroomUpstream(provider.BaseURL, provider.Protocol)
-		_, routeHeader, previous, routeOK := registerBYOKRoute("zcode", provider.ID, provider.Protocol, upstream)
+		routeHeader, previous, routeOK := registerBYOKRoute("zcode", provider.ID, provider.Protocol, upstream)
 		if !routeOK {
 			rollback()
 			return false, file

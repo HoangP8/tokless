@@ -108,15 +108,10 @@ func dshHeadroomBase(base string) bool {
 	return sameProxyBase(base, ProxyEndpointFor("dsh"))
 }
 
-func dshGatewayBase(base string) bool {
-	g := util.BYOKGatewayEndpoint()
-	return sameProxyBase(base, g) || sameProxyBase(base, g+"/v1")
-}
-
 // dshProxyBase matches either the headroom front (current) or the gateway
 // (legacy) form.
 func dshProxyBase(base string) bool {
-	return dshHeadroomBase(base) || dshGatewayBase(base)
+	return dshHeadroomBase(base) || isBYOKGatewayBase(base)
 }
 
 // dshFindPluginBlock returns the line span of the plugin block whose id equals
@@ -392,7 +387,7 @@ func DiscoverDshBYOK() []openCodeBYOK {
 		base, _, _ := dshProviderField(lines, provLine, provEnd, "baseURL")
 		if isAbsoluteHTTP(base) && isValidBYOKUpstream(base) &&
 			!sameProxyBase(base, strings.TrimRight(ProxyEndpointFor("dsh"), "/")) &&
-			!dshGatewayBase(base) {
+			!isBYOKGatewayBase(base) {
 			// keep the on-disk original
 		} else if s, ok := stashed[id]; ok && s.BaseURL != "" {
 			base = s.BaseURL
@@ -567,7 +562,7 @@ func configureDshProxyLocked() (changed bool, file string) {
 			continue
 		}
 		upstream := normalizedHeadroomUpstream(provider.BaseURL, provider.Protocol)
-		_, routeHeader, previous, routeOK := registerBYOKRoute("dsh", provider.ID, provider.Protocol, upstream)
+		routeHeader, previous, routeOK := registerBYOKRoute("dsh", provider.ID, provider.Protocol, upstream)
 		if !routeOK {
 			rollback()
 			return false, file

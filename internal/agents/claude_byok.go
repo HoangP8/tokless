@@ -166,14 +166,14 @@ func claudeTakeoverBYOK(cfg *util.OrderedMap, env *util.OrderedMap, upstream str
 	routeRegistered := false
 	// Only fail if HTTPS upstream registration fails
 	if strings.HasPrefix(normalizedUpstream, "https://") {
-		if _, _, prev, ok := registerBYOKRoute("claude", claudeByokStashProvider, "anthropic-messages", normalizedUpstream); !ok {
+		if _, prev, ok := registerBYOKRoute("claude", claudeByokStashProvider, "anthropic-messages", normalizedUpstream); !ok {
 			return false
 		} else {
 			previousRoute = prev
 			routeRegistered = true
 		}
 	} else {
-		if _, _, prev, ok := registerBYOKRoute("claude", claudeByokStashProvider, "anthropic-messages", normalizedUpstream); ok {
+		if _, prev, ok := registerBYOKRoute("claude", claudeByokStashProvider, "anthropic-messages", normalizedUpstream); ok {
 			previousRoute = prev
 			routeRegistered = true
 		}

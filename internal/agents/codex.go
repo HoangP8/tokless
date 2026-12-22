@@ -887,7 +887,7 @@ func configureCodexProxyLocked() (changed bool, file string) {
 		tookOver = true
 		if takeover.Protocol != "" && takeover.BaseURL != "" {
 			normalizedUpstream := stripV1Suffix(takeover.BaseURL)
-			_, routeHeader, prev, routeOK := registerBYOKRoute("codex", takeover.ID, takeover.Protocol, normalizedUpstream)
+			routeHeader, prev, routeOK := registerBYOKRoute("codex", takeover.ID, takeover.Protocol, normalizedUpstream)
 			if routeOK {
 				takeover.RouteHeader = routeHeader
 				byok = takeover
@@ -917,7 +917,7 @@ func configureCodexProxyLocked() (changed bool, file string) {
 			if route, ok := util.ReadBYOKRoute("codex:" + byok.ID); ok {
 				byok.RouteHeader = util.BYOKRouteHeader(route)
 			} else {
-				_, routeHeader, prev, routeOK := registerBYOKRoute("codex", byok.ID, byok.Protocol, stripV1Suffix(byok.BaseURL))
+				routeHeader, prev, routeOK := registerBYOKRoute("codex", byok.ID, byok.Protocol, stripV1Suffix(byok.BaseURL))
 				if !routeOK {
 					return false, p.Config
 				}
