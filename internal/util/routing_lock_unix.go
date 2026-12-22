@@ -3,7 +3,6 @@
 package util
 
 import (
-	"fmt"
 	"os"
 	"syscall"
 )
@@ -16,7 +15,7 @@ func acquireRoutingFileLock(path string) (func(), error) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
 		if err == syscall.EWOULDBLOCK || err == syscall.EAGAIN {
-			return nil, fmt.Errorf("routing store is locked")
+			return nil, errFileLocked
 		}
 		return nil, err
 	}

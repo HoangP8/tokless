@@ -26,7 +26,10 @@ func acquireRoutingFileLock(path string) (func(), error) {
 	r, _, callErr := routingLockFileEx.Call(uintptr(file.Fd()), lockfileFailImmediately|lockfileExclusiveLock, 0, 1, 0, uintptr(unsafe.Pointer(&overlapped)))
 	if r == 0 {
 		_ = file.Close()
-		return nil, fmt.Errorf("routing store lock: %w", callErr)
+		if callErr == syscall.Errno(33) { // ERROR_LOCK_VIOLATION
+			return nil, errFileLocked
+		}
+		return nil, fmt.Errorf("file lock: %w", callErr)
 	}
 	return func() {
 		_, _, _ = routingUnlockFileEx.Call(uintptr(file.Fd()), 0, 1, 0, uintptr(unsafe.Pointer(&overlapped)))
