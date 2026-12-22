@@ -96,7 +96,8 @@ func ConfigureGrokMcp(toolID string) (changed bool, file string, err error) {
 		return false, grokConfigFile(), fmt.Errorf("malformed Grok MCP stash %s; refusing to wire", grokMcpStashPath())
 	}
 	raw, _ := util.ReadFileSafe(grokConfigFile())
-	if grokMcpTablePresent(raw, toolID) && !grokMcpTableOwned(raw, toolID) {
+	command, args, _, _ := grokMcpFields(raw, toolID)
+	if grokMcpTablePresent(raw, toolID) && !grokMcpTableOwned(raw, toolID) && !upstreamCodegraphArgv(toolID, append([]string{command}, args...)) {
 		return false, grokConfigFile(), fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 	}
 	var spawn util.McpSpawn

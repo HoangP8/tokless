@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -507,6 +508,20 @@ func (a agentMcpAdapter) HasMcp(toolID string, opts ...core.McpOption) bool {
 // mcpRunArgv reports whether argv is a tokless binary that runs run-mcp.
 func mcpRunArgv(argv []string) bool {
 	return len(argv) >= 2 && util.IsToklessBinary(argv[0]) && argv[1] == "run-mcp"
+}
+
+// upstreamCodegraphArgv matches the command codegraph's own installer writes over tokless's entry.
+func upstreamCodegraphArgv(toolID string, argv []string) bool {
+	return toolID == "codegraph" && slices.Equal(argv, []string{"codegraph", "serve", "--mcp"})
+}
+
+// upstreamCodegraphEntry is upstreamCodegraphArgv for a JSON entry without user keys.
+func upstreamCodegraphEntry(toolID string, v any) bool {
+	m, ok := v.(*util.OrderedMap)
+	if !ok || slices.ContainsFunc(m.Keys(), func(k string) bool { return k != "type" && k != "command" && k != "args" }) {
+		return false
+	}
+	return upstreamCodegraphArgv(toolID, mcpEntryCommand(m))
 }
 
 // mcpRunEntry reports whether v is a stdio entry that runs tokless run-mcp.

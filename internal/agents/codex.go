@@ -25,7 +25,9 @@ func ConfigureCodexMcpSafe(toolID string) (changed bool, file string, err error)
 	p := util.CodexPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
-	if codexMcpPresent(toolID) && !codexMcpRawOwned(raw, toolID) {
+	existing, present := codexMcpBlock(raw, toolID)
+	command, args := parseCodexMcpBlock(existing)
+	if present && !codexMcpRawOwned(raw, toolID) && !upstreamCodegraphArgv(toolID, append([]string{command}, args...)) {
 		return false, p.Config, fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", toolID)
 	}
 	raw = sweepStaleHookStateEntries(raw)

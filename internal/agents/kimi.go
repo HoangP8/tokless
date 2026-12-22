@@ -61,7 +61,7 @@ func ownedJSONMcpAdapter(agentID string, pathFn func() string, nested string) ag
 			if !ok {
 				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: config path %s is not an object", req.ToolID, nested)}
 			}
-			if current, exists := servers.Get(req.ToolID); exists && !ownedMcpEntry(agentID, req.ToolID, current) {
+			if current, exists := servers.Get(req.ToolID); exists && !ownedMcpEntry(agentID, req.ToolID, current) && !upstreamCodegraphEntry(req.ToolID, current) {
 				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: foreign entry present; refusing to overwrite", req.ToolID)}
 			}
 			entry := util.NewOrderedMap()

@@ -126,7 +126,7 @@ func ConfigureDroidMcp(toolID string) (changed bool, file string) {
 		entry.Set("enabledTools", tools)
 	}
 
-	if existing, ok := servers.Get(toolID); ok {
+	if existing, ok := servers.Get(toolID); ok && !upstreamCodegraphEntry(toolID, existing) {
 		em, ok := existing.(*util.OrderedMap)
 		if !ok {
 			return false, f
@@ -183,7 +183,7 @@ func droidMcpEntryToklessShaped(em *util.OrderedMap, spawn util.McpSpawn, toolID
 	_, hasTools := droidEnabledTools[toolID]
 	for _, k := range em.Keys() {
 		switch k {
-		case "command", "args":
+		case "command", "args", "type":
 		case "enabledTools":
 			if !hasTools {
 				return false
@@ -277,7 +277,7 @@ func RemoveDroidMcp(toolID string) bool {
 	}
 	if em, ok := existing.(*util.OrderedMap); ok {
 		for _, k := range em.Keys() {
-			if k != "command" && k != "args" && k != "enabledTools" {
+			if k != "command" && k != "args" && k != "enabledTools" && k != "type" {
 				return false
 			}
 		}
