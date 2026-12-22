@@ -74,7 +74,12 @@ func (p *reverseProxyBufferPool) Put(b []byte) {
 
 var byokBufferPool = newReverseProxyBufferPool()
 
-var byokTransportFactory = func() http.RoundTripper {
+// Reasoning models can take minutes to answer a non-streaming request.
+const llmResponseHeaderTimeout = 10 * time.Minute
+
+var byokTransportFactory = newByokTransport
+
+func newByokTransport() http.RoundTripper {
 	return &http.Transport{
 		DialContext:           safeDialContext,
 		Proxy:                 nil,
@@ -82,7 +87,7 @@ var byokTransportFactory = func() http.RoundTripper {
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: llmResponseHeaderTimeout,
 	}
 }
 
