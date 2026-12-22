@@ -1150,8 +1150,15 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 			return
 		}
 		proxy := byokProxy(route.ID, target)
-		proxy.ServeHTTP(w, r)
+		serveBYOKProxy(proxy, w, r)
 	})
+}
+
+// serveBYOKProxy keeps the request body open once the reply starts; closing it
+// under the transport's last read would cut the stream of a fast upstream.
+func serveBYOKProxy(proxy *httputil.ReverseProxy, w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).EnableFullDuplex()
+	proxy.ServeHTTP(w, r)
 }
 
 func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
@@ -1202,6 +1209,6 @@ func byokLaneHandler(route BYOKRoute, target *url.URL) http.Handler {
 			return
 		}
 		r.Header.Del(byokLaneAuthHeader)
-		proxy.ServeHTTP(w, r)
+		serveBYOKProxy(proxy, w, r)
 	})
 }
