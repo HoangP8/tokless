@@ -119,7 +119,7 @@ command:
 	}()
 	go func() {
 		select {
-		case <-sigCh:
+		case sig := <-sigCh:
 			mcpSpawnMu.Lock()
 			mcpSignalSeen = true
 			c := activeMcpChild.Load()
@@ -127,10 +127,11 @@ command:
 			if c != nil {
 				util.KillProcessTree(c)
 			}
+			var refresh func()
 			if pmRoot != "" {
-				tools.RefreshProjectmemRuleFiles(pmRoot)
+				refresh = func() { tools.RefreshProjectmemRuleFiles(pmRoot) }
 			}
-			os.Exit(0)
+			os.Exit(projectmemSignalExit(sig, refresh))
 		case <-done:
 		}
 	}()
