@@ -18,6 +18,11 @@ Install and configure tokless for this user.
    irm https://raw.githubusercontent.com/HoangP8/tokless/main/scripts/install.ps1 | iex
    ```
 
+   In a terminal, the installer then opens a picker: tools first, then
+   agents. Answer it with the selection from step 2. Tools install before
+   the agent picker appears, so cancelling there leaves them installed.
+   Without a terminal, it only installs the binary.
+
 4. Configure selected agents explicitly:
 
    ```bash

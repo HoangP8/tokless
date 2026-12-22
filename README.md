@@ -88,6 +88,9 @@ tokless --agents claude,opencode     # wire just these harnesses
 tokless --tools rtk,codegraph        # wire just these tools
 ```
 
+`--tools` unwires every tool you leave out and remembers that choice. Add
+`--add` to keep the rest wired. `--agents` never unwires other harnesses.
+
 ### Copy this for your harness
 
 ```text
@@ -149,7 +152,7 @@ Tools
 ```bash
 tokless                           # install + wire everything (safe to re-run)
 tokless --agents claude,codex     # wire only these harnesses
-tokless --tools rtk,codegraph     # wire only these tools
+tokless --tools rtk,codegraph     # wire only these tools (unwires the rest; see --add)
 tokless --dry-run                 # preview every write, change nothing
 tokless --tools codegraph --add   # add tools, keep the rest wired
 tokless --no-project              # skip setup in the current repository
