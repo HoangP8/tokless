@@ -337,6 +337,9 @@ func antigravityWriteWindowsUserEnv() (bool, bool) {
 	if !util.IsWin {
 		return false, true
 	}
+	if os.Getenv("TOKLESS_TEST") == "1" {
+		return false, true
+	}
 	u := antigravityURL()
 	ps := `$ErrorActionPreference='Stop'
 $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
@@ -387,6 +390,9 @@ if ($changed) { Write-Output 'changed' }
 
 func antigravityClearWindowsUserEnv() (bool, bool) {
 	if !util.IsWin {
+		return false, true
+	}
+	if os.Getenv("TOKLESS_TEST") == "1" {
 		return false, true
 	}
 	ps := `$ErrorActionPreference='Stop'
