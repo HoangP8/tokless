@@ -90,36 +90,15 @@ func rtkEnsureInstalled(opts core.RunOpts) (bool, error) {
 }
 
 func rtkInstallPrebuilt(asset string, opts core.RunOpts) bool {
-	url := "https://github.com/rtk-ai/rtk/releases/latest/download/" + asset
 	dest := filepath.Join(util.Home(), ".local", "bin")
-	_ = os.MkdirAll(dest, 0o755)
+	bin := "rtk"
+	if util.IsWin {
+		bin = "rtk.exe"
+	}
 	opts.Reportf("downloading binary", 0.3)
 	util.L.Sub("downloading " + asset + "…")
-	if util.IsWin {
-		ps := strings.Join([]string{
-			"$ErrorActionPreference='Stop'",
-			"Invoke-WebRequest -UseBasicParsing -Uri '" + url + "' -OutFile $env:TEMP\\rtk.zip",
-			"Expand-Archive -Force -Path $env:TEMP\\rtk.zip -DestinationPath '" + dest + "'",
-			"Remove-Item $env:TEMP\\rtk.zip",
-		}, "; ")
-		if util.Run("powershell", []string{"-NoProfile", "-Command", ps}, util.RunOptions{}).Code != 0 {
-			return false
-		}
-		util.PrependProcessPath(dest)
-		return true
-	}
-	opts.Reportf("extracting", 0.8)
-	if err := util.DownloadAndExtractTarGz(url, dest); err != nil {
-		return false
-	}
-	rtkBin := filepath.Join(dest, "rtk")
-	_ = os.Chmod(rtkBin, 0o755)
-	if !util.Exists(rtkBin) {
-		return false
-	}
-	if !util.BinaryHealthy(rtkBin) {
-		util.L.Debug("rtk prebuilt binary failed --version probe; trying fallback installers")
-		_ = os.Remove(rtkBin)
+	if err := util.InstallReleaseBinary("https://github.com/rtk-ai/rtk/releases/latest/download/", asset, filepath.Join(dest, bin)); err != nil {
+		util.L.Debug("rtk prebuilt install failed: " + err.Error() + "; trying fallback installers")
 		return false
 	}
 	util.PrependProcessPath(dest)

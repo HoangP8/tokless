@@ -129,7 +129,7 @@ func TestExtractTarGzTraversalAndSymlinkGuards(t *testing.T) {
 		{"link-in", "", "ok.txt", tar.TypeSymlink, 0o777},
 		{"suid", "x", "", tar.TypeReg, 0o7777},
 	})
-	if err := ExtractTarGzFlat(archive, dest); err != nil {
+	if err := extractTarGz(archive, dest, false); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dest, "ok.txt")); err != nil || string(b) != "hello" {
@@ -166,7 +166,7 @@ func TestExtractTarGzStripRoot(t *testing.T) {
 		{"node-v1/bin/node", "bin", "", tar.TypeReg, 0o755},
 		{"toplevel.txt", "skip", "", tar.TypeReg, 0o644},
 	})
-	if err := extractTarGzStripRoot(archive, dest); err != nil {
+	if err := extractTarGz(archive, dest, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "bin", "node")); err != nil {

@@ -46,9 +46,9 @@ func TestPickMinGitAsset(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			url, ok := pickMinGitAsset(tt.assets)
-			if url != tt.wantURL || ok != tt.wantBool {
-				t.Errorf("pickMinGitAsset() = (%v, %v), want (%v, %v)", url, ok, tt.wantURL, tt.wantBool)
+			got, ok := pickMinGitAsset(tt.assets)
+			if got.URL != tt.wantURL || ok != tt.wantBool {
+				t.Errorf("pickMinGitAsset() = (%v, %v), want (%v, %v)", got.URL, ok, tt.wantURL, tt.wantBool)
 			}
 		})
 	}
@@ -97,9 +97,9 @@ func TestExtractZipFlat(t *testing.T) {
 	zw.Close()
 	f.Close()
 
-	err = extractZipFlat(zipPath, destDir)
+	err = extractZip(zipPath, destDir, false)
 	if err != nil {
-		t.Fatalf("extractZipFlat failed: %v", err)
+		t.Fatalf("extractZip failed: %v", err)
 	}
 
 	gitPath := filepath.Join(destDir, "cmd", "git.exe")

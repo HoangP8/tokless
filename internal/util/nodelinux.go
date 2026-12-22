@@ -10,19 +10,6 @@ import (
 	"strings"
 )
 
-// DownloadAndExtractTarGz fetches a tar.gz and unpacks it as-is into dest.
-func DownloadAndExtractTarGz(url, dest string) error {
-	tmp, err := downloadToTemp(url)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-	return ExtractTarGzFlat(tmp, dest)
-}
-
 // nodeUnixArch maps GOARCH to the nodejs.org arch token ("" = unsupported).
 func nodeUnixArch() string {
 	switch runtime.GOARCH {
@@ -53,35 +40,9 @@ func nodeUnixInstallDir() string {
 }
 
 func installNodeUnixTarball() bool {
-	arch := nodeUnixArch()
-	if arch == "" {
-		L.Err("unsupported architecture for Node install: " + runtime.GOARCH)
-		return false
-	}
-	indexToken, _ := nodeUnixDist(runtime.GOOS, arch)
-	entries, ok := fetchNodeIndex()
-	if !ok {
-		L.Err("couldn't fetch the Node.js release index")
-		return false
-	}
-	v, ok := nodeLTSVersion(entries, indexToken)
-	if !ok {
-		L.Err("no Node LTS tarball for " + indexToken)
-		return false
-	}
-	L.Info("Downloading Node.js " + v + " from nodejs.org…")
-	_, _, url := nodeUnixArtifact(runtime.GOOS, arch, v)
-	tarPath, err := downloadToTemp(url)
-	if err != nil {
-		L.Err("Node download failed: " + err.Error())
-		return false
-	}
-	defer os.Remove(tarPath)
-
 	dest := nodeUnixInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractTarGzStripRoot(tarPath, dest); err != nil {
-		L.Err("Node extract failed: " + err.Error())
+	if err := installNodeInto(dest, ""); err != nil {
+		L.Err(err.Error())
 		return false
 	}
 
@@ -99,10 +60,6 @@ func installNodeUnixTarball() bool {
 	_ = Run(filepath.Join(localBin, "npm"), []string{"config", "set", "prefix", filepath.Join(Home(), ".local")}, RunOptions{})
 	return Which("node") != "" && Which("npm") != ""
 }
-
-func extractTarGzStripRoot(path, dest string) error { return extractTarGz(path, dest, true) }
-
-func ExtractTarGzFlat(path, dest string) error { return extractTarGz(path, dest, false) }
 
 func extractTarGz(path, dest string, stripRoot bool) error {
 	f, err := os.Open(path)

@@ -109,8 +109,8 @@ func TestExtractZipStripRoot(t *testing.T) {
 		t.Fatalf("Failed to write zip file: %v", err)
 	}
 
-	if err := extractZipStripRoot(zipPath, destDir); err != nil {
-		t.Fatalf("extractZipStripRoot failed: %v", err)
+	if err := extractZip(zipPath, destDir, true); err != nil {
+		t.Fatalf("extractZip failed: %v", err)
 	}
 
 	expectedFiles := []struct {

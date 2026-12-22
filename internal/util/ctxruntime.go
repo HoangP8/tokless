@@ -138,12 +138,12 @@ func EnsureNodeAtLeast(min string, install bool) (string, error) {
 var (
 	nodeCandidateDirs = nodeBinCandidates
 	nodeIndexFetcher  = fetchNodeIndex
-	nodeDownload      = downloadToTemp
-	nodeShasums       = fetchNodeShasums
+	downloadFile      = downloadToTemp
+	fetchChecksums    = downloadText
 	renameFn          = os.Rename
 )
 
-func fetchNodeShasums(url string) (string, error) {
+func downloadText(url string) (string, error) {
 	p, err := downloadToTemp(url)
 	if err != nil {
 		return "", err
@@ -185,80 +185,118 @@ func EnsurePortableNode(min string) (string, error) {
 	if p := portableNodeBin(); Exists(p) && NodeVersionOK(p, min) {
 		return p, nil
 	}
-	var token, archive, dest string
+	if err := installNodeInto(PortableRuntimeDir(), min); err != nil {
+		return "", err
+	}
+	return portableNodeBin(), nil
+}
+
+// installNodeInto installs Node >= min into dest, or the newest LTS when min is empty.
+func installNodeInto(dest, min string) error {
 	arch := nodeUnixArch()
 	if IsWin {
 		arch = nodeWinArch()
 	}
 	if arch == "" {
-		return "", errors.New("unsupported architecture for Node install: " + runtime.GOARCH)
+		return errors.New("unsupported architecture for Node install: " + runtime.GOARCH)
 	}
-	if IsWin {
-		token = "win-" + arch + "-zip"
-	} else {
+	token := "win-" + arch + "-zip"
+	if !IsWin {
 		token, _ = nodeUnixDist(runtime.GOOS, arch)
 	}
-	dest = PortableRuntimeDir()
 	entries, ok := nodeIndexFetcher()
 	if !ok {
-		return "", errors.New("couldn't fetch the Node.js release index")
+		return errors.New("couldn't fetch the Node.js release index")
 	}
-	v, ok := pickNodeRelease(entries, token, min)
+	v, ok := nodeLTSVersion(entries, token)
+	if min != "" {
+		v, ok = pickNodeRelease(entries, token, min)
+	}
 	if !ok {
-		return "", errors.New("no Node.js release >= " + min + " for " + token)
+		return errors.New("no suitable Node.js release for " + token)
 	}
-	base := "https://nodejs.org/dist/" + v + "/"
-	if IsWin {
-		archive = "node-" + v + "-win-" + arch + ".zip"
-	} else {
+	archive := "node-" + v + "-win-" + arch + ".zip"
+	if !IsWin {
 		_, fileBase, _ := nodeUnixArtifact(runtime.GOOS, arch, v)
 		archive = fileBase + ".tar.gz"
 	}
 	L.Info("Downloading Node.js " + v + " from nodejs.org…")
-	tmp, err := nodeDownload(base + archive)
+	base := "https://nodejs.org/dist/" + v + "/"
+	sums, err := fetchChecksums(base + "SHASUMS256.txt")
 	if err != nil {
-		return "", errors.New("Node download failed: " + err.Error())
+		return errors.New("Node checksum fetch failed: " + err.Error())
 	}
-	defer os.Remove(tmp)
-	sums, err := nodeShasums(base + "SHASUMS256.txt")
-	if err != nil {
-		return "", errors.New("Node checksum fetch failed: " + err.Error())
-	}
-	if err := verifySha256(tmp, archive, sums); err != nil {
-		return "", err
-	}
-	stage, old := dest+".new", dest+".old"
-	_ = os.RemoveAll(stage)
-	_ = os.RemoveAll(old)
-	if IsWin {
-		err = extractZipStripRoot(tmp, stage)
-	} else {
-		err = extractTarGzStripRoot(tmp, stage)
-	}
-	if err != nil {
-		_ = os.RemoveAll(stage)
-		return "", errors.New("Node extract failed: " + err.Error())
+	stage := dest + ".new"
+	defer os.RemoveAll(stage)
+	if err := unpackVerified(base+archive, archive, sums, stage, true); err != nil {
+		return errors.New("Node install failed: " + err.Error())
 	}
 	if !NodeVersionOK(nodeBinIn(stage), min) {
-		_ = os.RemoveAll(stage)
-		return "", errors.New("downloaded Node.js is not usable or older than " + min)
+		return errors.New("downloaded Node.js is not usable or older than " + min)
 	}
+	return swapIntoPlace(stage, dest)
+}
+
+// InstallReleaseBinary installs the binary dest from a release asset listed in the release's checksums.txt.
+func InstallReleaseBinary(base, asset, dest string) error {
+	sums, err := fetchChecksums(base + "checksums.txt")
+	if err != nil {
+		return err
+	}
+	stage := dest + ".new"
+	defer os.RemoveAll(stage)
+	if err := unpackVerified(base+asset, asset, sums, stage, false); err != nil {
+		return err
+	}
+	bin := filepath.Join(stage, filepath.Base(dest))
+	_ = os.Chmod(bin, 0o755)
+	if !BinaryHealthy(bin) {
+		return errors.New(asset + " does not run on this machine")
+	}
+	return swapIntoPlace(bin, dest)
+}
+
+// unpackVerified downloads an archive, checks it against sums and unpacks it into a fresh stage dir.
+func unpackVerified(url, name, sums, stage string, stripRoot bool) error {
+	tmp, err := downloadFile(url)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	if err := verifySha256(tmp, name, sums); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(stage); err != nil {
+		return err
+	}
+	if strings.HasSuffix(name, ".zip") {
+		return extractZip(tmp, stage, stripRoot)
+	}
+	return extractTarGz(tmp, stage, stripRoot)
+}
+
+// swapIntoPlace renames stage to dest and restores the previous dest on failure.
+func swapIntoPlace(stage, dest string) error {
+	old := dest + ".old"
+	_ = os.RemoveAll(old)
+	if renameFn(stage, dest) == nil {
+		return nil
+	}
+	// A non-empty directory or a running Windows binary must move aside first.
 	hadOld := Exists(dest)
 	if hadOld {
 		if err := renameFn(dest, old); err != nil {
-			_ = os.RemoveAll(stage)
-			return "", err
+			return err
 		}
 	}
 	if err := renameFn(stage, dest); err != nil {
 		if hadOld {
 			_ = renameFn(old, dest)
 		}
-		_ = os.RemoveAll(stage)
-		return "", err
+		return err
 	}
 	_ = os.RemoveAll(old)
-	return portableNodeBin(), nil
+	return nil
 }
 
 func verifySha256(file, name, sums string) error {

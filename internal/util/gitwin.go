@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -21,55 +22,56 @@ type ghRelease struct {
 	Assets []struct {
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
+		Digest             string `json:"digest"`
 	} `json:"assets"`
 }
 
-// minGitDownloadURL resolves the latest MinGit zip from git-for-windows.
-func minGitDownloadURL() (string, bool) {
+// latestMinGit resolves the latest MinGit zip from git-for-windows.
+func latestMinGit() (ghAsset, bool) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, gitReleasesURL, nil)
 	if err != nil {
-		return "", false
+		return ghAsset{}, false
 	}
 	req.Header.Set("User-Agent", "tokless")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", false
+		return ghAsset{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", false
+		return ghAsset{}, false
 	}
 	var rel ghRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return "", false
+		return ghAsset{}, false
 	}
 	return pickMinGitAsset(assetList(rel))
 }
 
-type ghAsset struct{ Name, URL string }
+type ghAsset struct{ Name, URL, SHA256 string }
 
 func assetList(rel ghRelease) []ghAsset {
 	out := make([]ghAsset, 0, len(rel.Assets))
 	for _, a := range rel.Assets {
-		out = append(out, ghAsset{Name: a.Name, URL: a.BrowserDownloadURL})
+		out = append(out, ghAsset{a.Name, a.BrowserDownloadURL, strings.TrimPrefix(a.Digest, "sha256:")})
 	}
 	return out
 }
 
 // pickMinGitAsset prefers the busybox MinGit zip, falls back to plain 64-bit.
-func pickMinGitAsset(assets []ghAsset) (string, bool) {
+func pickMinGitAsset(assets []ghAsset) (ghAsset, bool) {
 	for _, a := range assets {
 		if minGitBusybox.MatchString(a.Name) {
-			return a.URL, true
+			return a, true
 		}
 	}
 	for _, a := range assets {
 		if minGitPlain.MatchString(a.Name) {
-			return a.URL, true
+			return a, true
 		}
 	}
-	return "", false
+	return ghAsset{}, false
 }
 
 // gitInstallDir is the user-local home for the zip-installed MinGit.
@@ -83,30 +85,28 @@ func gitInstallDir() string {
 
 // installGitWindowsZip installs MinGit without winget/UAC.
 func installGitWindowsZip() bool {
-	url, ok := minGitDownloadURL()
+	asset, ok := latestMinGit()
 	if !ok {
 		L.Err("couldn't resolve a MinGit download from git-for-windows releases")
 		return false
 	}
 	L.Info("Downloading MinGit from github.com/git-for-windows…")
-	zipPath, err := downloadToTemp(url)
-	if err != nil {
-		L.Err("MinGit download failed: " + err.Error())
-		return false
-	}
-	defer os.Remove(zipPath)
-
 	dest := gitInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractZipFlat(zipPath, dest); err != nil {
-		L.Err("MinGit extract failed: " + err.Error())
+	stage := dest + ".new"
+	defer os.RemoveAll(stage)
+	if err := unpackVerified(asset.URL, asset.Name, asset.SHA256+" "+asset.Name, stage, false); err != nil {
+		L.Err("MinGit install failed: " + err.Error())
 		return false
 	}
-	bin := filepath.Join(dest, "cmd")
-	if !Exists(filepath.Join(bin, "git.exe")) {
+	if !Exists(filepath.Join(stage, "cmd", "git.exe")) {
 		L.Err("MinGit zip didn't contain cmd/git.exe")
 		return false
 	}
+	if err := swapIntoPlace(stage, dest); err != nil {
+		L.Err("MinGit install failed: " + err.Error())
+		return false
+	}
+	bin := filepath.Join(dest, "cmd")
 	PrependProcessPath(bin)
 	persistWindowsPathDirs([]string{bin})
 	return true

@@ -95,17 +95,7 @@ func downloadToTemp(url string) (string, error) {
 	return f.Name(), nil
 }
 
-// extractZipStripRoot unpacks zipPath into dest, dropping the archive's
-// single root directory (node-vX-win-x64/...) so binaries land in dest.
-func extractZipStripRoot(zipPath, dest string) error {
-	return extractZip(zipPath, dest, true)
-}
-
-// extractZipFlat unpacks zipPath into dest as-is (MinGit zips have no root dir).
-func extractZipFlat(zipPath, dest string) error {
-	return extractZip(zipPath, dest, false)
-}
-
+// extractZip unpacks zipPath into dest; stripRoot drops the archive's single root directory.
 func extractZip(zipPath, dest string, stripRoot bool) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -167,33 +157,9 @@ func nodeInstallDir() string {
 // installNodeWindowsZip installs Node LTS without winget: official zip from
 // nodejs.org, unpacked user-locally, PATH patched live + persisted.
 func installNodeWindowsZip() bool {
-	arch := nodeWinArch()
-	if arch == "" {
-		L.Err("unsupported Windows architecture for Node: " + runtime.GOARCH)
-		return false
-	}
-	entries, ok := fetchNodeIndex()
-	if !ok {
-		L.Err("couldn't reach nodejs.org to resolve the Node LTS version")
-		return false
-	}
-	v, ok := nodeLTSVersion(entries, "win-"+arch+"-zip")
-	if !ok {
-		L.Err("no Node LTS zip available for win-" + arch)
-		return false
-	}
-	url := "https://nodejs.org/dist/" + v + "/node-" + v + "-win-" + arch + ".zip"
-	L.Info("Downloading Node.js " + v + " from nodejs.org…")
-	tmp, err := downloadToTemp(url)
-	if err != nil {
-		L.Err("Node download failed: " + err.Error())
-		return false
-	}
-	defer os.Remove(tmp)
 	dest := nodeInstallDir()
-	_ = os.RemoveAll(dest)
-	if err := extractZipStripRoot(tmp, dest); err != nil {
-		L.Err("Node unpack failed: " + err.Error())
+	if err := installNodeInto(dest, ""); err != nil {
+		L.Err(err.Error())
 		return false
 	}
 	PrependProcessPath(dest)

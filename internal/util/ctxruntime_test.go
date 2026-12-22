@@ -323,16 +323,16 @@ func portableFixture(t *testing.T) (home string) {
 	_, fileBase, _ := nodeUnixArtifact(runtime.GOOS, arch, "v24.15.1")
 	token, _ := nodeUnixDist(runtime.GOOS, arch)
 
-	oi, od, os_, orn := nodeIndexFetcher, nodeDownload, nodeShasums, renameFn
-	t.Cleanup(func() { nodeIndexFetcher, nodeDownload, nodeShasums, renameFn = oi, od, os_, orn })
+	oi, od, os_, orn := nodeIndexFetcher, downloadFile, fetchChecksums, renameFn
+	t.Cleanup(func() { nodeIndexFetcher, downloadFile, fetchChecksums, renameFn = oi, od, os_, orn })
 	nodeIndexFetcher = func() ([]nodeDistEntry, bool) {
 		return []nodeDistEntry{{Version: "v24.15.1", Files: []string{token}, LTS: json.RawMessage(`"x"`)}}, true
 	}
-	nodeDownload = func(string) (string, error) {
+	downloadFile = func(string) (string, error) {
 		c := filepath.Join(t.TempDir(), "dl")
 		return c, os.WriteFile(c, raw, 0o644)
 	}
-	nodeShasums = func(string) (string, error) {
+	fetchChecksums = func(string) (string, error) {
 		return hex.EncodeToString(sum[:]) + "  " + fileBase + ".tar.gz\n", nil
 	}
 	return home
@@ -372,7 +372,7 @@ func TestEnsurePortableNodeFailures(t *testing.T) {
 		check  func(t *testing.T, dest string)
 	}{
 		{"checksum mismatch installs nothing", func(string) {
-			nodeShasums = func(string) (string, error) { return "00  x.tar.gz\n", nil }
+			fetchChecksums = func(string) (string, error) { return "00  x.tar.gz\n", nil }
 		}, func(t *testing.T, dest string) {
 			if Exists(portableNodeBin()) {
 				t.Error("nothing must be installed")
