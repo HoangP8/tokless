@@ -1,7 +1,10 @@
 package headroom
 
 import (
+	"compress/gzip"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -29,8 +32,10 @@ func TestFlattenResponsesTools(t *testing.T) {
 	if pair := nsMap["mcp__srv__tool"]; pair != [2]string{"mcp__srv", "tool"} {
 		t.Fatalf("nsMap entry = %v", pair)
 	}
-	if _, _, ok := flattenResponsesTools([]byte(`{"model":"m"}`)); ok {
-		t.Fatal("tools absent should not report rewrite")
+	for _, untouched := range []string{`{"model":"m"}`, `{"model":"m","tools":[{"type":"function","name":"a"},{"type":"web_search"}]}`} {
+		if _, _, ok := flattenResponsesTools([]byte(untouched)); ok {
+			t.Fatalf("rewrote a request without namespace tools: %s", untouched)
+		}
 	}
 }
 
@@ -84,5 +89,60 @@ func TestSSEFixupRestoresFunctionCallNamespace(t *testing.T) {
 	}
 	if strings.Contains(out, `"text":""}`) {
 		t.Fatalf("must not inject empty message:\n%s", out)
+	}
+}
+
+func TestSSEFixupTextAfterFunctionCall(t *testing.T) {
+	out := fixupStream(t,
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"name\":\"mcp__srv__tool\"}}\n\n"+
+			"data: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_2\",\"delta\":\"hi\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[]}}\n\n")
+	done := out[strings.LastIndex(out, "event: response.output_item.done"):]
+	if !strings.Contains(done, `"output_index":1`) || !strings.Contains(done, `"id":"msg_2"`) || strings.Contains(done, "fc1") {
+		t.Fatalf("synthesized done does not match the text item:\n%s", out)
+	}
+}
+
+func TestSSEFixupCallOnlyStreamGetsNoMessage(t *testing.T) {
+	out := fixupStream(t,
+		"data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"name\":\"mcp__srv__tool\"}}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[]}}\n\n")
+	if strings.Contains(out, `"message"`) {
+		t.Fatalf("injected a message into a call-only stream:\n%s", out)
+	}
+}
+
+func TestResponsesCompatRestoresNamesInReplies(t *testing.T) {
+	const call = `{"type":"function_call","id":"fc1","name":"mcp__srv__tool","arguments":"{}"}`
+	for contentType, body := range map[string]string{
+		"application/json":  `{"id":"r","big":9007199254740993,"output":[` + call + `]}`,
+		"text/event-stream": "data: {\"type\":\"response.output_item.done\",\"item\":" + call + "}\n\n",
+	} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if sent, _ := io.ReadAll(r.Body); !strings.Contains(string(sent), "mcp__srv__tool") {
+				t.Errorf("request not flattened: %s", sent)
+			}
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Content-Encoding", "gzip")
+			z := gzip.NewWriter(w)
+			_, _ = z.Write([]byte(body))
+			_ = z.Close()
+		}))
+		defer upstream.Close()
+		req, err := http.NewRequest(http.MethodPost, upstream.URL+"/v1/responses", strings.NewReader(
+			`{"tools":[{"type":"namespace","name":"mcp__srv","tools":[{"type":"function","name":"tool"}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept-Encoding", "zstd,gzip")
+		resp, err := (&responsesCompatTransport{inner: &http.Transport{}}).RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		if err != nil || !strings.Contains(string(out), `"namespace":"mcp__srv"`) || !strings.Contains(string(out), `"name":"tool"`) || strings.Contains(string(out), "9007199254740992") {
+			t.Errorf("%s reply = %s, %v", contentType, out, err)
+		}
 	}
 }

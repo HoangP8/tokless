@@ -32,8 +32,8 @@ func init() {
 
 // responsesCompatTransport adapts OpenAI Responses API traffic for upstreams
 // that only understand plain chat payloads: codex namespace tools become flat
-// functions, unsupported tool types are dropped, and sparse SSE streams gain
-// the item events codex requires.
+// functions, other tool types sent with them are dropped, and sparse SSE
+// streams gain the item events codex requires.
 type responsesCompatTransport struct {
 	inner http.RoundTripper
 }
@@ -43,6 +43,8 @@ func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response,
 	if req.Method != http.MethodPost || (req.URL.Path != "/responses" && !strings.HasSuffix(req.URL.Path, "/responses")) {
 		return t.inner.RoundTrip(req)
 	}
+	// The transport then negotiates gzip itself and decodes the reply.
+	req.Header.Del("Accept-Encoding")
 	var nsMap map[string][2]string
 	if req.Body != nil {
 		raw, err := io.ReadAll(io.LimitReader(req.Body, responsesCompatMaxBodyBytes+1))
@@ -72,13 +74,53 @@ func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response,
 		resp.Body = &sseFixupBody{inner: resp.Body, nsMap: nsMap}
 		resp.ContentLength = -1
 		resp.Header.Del("Content-Length")
+	} else if resp.StatusCode == http.StatusOK && len(nsMap) > 0 && strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, responsesCompatMaxBodyBytes+1))
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > responsesCompatMaxBodyBytes {
+			return nil, fmt.Errorf("responses body exceeds %d bytes", responsesCompatMaxBodyBytes)
+		}
+		body := restoreResponsesJSON(raw, nsMap)
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		resp.ContentLength = int64(len(body))
+		resp.Header.Del("Content-Length")
 	}
 	return resp, nil
 }
 
+// restoreResponsesJSON undoes the tool flattening in a non-streaming response.
+// It returns raw itself when nothing needs restoring.
+func restoreResponsesJSON(raw []byte, nsMap map[string][2]string) []byte {
+	var payload map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&payload) != nil {
+		return raw
+	}
+	output, _ := payload["output"].([]any)
+	changed := false
+	for _, it := range output {
+		if item, ok := it.(map[string]any); ok && restoreFunctionCall(item, nsMap) {
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 // flattenResponsesTools rewrites the tools array for chat-only upstreams:
 // namespace tools become flat functions named "<namespace>__<name>" and
-// unsupported tool types are dropped. Reports whether a tools array existed.
+// unsupported tool types are dropped. Without namespace tools it reports no
+// rewrite, so the caller forwards the original bytes.
 func flattenResponsesTools(raw []byte) ([]byte, map[string][2]string, bool) {
 	var payload map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -93,12 +135,20 @@ func flattenResponsesTools(raw []byte) ([]byte, map[string][2]string, bool) {
 	nsMap := make(map[string][2]string)
 	seenPairs := make(map[[2]string]bool)
 	used := make(map[string]bool)
+	hasNamespace := false
 	for _, entry := range tools {
-		if tool, ok := entry.(map[string]any); ok && tool["type"] == "function" {
+		tool, _ := entry.(map[string]any)
+		switch tool["type"] {
+		case "function":
 			if name, _ := tool["name"].(string); name != "" {
 				used[name] = true
 			}
+		case "namespace":
+			hasNamespace = true
 		}
+	}
+	if !hasNamespace {
+		return nil, nil, false
 	}
 	flat := make([]any, 0, len(tools))
 	for _, entry := range tools {
@@ -165,9 +215,11 @@ type sseFixupBody struct {
 	readErr     error
 	sawItem     bool
 	sawItemDone bool
+	sawOther    bool // non-message item, such as a function call
 	injected    bool
 	accText     strings.Builder
 	itemID      string
+	itemIndex   int
 	eventBytes  int
 	rawLine     bool // current line exceeded the cap; passing through raw
 	rawEvent    bool // current event exceeded a cap; passing through until blank line
@@ -305,9 +357,9 @@ func (b *sseFixupBody) transform(ev []string) {
 			if b.itemID == "" {
 				b.itemID = "msg_compat"
 			}
-			idx := intField(data, "output_index")
-			b.emitItemAdded(idx, b.itemID)
-			b.emitContentPartAdded(idx, b.itemID)
+			b.itemIndex = intField(data, "output_index")
+			b.emitItemAdded(b.itemIndex, b.itemID)
+			b.emitContentPartAdded(b.itemIndex, b.itemID)
 		}
 		if d, ok := data["delta"].(string); ok && b.accText.Len() < responsesCompatMaxTextBytes {
 			if room := responsesCompatMaxTextBytes - b.accText.Len(); len(d) > room {
@@ -317,11 +369,18 @@ func (b *sseFixupBody) transform(ev []string) {
 		}
 		b.emitData(ev, dataIdx, data)
 	case "response.output_item.added", "response.output_item.done", "response.content_part.added":
+		item, _ := data["item"].(map[string]any)
+		if item != nil && item["type"] != "message" {
+			b.sawOther = true
+			restoreFunctionCall(item, b.nsMap)
+			b.emitData(ev, dataIdx, data)
+			return
+		}
 		b.sawItem = true
+		b.itemIndex = intField(data, "output_index")
 		if typ == "response.output_item.done" {
 			b.sawItemDone = true
 		}
-		item, _ := data["item"].(map[string]any)
 		if item == nil {
 			if iid, ok := data["item_id"].(string); ok && iid != "" && b.itemID == "" {
 				b.itemID = iid
@@ -332,7 +391,6 @@ func (b *sseFixupBody) transform(ev []string) {
 		if iid, ok := item["id"].(string); ok && iid != "" && b.itemID == "" {
 			b.itemID = iid
 		}
-		b.restoreFunctionCall(item)
 		b.emitData(ev, dataIdx, data)
 	case "response.completed":
 		resp, _ := data["response"].(map[string]any)
@@ -341,14 +399,15 @@ func (b *sseFixupBody) transform(ev []string) {
 			output, _ = resp["output"].([]any)
 			for _, it := range output {
 				if m, ok := it.(map[string]any); ok {
-					b.restoreFunctionCall(m)
+					restoreFunctionCall(m, b.nsMap)
 				}
 			}
 		}
-		if !b.sawItemDone && (b.accText.Len() > 0 || len(output) == 0) {
+		synthesize := b.accText.Len() > 0 || (len(output) == 0 && !b.sawOther)
+		if !b.sawItemDone && synthesize {
 			b.emitItemDone(b.accText.String())
 		}
-		if resp != nil && len(output) == 0 {
+		if resp != nil && len(output) == 0 && synthesize {
 			resp["output"] = []any{b.messageItem("completed", b.accText.String())}
 		}
 		b.emitData(ev, dataIdx, data)
@@ -357,15 +416,14 @@ func (b *sseFixupBody) transform(ev []string) {
 	}
 }
 
-func (b *sseFixupBody) restoreFunctionCall(item map[string]any) {
-	if item["type"] != "function_call" {
-		return
-	}
+func restoreFunctionCall(item map[string]any, nsMap map[string][2]string) bool {
 	name, _ := item["name"].(string)
-	if pair, ok := b.nsMap[name]; ok {
-		item["namespace"] = pair[0]
-		item["name"] = pair[1]
+	pair, ok := nsMap[name]
+	if !ok || item["type"] != "function_call" {
+		return false
 	}
+	item["namespace"], item["name"] = pair[0], pair[1]
+	return true
 }
 
 func (b *sseFixupBody) messageItem(status, text string) map[string]any {
@@ -406,7 +464,7 @@ func (b *sseFixupBody) emitContentPartAdded(idx int, id string) {
 
 func (b *sseFixupBody) emitItemDone(text string) {
 	b.emitTyped(map[string]any{
-		"type": "response.output_item.done", "output_index": 0,
+		"type": "response.output_item.done", "output_index": b.itemIndex,
 		"item": b.messageItem("completed", text),
 	})
 }
