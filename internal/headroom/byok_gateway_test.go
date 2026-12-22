@@ -174,6 +174,39 @@ func TestBYOKGatewayRebuildOnLateRouteChange(t *testing.T) {
 	}
 	waitRequest("route-b", tokenB, http.StatusBadGateway)
 	waitRequest("route-a", tokenA, http.StatusOK)
+
+	// A route change that saved only its preparation must not block later ones.
+	interrupted, err := util.ReadRoutingState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted.PreviousGeneration = interrupted.Generation
+	interrupted.Generation++
+	interrupted.State, interrupted.CommitNonce = util.RoutingStatePreparing, ""
+	for i := range interrupted.Lanes {
+		interrupted.Lanes[i].Generation, interrupted.Lanes[i].Ready = interrupted.Generation, false
+	}
+	for i := range interrupted.Routes {
+		interrupted.Routes[i].Generation = interrupted.Generation
+		interrupted.Routes[i].Revoked, interrupted.Routes[i].RevokedGeneration = true, interrupted.Generation
+	}
+	encoded, err := util.EncodeRoutingState(interrupted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := util.WriteFileAtomic(util.RoutingStatePath(), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenB, err = util.NewRoutingToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveBYOKRoutes([]BYOKRoute{{ID: "route-a", Token: tokenA, Protocol: "openai-chat", Upstream: upstreamA.URL}, {ID: "route-b", Token: tokenB, Protocol: "openai-chat", Upstream: upstreamB.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	waitRequest("route-b", tokenB, http.StatusOK)
+	waitRequest("route-a", tokenA, http.StatusOK)
+
 	routesPath := byokRoutesPath()
 	valid, err := os.ReadFile(routesPath)
 	if err != nil {

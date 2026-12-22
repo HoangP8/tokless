@@ -468,36 +468,11 @@ func RunBYOKGatewayServe() error {
 			_ = laneListener.Close()
 		}
 	}()
-	current, ok := coordinator.Current()
-	if !ok {
-		return fmt.Errorf("routing snapshot unavailable")
+	generation, err := settleBYOKGeneration(coordinator)
+	if err != nil {
+		return err
 	}
-	if currentState, err := util.ReadRoutingState(); err != nil {
-		return fmt.Errorf("read routing state: %w", err)
-	} else if currentState.State == util.RoutingStatePreparing {
-		stopped := currentState
-		stopped.Generation++
-		stopped.PreviousGeneration = currentState.Generation
-		stopped.State = util.RoutingStateStopped
-		stopped.CommitNonce = ""
-		for i := range stopped.Lanes {
-			stopped.Lanes[i].Generation = stopped.Generation
-			stopped.Lanes[i].Ready = false
-		}
-		for i := range stopped.Routes {
-			stopped.Routes[i].Generation = stopped.Generation
-			stopped.Routes[i].Revoked = true
-			stopped.Routes[i].RevokedGeneration = stopped.Generation
-		}
-		if err := coordinator.Publish(stopped); err != nil {
-			return fmt.Errorf("recover stale BYOK preparation: %w", err)
-		}
-		current, ok = coordinator.Current()
-		if !ok {
-			return fmt.Errorf("routing snapshot unavailable after recovery")
-		}
-	}
-	preparing, committed, laneListeners, err := buildBYOKRoutingStates(coordinator.Nonce(), current.Generation()+1, current.Generation(), routes)
+	preparing, committed, laneListeners, err := buildBYOKRoutingStates(coordinator.Nonce(), generation+1, generation, routes)
 	if err != nil {
 		return err
 	}
@@ -557,6 +532,9 @@ func RunBYOKGatewayServe() error {
 	routesChanged := make(chan struct{}, 1)
 	// Fail-closed revocation watcher: invalidates active routes on file deletion, corruption, or token revocation.
 	go runBYOKWatcher(byokRoutesPath(), stopWatcher, 100*time.Millisecond, routesChanged)
+	// A failed rebuild may have dropped every lease, so it is retried until it succeeds.
+	retry := time.AfterFunc(time.Hour, func() { signalBYOKRoutesChanged(routesChanged) })
+	defer retry.Stop()
 	for {
 		select {
 		case err := <-serverErrors:
@@ -581,10 +559,17 @@ func RunBYOKGatewayServe() error {
 				continue
 			}
 			nextRoutes := configuredBYOKRoutes()
-			if equalBYOKRoutes(routes, nextRoutes) {
+			if len(nextRoutes) == 0 || equalBYOKRoutes(routes, nextRoutes) {
 				continue
 			}
-			preparing, nextCommitted, nextListeners, buildErr := buildBYOKRoutingStates(coordinator.Nonce(), committed.Generation+1, committed.Generation, nextRoutes)
+			routes = nil
+			retry.Reset(time.Second)
+			generation, err := settleBYOKGeneration(coordinator)
+			if err != nil {
+				util.L.Warn("rebuild BYOK routes: " + err.Error())
+				continue
+			}
+			preparing, nextCommitted, nextListeners, buildErr := buildBYOKRoutingStates(coordinator.Nonce(), generation+1, generation, nextRoutes)
 			if buildErr != nil {
 				util.L.Warn("rebuild BYOK routes: " + buildErr.Error())
 				continue
@@ -637,58 +622,11 @@ func RunBYOKGatewayServe() error {
 					_ = s.Close()
 				}
 				closeListeners(nextListeners)
-				rollbackCommitted := committed
-				rollbackCommitted.Generation = nextCommitted.Generation + 1
-				rollbackCommitted.PreviousGeneration = nextCommitted.Generation
-				rollbackCommitted.CoordinatorNonce = coordinator.Nonce()
-				rollbackCommitNonce, rollbackErr := util.NewRoutingToken()
-				rollbackCommitted.CommitNonce = rollbackCommitNonce
-				rollbackCommitted.State = util.RoutingStateCommitted
-				for i := range rollbackCommitted.Lanes {
-					rollbackCommitted.Lanes[i].Generation = rollbackCommitted.Generation
-					rollbackCommitted.Lanes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
-					rollbackCommitted.Lanes[i].Ready = true
-				}
-				for i := range rollbackCommitted.Routes {
-					rollbackCommitted.Routes[i].Generation = rollbackCommitted.Generation
-					rollbackCommitted.Routes[i].CoordinatorNonce = rollbackCommitted.CoordinatorNonce
-					rollbackCommitted.Routes[i].Revoked = false
-					rollbackCommitted.Routes[i].RevokedGeneration = 0
-				}
-				rollbackPreparing := rollbackCommitted
-				rollbackPreparing.Generation = rollbackCommitted.Generation - 1
-				rollbackPreparing.PreviousGeneration = nextCommitted.Generation
-				rollbackPreparing.State = util.RoutingStatePreparing
-				rollbackPreparing.CommitNonce = ""
-				for i := range rollbackPreparing.Lanes {
-					rollbackPreparing.Lanes[i].Generation = rollbackPreparing.Generation
-					rollbackPreparing.Lanes[i].Ready = false
-				}
-				for i := range rollbackPreparing.Routes {
-					rollbackPreparing.Routes[i].Generation = rollbackPreparing.Generation
-					rollbackPreparing.Routes[i].Revoked = true
-					rollbackPreparing.Routes[i].RevokedGeneration = rollbackPreparing.Generation
-				}
-				if rollbackErr == nil {
-					rollbackErr = coordinator.Publish(rollbackPreparing)
-				}
-				if rollbackErr == nil {
-					rollbackErr = coordinator.Publish(rollbackCommitted)
-				}
-				if rollbackErr == nil {
-					for _, lane := range rollbackCommitted.Lanes {
-						if _, rollbackErr = coordinator.Acquire(rollbackCommitted, lane); rollbackErr != nil {
-							break
-						}
-					}
-				}
-				if rollbackErr != nil {
-					util.L.Warn("rebuild BYOK routes: rollback failed: " + rollbackErr.Error())
-				}
 				continue
 			}
 			oldServers, oldListeners := laneServers, laneListeners
-			laneServers, laneListeners, committed, routes = nextServers, nextListeners, nextCommitted, nextRoutes
+			retry.Stop()
+			laneServers, laneListeners, routes = nextServers, nextListeners, nextRoutes
 			for _, s := range oldServers {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				_ = s.Shutdown(ctx)
@@ -798,6 +736,34 @@ func configuredBYOKRoutes() []BYOKRoute {
 	return routes
 }
 
+// settleBYOKGeneration stops an unfinished preparation and returns the saved generation.
+func settleBYOKGeneration(coordinator *util.RoutingCoordinator) (uint64, error) {
+	state, err := util.ReadRoutingState()
+	if err != nil {
+		return 0, fmt.Errorf("read routing state: %w", err)
+	}
+	if state.State != util.RoutingStatePreparing {
+		return state.Generation, nil
+	}
+	state.PreviousGeneration = state.Generation
+	state.Generation++
+	state.State = util.RoutingStateStopped
+	state.CommitNonce = ""
+	for i := range state.Lanes {
+		state.Lanes[i].Generation = state.Generation
+		state.Lanes[i].Ready = false
+	}
+	for i := range state.Routes {
+		state.Routes[i].Generation = state.Generation
+		state.Routes[i].Revoked = true
+		state.Routes[i].RevokedGeneration = state.Generation
+	}
+	if err := coordinator.Publish(state); err != nil {
+		return 0, fmt.Errorf("recover stale BYOK preparation: %w", err)
+	}
+	return state.Generation, nil
+}
+
 func buildBYOKRoutingStates(coordinatorNonce string, generation, previousGeneration uint64, routes []BYOKRoute) (util.RoutingState, util.RoutingState, []net.Listener, error) {
 	preparing := util.RoutingState{Version: util.RoutingStateVersion, Generation: generation, PreviousGeneration: previousGeneration, State: util.RoutingStatePreparing, CoordinatorNonce: coordinatorNonce}
 	listeners, err := appendBYOKBindings(&preparing, routes, false)
@@ -812,6 +778,7 @@ func buildBYOKRoutingStates(coordinatorNonce string, generation, previousGenerat
 	committed.State = util.RoutingStateCommitted
 	committed.CommitNonce, err = util.NewRoutingToken()
 	if err != nil {
+		closeListeners(listeners)
 		return util.RoutingState{}, util.RoutingState{}, nil, err
 	}
 	for i := range committed.Lanes {
@@ -824,6 +791,7 @@ func buildBYOKRoutingStates(coordinatorNonce string, generation, previousGenerat
 		committed.Routes[i].RevokedGeneration = 0
 	}
 	if err := util.ValidateRoutingState(committed); err != nil {
+		closeListeners(listeners)
 		return util.RoutingState{}, util.RoutingState{}, nil, err
 	}
 	return preparing, committed, listeners, nil
