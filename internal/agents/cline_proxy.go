@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -14,6 +15,9 @@ const clineProviderType = "openai-compatible"
 const clineLegacyProviderName = "openai-compatible"
 
 const clineDefaultModel = "deepseek-v4-flash"
+
+// clineDefaultBaseURL is what Cline uses for openai-compatible without a baseUrl.
+const clineDefaultBaseURL = "https://api.openai.com/v1"
 
 func clineProxyModel() string {
 	if v := strings.TrimSpace(os.Getenv("TOKLESS_PROXY_MODEL")); v != "" {
@@ -41,6 +45,72 @@ func clineDesiredProvider() *util.OrderedMap {
 	return m
 }
 
+// clineFinalizeEntry gives a managed entry the shape Cline needs: it rejects the
+// whole providers file when updatedAt is missing, and it resolves the active
+// provider by settings.provider rather than by the entry name.
+func clineFinalizeEntry(entry *util.OrderedMap) bool {
+	settings, ok := clineSettingsOf(entry)
+	if !ok {
+		return false
+	}
+	changed := false
+	if settingsValue(settings, "provider") != clineProviderName {
+		settings.Set("provider", clineProviderName)
+		changed = true
+	}
+	if _, ok := entry.Get("updatedAt"); !ok {
+		entry.Set("updatedAt", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
+		changed = true
+	}
+	return changed
+}
+
+// clineNewEntry builds the managed entry. The user's own openai-compatible
+// provider is cloned and routed, so its key, model and upstream keep working.
+// TOKLESS_PROXY_KEY selects Headroom's own upstream instead, so neither key goes
+// to the other. ok is false when neither gives Cline a working provider.
+func clineNewEntry(providers *util.OrderedMap) (entry *util.OrderedMap, ok bool, rollback func()) {
+	entry, rollback = clineDesiredProvider(), func() {}
+	v, exists := providers.Get(clineLegacyProviderName)
+	settings, valid := clineSettingsOf(v)
+	if strings.TrimSpace(os.Getenv("TOKLESS_PROXY_KEY")) != "" {
+		clineFinalizeEntry(entry)
+		return entry, true, rollback
+	}
+	if !exists {
+		util.L.Err("cline: no openai-compatible provider to route through Headroom — add one in Cline or set TOKLESS_PROXY_KEY, then rerun")
+		return nil, false, nil
+	}
+	if !valid {
+		util.L.Err(clineUnroutable)
+		return nil, false, nil
+	}
+	base, _ := settingsValue(settings, "baseUrl").(string)
+	if sameProxyBase(base, ProxyEndpointFor("cline")) {
+		clone, err := util.ParseJsonc(util.StringifyJSON(v))
+		if err != nil {
+			return nil, false, nil
+		}
+		entry = clone
+	} else if entry, ok, rollback = clineRoutedProvider(v.(*util.OrderedMap), true); !ok {
+		util.L.Err(clineUnroutable)
+		return nil, false, nil
+	}
+	settings, _ = clineSettingsOf(entry)
+	if headers, isMap := settingsValue(settings, "headers").(*util.OrderedMap); isMap && base != "" && !sameProxyBase(base, ProxyEndpointFor("cline")) &&
+		normalizedHeadroomUpstream(base, "openai-completions") == strings.TrimRight(strings.TrimSpace(base), "/") {
+		// Headroom appends /v1 unless told otherwise; this base has no /v1.
+		headers.Set("x-headroom-original-path", "/chat/completions")
+	}
+	if model := strings.TrimSpace(os.Getenv("TOKLESS_PROXY_MODEL")); model != "" {
+		settings.Set("model", model)
+	}
+	clineFinalizeEntry(entry)
+	return entry, true, rollback
+}
+
+const clineUnroutable = "cline: the openai-compatible provider cannot be routed through Headroom (baseUrl needs https on port 443/8443, or a loopback address) — Cline left on its own provider"
+
 func clineRoutedProvider(existing *util.OrderedMap, register bool) (*util.OrderedMap, bool, func()) {
 	settingsValue, ok := existing.Get("settings")
 	if !ok {
@@ -50,9 +120,12 @@ func clineRoutedProvider(existing *util.OrderedMap, register bool) (*util.Ordere
 	if !ok {
 		return nil, false, nil
 	}
-	baseValue, ok := settings.Get("baseUrl")
-	base, baseOK := baseValue.(string)
-	if !ok || !baseOK || !isAbsoluteHTTP(base) || sameProxyBase(base, ProxyEndpointFor("cline")) {
+	base := clineDefaultBaseURL
+	baseOK := true
+	if baseValue, exists := settings.Get("baseUrl"); exists {
+		base, baseOK = baseValue.(string)
+	}
+	if !baseOK || !isAbsoluteHTTP(base) || sameProxyBase(base, ProxyEndpointFor("cline")) {
 		return nil, false, nil
 	}
 	cloned, err := util.ParseJsonc(util.StringifyJSON(existing))
@@ -76,27 +149,14 @@ func clineRoutedProvider(existing *util.OrderedMap, register bool) (*util.Ordere
 		}
 	}
 	upstream := normalizedHeadroomUpstream(base, "openai-completions")
-	var previousRoute BYOKRoute
-	routeRegistered := false
-	// Only fail if HTTPS upstream registration fails
-	if register && strings.HasPrefix(upstream, "https://") {
-		if _, _, prev, ok := registerBYOKRoute("cline", clineProviderName, "openai-completions", upstream); !ok {
+	rollback := func() {}
+	if register {
+		// Headroom rejects upstreams that have no registered route.
+		_, _, previous, ok := registerBYOKRoute("cline", clineProviderName, "openai-completions", upstream)
+		if !ok {
 			return nil, false, nil
-		} else {
-			previousRoute = prev
-			routeRegistered = true
 		}
-	} else if register {
-		// HTTP upstreams can't be routed through BYOK gateway, but config still works
-		if _, _, prev, ok := registerBYOKRoute("cline", clineProviderName, "openai-completions", upstream); ok {
-			previousRoute = prev
-			routeRegistered = true
-		}
-	}
-	rollback := func() {
-		if routeRegistered {
-			rollbackBYOKRouteLogged("cline", clineProviderName, previousRoute)
-		}
+		rollback = func() { rollbackBYOKRouteLogged("cline", clineProviderName, previous) }
 	}
 	headers.Set(headroomBaseURLHeader, upstream)
 	routed.Set("provider", clineProviderType)
@@ -147,10 +207,12 @@ func clineDesiredValues(v any) bool {
 	if !ok {
 		return false
 	}
+	if !clineManagedType(settings) {
+		return false
+	}
 	for key, want := range map[string]any{
-		"provider": clineProviderType,
-		"apiKey":   proxyWireKey(),
-		"baseUrl":  ProxyEndpointFor("cline"),
+		"apiKey":  proxyWireKey(),
+		"baseUrl": ProxyEndpointFor("cline"),
 	} {
 		have, present := settings.Get(key)
 		if !present || !jsonValueEqual(have, want) {
@@ -177,11 +239,8 @@ func clineRoutedValues(v any) bool {
 	if !ok {
 		return false
 	}
-	for key, want := range map[string]any{"provider": clineProviderType, "baseUrl": ProxyEndpointFor("cline")} {
-		have, present := settings.Get(key)
-		if !present || !jsonValueEqual(have, want) {
-			return false
-		}
+	if !clineManagedType(settings) || settingsValue(settings, "baseUrl") != ProxyEndpointFor("cline") {
+		return false
 	}
 	for _, key := range []string{"apiKey", "model"} {
 		s, ok := settingsValue(settings, key).(string)
@@ -218,6 +277,24 @@ func clineManagedValues(v any) bool {
 	return clineDesiredValues(v) || clineRoutedValues(v)
 }
 
+// clineManagedType accepts the current provider id and the one older versions wrote.
+func clineManagedType(settings *util.OrderedMap) bool {
+	v := settingsValue(settings, "provider")
+	return v == clineProviderName || v == clineProviderType
+}
+
+// clineOwnsNamespacedEntry reports whether the namespaced entry is ours. The
+// state file proves tokless created it, so the key and model may differ from
+// the current environment or have been changed inside Cline.
+func clineOwnsNamespacedEntry(v any) bool {
+	if clineManagedValues(v) {
+		return true
+	}
+	settings, ok := clineSettingsOf(v)
+	return ok && util.Exists(clineProviderStateFile()) && clineManagedType(settings) &&
+		settingsValue(settings, "baseUrl") == ProxyEndpointFor("cline")
+}
+
 func settingsValue(settings *util.OrderedMap, key string) any {
 	v, _ := settings.Get(key)
 	return v
@@ -226,10 +303,11 @@ func settingsValue(settings *util.OrderedMap, key string) any {
 // clineReservedSlot returns the managed reserved slot, preferring the
 // namespaced one. A user-owned entry is never reported.
 func clineReservedSlot(providers *util.OrderedMap) (string, any, bool) {
-	for _, name := range []string{clineProviderName, clineLegacyProviderName} {
-		if v, ok := providers.Get(name); ok && clineManagedValues(v) {
-			return name, v, true
-		}
+	if v, ok := providers.Get(clineProviderName); ok && clineOwnsNamespacedEntry(v) {
+		return clineProviderName, v, true
+	}
+	if v, ok := providers.Get(clineLegacyProviderName); ok && clineManagedValues(v) {
+		return clineLegacyProviderName, v, true
 	}
 	return "", nil, false
 }
@@ -268,46 +346,78 @@ func configureClineProxyLocked() (bool, string) {
 	slot, existing, managed := clineReservedSlot(providers)
 	changed := false
 	committed := false
+	rollbackRoute := func() {}
 	defer func() {
-		if !committed && stateContent != "" {
+		if committed {
+			return
+		}
+		rollbackRoute()
+		if stateContent != "" {
 			if current, ok := util.ReadFileSafe(statePath); ok && current == stateContent {
 				_ = os.Remove(statePath)
 			}
 		}
 	}()
+	writeState := func(lastUsed any) bool {
+		state := util.NewOrderedMap()
+		state.Set("provider", nil)
+		state.Set("lastUsedProvider", lastUsed)
+		stateContent = util.StringifyJSON(state)
+		return clineWriteFileGuarded(statePath, stateContent, stateRaw, stateExists) == nil
+	}
 	switch {
 	case managed:
 		existingMap, existingOK := existing.(*util.OrderedMap)
-		if !existingOK || !stateExists {
-			return false, file
-		}
-		if stateRaw, ok := util.ReadFileSafe(statePath); !ok || !clineStateMatchesRoute(stateRaw, existing, existingMap) {
+		if !existingOK || (slot == clineLegacyProviderName && !stateExists) || (stateExists && !clineStateCreatedEntry(stateRaw)) {
 			return false, file
 		}
 		if slot == clineLegacyProviderName {
-			if occupied, occupiedOK := providers.Get(clineProviderName); occupiedOK && !clineManagedValues(occupied) && !jsonValueEqual(occupied, existingMap) {
+			if occupied, occupiedOK := providers.Get(clineProviderName); occupiedOK && !jsonValueEqual(occupied, existingMap) {
 				return false, file
 			}
 			providers.Delete(clineLegacyProviderName)
 			providers.Set(clineProviderName, existingMap)
 			changed = true
 		}
+		if settings, ok := clineSettingsOf(existingMap); ok && settingsValue(settings, "provider") != clineProviderName &&
+			(settingsValue(settings, "apiKey") == "tokless" || clineDesiredValues(existingMap)) {
+			// Cline never used entries older versions wrote; build a working one.
+			entry, ok, rollback := clineNewEntry(providers)
+			if !ok {
+				return removeClineProxyLocked(), file
+			}
+			rollbackRoute = rollback
+			if !stateExists {
+				var lastUsed any
+				if _, ok := providers.Get(clineLegacyProviderName); ok {
+					lastUsed = clineLegacyProviderName
+				}
+				if !writeState(lastUsed) {
+					return false, file
+				}
+			}
+			providers.Set(clineProviderName, entry)
+			changed = true
+		} else if clineFinalizeEntry(existingMap) {
+			changed = true
+		}
 	default:
-		if occupied, ok := providers.Get(clineProviderName); ok && !clineManagedValues(occupied) {
+		if _, ok := providers.Get(clineProviderName); ok {
 			return false, file
 		}
-		state := util.NewOrderedMap()
-		state.Set("provider", nil)
-		if v, ok := cfg.Get("lastUsedProvider"); ok {
-			state.Set("lastUsedProvider", v)
-		} else {
-			state.Set("lastUsedProvider", nil)
-		}
-		stateContent = util.StringifyJSON(state)
-		if err := clineWriteFileGuarded(statePath, stateContent, stateRaw, stateExists); err != nil {
+		entry, ok, rollback := clineNewEntry(providers)
+		if !ok {
 			return false, file
 		}
-		providers.Set(clineProviderName, clineDesiredProvider())
+		rollbackRoute = rollback
+		if lastUsed, _ := cfg.Get("lastUsedProvider"); !writeState(lastUsed) {
+			return false, file
+		}
+		providers.Set(clineProviderName, entry)
+		changed = true
+	}
+	if _, ok := cfg.Get("version"); !ok {
+		cfg.Set("version", 1)
 		changed = true
 	}
 	if v, ok := cfg.Get("lastUsedProvider"); !ok || v != clineProviderName {
@@ -341,21 +451,15 @@ func clineMigrateBYOKRoute() error {
 	return deleteBYOKRoute("cline", clineLegacyProviderName)
 }
 
-func clineStateMatchesRoute(raw string, original, current any) bool {
+// clineStateCreatedEntry reports whether the state records an entry tokless
+// created, rather than a user entry an older version rewrote in place.
+func clineStateCreatedEntry(raw string) bool {
 	state, err := util.ParseJsonc(raw)
 	if err != nil {
 		return false
 	}
-	originalValue, exists := state.Get("provider")
-	if !exists || originalValue == nil {
-		return clineManagedValues(current)
-	}
-	originalMap, ok := originalValue.(*util.OrderedMap)
-	if !ok || !jsonValueEqual(originalMap, original) {
-		return false
-	}
-	routed, ok, _ := clineRoutedProvider(originalMap, false)
-	return ok && jsonValueEqual(routed, current)
+	original, _ := state.Get("provider")
+	return original == nil
 }
 
 func clineStateOwnsCurrent(raw string, current any) bool {
@@ -365,7 +469,7 @@ func clineStateOwnsCurrent(raw string, current any) bool {
 	}
 	originalValue, exists := state.Get("provider")
 	if !exists || originalValue == nil {
-		return clineManagedValues(current)
+		return true
 	}
 	original, ok := originalValue.(*util.OrderedMap)
 	if !ok {
@@ -412,20 +516,23 @@ func removeClineProxyLocked() bool {
 		} else {
 			providers.Delete(slot)
 		}
-		if v, exists := state.Get("lastUsedProvider"); exists && v != nil {
-			cfg.Set("lastUsedProvider", v)
-		} else {
-			cfg.Delete("lastUsedProvider")
+		// Keep a provider the user selected after wiring.
+		if selected, _ := cfg.Get("lastUsedProvider"); selected == slot {
+			if v, exists := state.Get("lastUsedProvider"); exists && v != nil {
+				cfg.Set("lastUsedProvider", v)
+			} else {
+				cfg.Delete("lastUsedProvider")
+			}
 		}
 	} else {
-		if !clineDesiredValues(existing) {
+		// A routed legacy entry replaced the user's own; without state the
+		// original is gone, so keep it.
+		if slot == clineLegacyProviderName && !clineDesiredValues(existing) {
 			return false
 		}
 		providers.Delete(slot)
-		if v, exists := cfg.Get("lastUsedProvider"); exists {
-			if name, ok := v.(string); ok && (name == clineProviderName || name == clineLegacyProviderName) {
-				cfg.Delete("lastUsedProvider")
-			}
+		if selected, _ := cfg.Get("lastUsedProvider"); selected == slot {
+			cfg.Delete("lastUsedProvider")
 		}
 	}
 	var deletedRoutes []BYOKRoute
@@ -433,7 +540,7 @@ func removeClineProxyLocked() bool {
 		if route, exists := util.ReadBYOKRoute("cline:" + name); exists {
 			deletedRoutes = append(deletedRoutes, route)
 			if err := deleteBYOKRoute("cline", name); err != nil {
-				restoreDeletedBYOKRoutes([]BYOKRoute{route})
+				restoreDeletedBYOKRoutes(deletedRoutes)
 				return false
 			}
 		}
@@ -486,7 +593,7 @@ func detectClineProxy(cap ProxyCapability) ProxyDetection {
 		}
 		return proxyDetection(cap.ID, "reserved provider absent", ProxyStateUnconfigured)
 	}
-	if clineManagedValues(v) {
+	if clineOwnsNamespacedEntry(v) {
 		return proxyDetection(cap.ID, "exact managed provider", ProxyStateManaged)
 	}
 	return proxyDetection(cap.ID, "reserved provider differs", ProxyStateConflict)

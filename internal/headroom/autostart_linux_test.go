@@ -3,11 +3,14 @@
 package headroom
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/util"
 )
@@ -38,6 +41,64 @@ func TestStopProxyAutostartUnitPropagatesFailure(t *testing.T) {
 	stopProxyAutostartUnit = func() error { return os.ErrPermission }
 	if err := stopProxyAutostartUnit(); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("stopProxyAutostartUnit = %v, want permission error", err)
+	}
+}
+
+// systemd removes the old process itself, so its ownership record must be
+// cleared too, or the next start restarts the healthy replacement.
+func TestStartProxyRestartsSupervisedProxyOnceWhenAllowlistChanges(t *testing.T) {
+	isolateProxyOps(t)
+	bin := proxyTestBin(t)
+	args := proxyArgs(8787)
+	if err := util.WriteFile(proxyAutostartUnitPath(), proxyAutostartUnitBody(util.ToklessAbs())); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProxySupervisedState(5380, bin, args, nil, "start"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(proxySupervisedFile())
+	var st proxySupervisedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	st.AllowedBaseURLs = "https://old.provider.com"
+	stale, _ := json.Marshal(st)
+	if err := os.WriteFile(proxySupervisedFile(), stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	livePID, stops, spawns := 5380, 0, 0
+	oldStop := stopProxyAutostartUnit
+	t.Cleanup(func() { stopProxyAutostartUnit = oldStop })
+	stopProxyAutostartUnit = func() error { stops++; livePID = 0; return nil }
+	proxyLiveZProbe = func(time.Duration) bool { return livePID != 0 }
+	proxyGone = func(p *os.Process) bool { return p.Pid != livePID }
+	proxyKill = func(p *os.Process) error {
+		if p.Pid == livePID {
+			livePID = 0
+		}
+		return nil
+	}
+	proxyIdentity = func(pid int) (processIdentityInfo, error) {
+		if pid != livePID && pid != os.Getpid() {
+			return processIdentityInfo{}, os.ErrProcessDone
+		}
+		return processIdentityInfo{Executable: bin, Args: args, Start: "start"}, nil
+	}
+	proxySpawn = func(cmd *exec.Cmd) error {
+		spawns++
+		livePID = 5380 + spawns
+		cmd.Process = &os.Process{Pid: livePID}
+		return nil
+	}
+
+	for i := 1; i <= 2; i++ {
+		if err := StartProxy(); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+	}
+	if stops != 1 || spawns != 1 {
+		t.Fatalf("supervisor stops = %d, spawns = %d, want 1 and 1", stops, spawns)
 	}
 }
 

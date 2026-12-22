@@ -379,6 +379,22 @@ func RunProxyUp(opts InitOptions) int {
 		if grokSelected {
 			util.L.Sub("shared Headroom: not needed for Grok OAuth")
 		}
+	} else if err := startProxy(); err != nil {
+		// Wiring can register upstreams the running proxy does not allow yet.
+		util.L.Err(err.Error())
+		rollback()
+		if !sharedStarted {
+			// Other agents still use the proxy that was already running.
+			if err := startProxy(); err != nil {
+				util.L.Sub("proxy rollback failed: " + err.Error())
+			} else if proxyAutostartConfigured() {
+				if err := enableProxyAutostart(); err != nil {
+					util.L.Sub("autostart: " + err.Error())
+				}
+			}
+		}
+		logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
+		return 1
 	} else if err := enableProxyAutostart(); err != nil {
 		if util.ProxyAutostartAllowed() {
 			util.L.Sub("autostart: " + err.Error())

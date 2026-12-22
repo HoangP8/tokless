@@ -70,6 +70,17 @@ func headroomWire(agent string) core.AgentFn {
 				}
 			}
 		}
+		// StartProxy stops a supervised proxy to change its allowlist, so hand
+		// the replacement back to autostart. Both are no-ops otherwise.
+		refreshProxy := func() error {
+			if err := headroompkg.StartProxy(); err != nil {
+				return err
+			}
+			if err := headroompkg.EnableProxyAutostart(); err != nil && !errors.Is(err, headroompkg.ErrProxyAutostartUnavailable) {
+				return err
+			}
+			return nil
+		}
 		wasWired := agents.ProxyAgentPresent(agent)
 		rollback := func() error {
 			var rollbackErrs []error
@@ -92,6 +103,8 @@ func headroomWire(agent string) core.AgentFn {
 					if err := headroompkg.StartProxy(); err != nil {
 						rollbackErrs = append(rollbackErrs, fmt.Errorf("proxy restart rollback: %w", err))
 					}
+				} else if err := refreshProxy(); err != nil {
+					rollbackErrs = append(rollbackErrs, fmt.Errorf("proxy restart rollback: %w", err))
 				}
 			}
 			if !preferenceSet {
@@ -111,6 +124,13 @@ func headroomWire(agent string) core.AgentFn {
 				fmt.Errorf("%s proxy wiring not applied (differing existing config value, or write failed)", agent),
 				rollback(),
 			)
+		}
+		if !isTest() {
+			// Wiring can register a new upstream, which Headroom only accepts
+			// after a restart.
+			if err := refreshProxy(); err != nil {
+				return false, errors.Join(err, rollback())
+			}
 		}
 		if !util.ProxyRoutingPreferenceSet() {
 			if err := setProxyRoutingEnabled(true); err != nil {

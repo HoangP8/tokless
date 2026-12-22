@@ -98,7 +98,7 @@ func TestHeadroomWiresEverySupportedAgentIdempotently(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := util.WriteFile(filepath.Join(util.ClinePathsResolved().DataDir, "settings", "providers.json"), `{}`); err != nil {
+	if err := util.WriteFile(filepath.Join(util.ClinePathsResolved().DataDir, "settings", "providers.json"), `{"providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","apiKey":"k","model":"m"}}}}`); err != nil {
 		t.Fatal(err)
 	}
 	grokConfig := filepath.Join(home, ".grok", "config.toml")

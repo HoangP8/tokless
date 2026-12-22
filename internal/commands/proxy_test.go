@@ -417,6 +417,35 @@ func TestProxyUnwireOmpPreexistingAndNoStateExactConfig(t *testing.T) {
 	}
 }
 
+// Headroom only accepts an upstream registered by wiring after a restart.
+func TestRunProxyUpRefreshesProxyAfterWiring(t *testing.T) {
+	proxyCmdTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	if err := os.MkdirAll(util.ClaudeCodePaths().Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldStart, oldEnable, oldAuto, oldRunning := startProxy, enableProxyAutostart, proxyAutostartEnabled, proxyRunning
+	oldConfigure, oldWired := configureProxyAgent, proxyAgentWired
+	t.Cleanup(func() {
+		startProxy, enableProxyAutostart, proxyAutostartEnabled, proxyRunning = oldStart, oldEnable, oldAuto, oldRunning
+		configureProxyAgent, proxyAgentWired = oldConfigure, oldWired
+	})
+	var calls []string
+	startProxy = func() error { calls = append(calls, "start"); return nil }
+	enableProxyAutostart = func() error { calls = append(calls, "autostart"); return nil }
+	proxyAutostartEnabled = func() bool { return true }
+	proxyRunning = func() bool { return true }
+	proxyAgentWired = func(string) bool { return false }
+	configureProxyAgent = func(string) bool { calls = append(calls, "wire"); return true }
+
+	if got := RunProxyUp(InitOptions{Agents: []string{"claude"}}); got != 0 {
+		t.Fatalf("proxy up exit = %d, want 0", got)
+	}
+	if got := strings.Join(calls, " "); got != "start wire start autostart" {
+		t.Fatalf("calls = %q", got)
+	}
+}
+
 func TestRunProxyUpKeepsSuccessfulWiringOnAgentFailure(t *testing.T) {
 	proxyCmdTestHome(t)
 	t.Setenv("TOKLESS_TEST", "1")

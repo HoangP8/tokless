@@ -927,13 +927,21 @@ func StartProxy() error {
 	if staleCloudCode {
 		util.L.Sub("headroom proxy needs the Cloud Code upstream — restarting proxy")
 	}
-	if applyCloudCodePatch() || staleCloudCode {
+	// Stop a supervised proxy through its supervisor, which would otherwise
+	// respawn it and race the replacement for the port.
+	staleAllowlist := (proxyArgsMatchRecorded(port) || proxySupervisedArgsMatch(port)) && !proxyAllowedBaseURLsMatchRecorded()
+	if staleAllowlist {
+		util.L.Sub("headroom proxy allowlist updated — restarting proxy")
+	}
+	if applyCloudCodePatch() || staleCloudCode || staleAllowlist {
 		if err := stopProxySupervisorForPatch(); err != nil {
-			return fmt.Errorf("stop proxy supervisor for restart: %w", err)
+			return errors.Join(fmt.Errorf("stop proxy supervisor for restart: %w", err), clearProxyStopRequest())
 		}
-		if proxyOwnedProcessLive() || ProxyRunning() {
+		// The supervisor may already have stopped the proxy; its record still
+		// holds the old allowlist and must go too.
+		if staleAllowlist || proxyOwnedProcessLive() || ProxyRunning() {
 			if err := stopHeadroomDaemonForHandoff(); err != nil {
-				return fmt.Errorf("restart proxy: %w", err)
+				return errors.Join(fmt.Errorf("restart proxy: %w", err), clearProxyStopRequest())
 			}
 		}
 	}

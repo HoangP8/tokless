@@ -422,6 +422,7 @@ func TestDoctorStaleProviderShowsNotAppliedWithoutEndpoint(t *testing.T) {
 
 func TestDoctorRegisteredRouteWithoutConfigReferenceIsWarning(t *testing.T) {
 	t.Setenv("TOKLESS_TEST", "1")
+	t.Setenv("TOKLESS_PROXY_KEY", "tokless")
 	home := t.TempDir()
 	util.SetHomeOverride(home)
 	t.Cleanup(func() { util.SetHomeOverride("") })

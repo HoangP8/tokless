@@ -2829,7 +2829,7 @@ func TestMixedProviderProxyKeepsDistinctUpstreams(t *testing.T) {
 	if !strings.Contains(clineRaw, `"lastUsedProvider": "`+clineProviderName+`"`) {
 		t.Fatalf("cline managed provider not selected:\n%s", clineRaw)
 	}
-	if !strings.Contains(clineRaw, `"baseUrl": "https://api.user.test/v1"`) || strings.Contains(clineRaw, headroomBaseURLHeader) {
+	if user := clineEntryBytes(clineProvidersOf(t, clineRaw), clineLegacyProviderName); !strings.Contains(user, `"baseUrl": "https://api.user.test/v1"`) || strings.Contains(user, headroomBaseURLHeader) {
 		t.Fatalf("cline user provider must stay untouched:\n%s", clineRaw)
 	}
 	piRaw, _ := util.ReadFileSafe(piModelsFile())
