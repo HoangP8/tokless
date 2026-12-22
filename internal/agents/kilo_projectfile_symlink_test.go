@@ -40,7 +40,14 @@ func TestKiloProjectFileResolvesRealKiloDir(t *testing.T) {
 	}
 	defer os.Chdir(oldWd)
 
-	want := filepath.Join(proj, ".kilo", "plugin", "tokless-rtk.ts")
+	// KiloProjectFile returns the EvalSymlinks-canonical path; on macOS
+	// t.TempDir() sits under /var, a symlink to /private/var, so the
+	// expected path must be canonicalised the same way.
+	canonicalProj, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(canonicalProj, ".kilo", "plugin", "tokless-rtk.ts")
 	if got := KiloProjectFile("plugin", "tokless-rtk.ts"); got != want {
 		t.Fatalf("KiloProjectFile = %q, want %q", got, want)
 	}
