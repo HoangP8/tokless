@@ -21,12 +21,18 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
+func removeProjectmemLegacyInstructions(root string) {
+	if path, ok := util.SafeProjectPath(root, filepath.Join(".projectmem", "AI_INSTRUCTIONS.md")); ok {
+		_ = os.Remove(path)
+	}
+}
+
 // EnsureProjectmemProject creates .projectmem/ and restores git hooks; idempotent.
 func EnsureProjectmemProject(root string) error {
 	if root == "" {
 		return nil
 	}
-	_ = os.Remove(filepath.Join(root, ".projectmem", "AI_INSTRUCTIONS.md"))
+	removeProjectmemLegacyInstructions(root)
 	if os.Getenv("TOKLESS_TEST") == "1" {
 		return nil
 	}
@@ -38,7 +44,7 @@ func EnsureProjectmemProject(root string) error {
 		if out, err := runPjm(root, pjm, 90*time.Second, "init", "--no-mcp-config", "--no-claude-md", "--no-watch"); err != nil {
 			return fmt.Errorf("pjm init: %w: %s", err, pjmOutputSnippet(out))
 		}
-		_ = os.Remove(filepath.Join(root, ".projectmem", "AI_INSTRUCTIONS.md"))
+		removeProjectmemLegacyInstructions(root)
 	}
 	if cd := gitCommonDir(root); cd != "" && !gitHookHasProjectmem(root) {
 		runDir := root

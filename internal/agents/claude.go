@@ -394,7 +394,10 @@ func DisallowClaudeMcpToolProjectLocal(toolID string) {
 	if err != nil {
 		return
 	}
-	settingsFile := filepath.Join(cwd, ".claude", "settings.local.json")
+	settingsFile, safe := util.SafeProjectPath(cwd, filepath.Join(".claude", "settings.local.json"))
+	if !safe {
+		return
+	}
 	raw, ok := util.ReadFileSafe(settingsFile)
 	if !ok || util.HasJSONCComments(raw) {
 		return
@@ -444,7 +447,7 @@ func DisallowClaudeMcpToolProjectLocal(toolID string) {
 	}
 	if cfg.Len() == 0 {
 		_ = os.Remove(settingsFile)
-		_ = os.Remove(filepath.Join(cwd, ".claude"))
+		_ = os.Remove(filepath.Dir(settingsFile))
 		return
 	}
 	_ = util.WriteFile(settingsFile, util.StringifyJSON(cfg))
