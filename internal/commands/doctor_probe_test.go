@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -625,7 +626,7 @@ func TestProbeAgentRuntimeClaudeBashHostile(t *testing.T) {
 	if err := os.WriteFile(cp.Settings, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	issues := probeAgentRuntime("claude")
+	issues := probeAgentRuntime("claude", &sync.Map{})
 	if len(issues) == 0 {
 		t.Fatal("expected runtime issue for bash-hostile hook")
 	}
@@ -667,7 +668,7 @@ func TestProbeAgentRuntimeOpenCodeMcpMissingBatch(t *testing.T) {
 		t.Skip("cmd batch probe is Windows-only")
 	}
 
-	issues := probeAgentRuntime("opencode")
+	issues := probeAgentRuntime("opencode", &sync.Map{})
 	if len(issues) == 0 {
 		t.Fatal("expected mcp runtime issue")
 	}
@@ -714,7 +715,7 @@ func TestDoctorReportMarksRuntimeUnwired(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	issues := probeAgentRuntime("claude")
+	issues := probeAgentRuntime("claude", &sync.Map{})
 	r := agentReport{
 		label:     "Claude Code",
 		installed: true,

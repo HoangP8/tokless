@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
@@ -23,11 +24,17 @@ type runtimeIssue struct {
 	timeout bool
 }
 
+// cachedProbe runs fn once per key, so agents sharing a command share its probe.
+func cachedProbe(probes *sync.Map, key string, fn func() string) string {
+	once, _ := probes.LoadOrStore(key, sync.OnceValue(fn))
+	return once.(func() string)()
+}
+
 // probeAgentRuntime checks that wired hook/MCP commands can actually resolve
-func probeAgentRuntime(agentID string) []runtimeIssue {
+func probeAgentRuntime(agentID string, probes *sync.Map) []runtimeIssue {
 	var out []runtimeIssue
 	for _, cmd := range managedHookCommands(agentID) {
-		if detail := probeHookCommand(cmd); detail != "" {
+		if detail := cachedProbe(probes, "hook\x00"+cmd, func() string { return probeHookCommand(cmd) }); detail != "" {
 			out = append(out, runtimeIssue{kind: "hook", detail: detail, timeout: strings.HasPrefix(detail, "hook timed out:")})
 		}
 	}
@@ -37,7 +44,8 @@ func probeAgentRuntime(agentID string) []runtimeIssue {
 		}
 	}
 	for _, spawn := range managedMcpSpawns(agentID) {
-		if detail := probeMcpSpawn(spawn.Command, spawn.Args); detail != "" {
+		key := "mcp\x00" + spawn.Command + "\x00" + strings.Join(spawn.Args, "\x00")
+		if detail := cachedProbe(probes, key, func() string { return probeMcpSpawn(spawn.Command, spawn.Args) }); detail != "" {
 			out = append(out, runtimeIssue{kind: "mcp", detail: detail})
 		}
 	}
@@ -152,6 +160,7 @@ func liveHook(fields []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, fields[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Env = append(os.Environ(), "TOKLESS_DOCTOR_PROBE=1")
 	for _, k := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
 		cmd.Env = append(cmd.Env, k+"="+scratch)
@@ -260,6 +269,7 @@ func liveCmdBatchVersion(comspec, batch string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, comspec, "/c", batch, "--version")
+	cmd.WaitDelay = time.Second
 	util.HideWindow(cmd) // cmd /c shim probe
 	out, err := util.CappedCombinedOutput(cmd)
 	text := string(out)
@@ -281,6 +291,7 @@ func liveCodegraphVersion(exe string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
+	cmd.WaitDelay = time.Second
 	util.HideWindow(cmd)
 	out, err := util.CappedCombinedOutput(cmd)
 	if err != nil && isSpawnFail(err, string(out)) {
