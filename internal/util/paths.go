@@ -327,7 +327,7 @@ func whichToklessOrBare() string {
 
 // opencodeConfigDir mirrors opencode's own resolution (xdg-basedir under Bun):
 func opencodeConfigDir() string {
-	if d := os.Getenv("OPENCODE_CONFIG_DIR"); d != "" {
+	if d := os.Getenv("OPENCODE_CONFIG_DIR"); d != "" && !isOpencodeV2Dir(d) {
 		return d
 	}
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
@@ -336,9 +336,18 @@ func opencodeConfigDir() string {
 	return filepath.Join(Home(), ".config", "opencode")
 }
 
+// isOpencodeV2Dir spots an OPENCODE_CONFIG_DIR inherited from an OpenCode v2 session.
+func isOpencodeV2Dir(d string) bool {
+	base := filepath.Base(d)
+	return base == "opencode2" || base == ".opencode2"
+}
+
 // opencodeConfigDirV2 resolves the OpenCode v2 config dir.
 func opencodeConfigDirV2() string {
 	if d := os.Getenv("OPENCODE_CONFIG_DIR_V2"); d != "" {
+		return d
+	}
+	if d := os.Getenv("OPENCODE_CONFIG_DIR"); isOpencodeV2Dir(d) {
 		return d
 	}
 	v2Dir := filepath.Join(Home(), ".config", "opencode2")

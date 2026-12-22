@@ -275,7 +275,7 @@ Where each tool lands. `mcp.json`-style shapes hold MCP server entries; instruct
 
 Foreign (non-tokless) entries are never overwritten; tokless verifies its own entries after every write and reports the result in `tokless doctor`.
 
-OpenCode v2 resolves its config dir in this order: `OPENCODE_CONFIG_DIR_V2`, then `~/.config/opencode2` (wrapper convention), then the shared `~/.config/opencode` (plain v2 default). v1 keeps the original shape; v2 entries additionally carry the v2 forms, and unwires are version-scoped.
+OpenCode v2 resolves its config dir in this order: `OPENCODE_CONFIG_DIR_V2`, then `OPENCODE_CONFIG_DIR` when it names an `opencode2` directory, then `~/.config/opencode2` (wrapper convention), then the shared `~/.config/opencode` (plain v2 default). v1 keeps the original shape; v2 entries additionally carry the v2 forms, and unwires are version-scoped.
 
 ### Headroom — the local proxy
 
