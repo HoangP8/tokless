@@ -125,18 +125,10 @@ func codexProxyBlock(endpoint string, byok *openCodeBYOK) *util.TomlBlock {
 	return block
 }
 
-// codexBYOKProxyEndpoint returns the BYOK gateway endpoint for codex traffic.
-func codexBYOKProxyEndpoint() string {
-	return util.BYOKGatewayEndpoint() + "/v1"
-}
-
 // codexEndpointsFor lists endpoints a tokless-authored codex block may target.
 func codexEndpointsFor(primary string) []string {
-	byok := codexBYOKProxyEndpoint()
-	if byok == primary {
-		return []string{primary}
-	}
-	return []string{primary, byok}
+	gateway := util.BYOKGatewayEndpoint()
+	return []string{primary, gateway + "/v1", gateway}
 }
 
 // codexIsManagedEndpoint reports whether an endpoint was authored by tokless.
@@ -580,10 +572,7 @@ func discoverCodexBYOK() []openCodeBYOK {
 			id = strings.ReplaceAll(id, "''", "'")
 		}
 		base := codexNamedProviderField(raw, match[1], "base_url")
-		if !isAbsoluteHTTP(base) || sameProxyBase(base, ProxyEndpointFor("codex")) {
-			continue
-		}
-		if sameProxyBase(base, codexBYOKProxyEndpoint()) {
+		if !isAbsoluteHTTP(base) || codexIsManagedEndpoint(strings.TrimRight(strings.ToLower(base), "/")) {
 			continue
 		}
 		envKey := codexNamedProviderField(raw, match[1], "env_key")
@@ -956,7 +945,7 @@ func configureCodexProxyLocked() (changed bool, file string) {
 	}
 	target := endpoint
 	if byok != nil {
-		target = codexBYOKProxyEndpoint()
+		target = byokGatewayBase(byok.BaseURL)
 	}
 	next := insertCodexBlockAtRoot(raw, codexProxySection(target, byok))
 	if len(rootExtras) > 0 {

@@ -1400,7 +1400,7 @@ func TestDroidProxyPreservesNativeProvider(t *testing.T) {
 		t.Fatal("native Droid provider not wired")
 	}
 	got, _ := util.ReadFileSafe(droidSettingsFile())
-	for _, want := range []string{"\"apiKey\": \"user-key\"", "\"x-user\": \"keep\"", "\"baseUrl\": \"http://127.0.0.1:18787\"", "\"x-headroom-base-url\": \"https://provider.example\""} {
+	for _, want := range []string{"\"apiKey\": \"user-key\"", "\"x-user\": \"keep\"", "\"baseUrl\": \"http://127.0.0.1:18787/v1\"", "\"x-headroom-base-url\": \"https://provider.example\""} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("Droid route missing %q:\n%s", want, got)
 		}

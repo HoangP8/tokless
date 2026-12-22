@@ -451,3 +451,92 @@ func TestProxyStashLockAbandonedLivePIDTakenOver(t *testing.T) {
 		t.Fatal("fn did not run after abandoned-lock takeover")
 	}
 }
+
+func TestBYOKGatewayWiringKeepsProviderPath(t *testing.T) {
+	gateway := util.BYOKGatewayEndpoint()
+	for base, want := range map[string]string{
+		"https://provider.example":        gateway,
+		"https://provider.example/api":    gateway,
+		"https://provider.example/v1/":    gateway + "/v1",
+		"https://provider.example/api/v1": gateway + "/v1",
+	} {
+		stale := gateway
+		if want == gateway {
+			stale = gateway + "/v1"
+		}
+		t.Run("codex "+base, func(t *testing.T) {
+			codexProxyTestHome(t)
+			t.Setenv("PROVIDER_API_KEY", "test-key")
+			path := util.CodexPathsResolved().Config
+			if err := util.WriteFile(path, "model_provider = \"p\"\n\n[model_providers.p]\nbase_url = \""+base+"\"\nenv_key = \"PROVIDER_API_KEY\"\nwire_api = \"responses\"\n"); err != nil {
+				t.Fatal(err)
+			}
+			check := func() string {
+				t.Helper()
+				changed, _ := ConfigureCodexProxy()
+				raw, _ := util.ReadFileSafe(path)
+				if got := codexRootValue(raw, "openai_base_url"); !changed || got != want || !CodexProxyWired() {
+					t.Fatalf("changed=%v endpoint=%q, want %q", changed, got, want)
+				}
+				return raw
+			}
+			raw := check()
+			if err := util.WriteFile(path, strings.ReplaceAll(raw, `"`+want+`"`, `"`+stale+`"`)); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			if changed, _ := ConfigureCodexProxy(); changed {
+				t.Fatal("repeat configure must not change the config")
+			}
+			if !RemoveCodexProxy() || CodexProxyWired() {
+				t.Fatal("remove failed")
+			}
+		})
+		t.Run("kilo "+base, func(t *testing.T) {
+			codexProxyTestHome(t)
+			cfg := util.TryParseJsonc(`{"provider":{"p":{"options":{"baseURL":"` + base + `","apiKey":"k"}}}}`)
+			stash := map[string]proxyRouteStashEntry{}
+			for range 2 {
+				if changed, _, _ := kiloNativeRoutes(cfg, stash); !changed {
+					t.Fatal("wiring did not change the provider")
+				}
+				if raw := util.StringifyJSON(cfg); !strings.Contains(raw, `"baseURL": "`+want+`"`) {
+					t.Fatalf("want baseURL %q in:\n%s", want, raw)
+				}
+				if changed, _, _ := kiloNativeRoutes(cfg, stash); changed {
+					t.Fatal("repeat wiring must not change the provider")
+				}
+				cfg = util.TryParseJsonc(strings.Replace(util.StringifyJSON(cfg), `"`+want+`"`, `"`+stale+`"`, 1))
+			}
+		})
+		t.Run("droid "+base, func(t *testing.T) {
+			droidProxyTestHome(t)
+			if err := util.WriteFile(droidSettingsFile(), `{"customModels":[{"model":"m","baseUrl":"`+base+`","apiKey":"k","provider":"generic-chat-completion-api"}]}`); err != nil {
+				t.Fatal(err)
+			}
+			check := func() string {
+				t.Helper()
+				changed, _ := ConfigureDroidProxy()
+				raw, _ := util.ReadFileSafe(droidSettingsFile())
+				if !changed || !strings.Contains(raw, `"baseUrl": "`+want+`"`) || !DroidProxyWired() {
+					t.Fatalf("changed=%v, want baseUrl %q in:\n%s", changed, want, raw)
+				}
+				return raw
+			}
+			raw := check()
+			if err := util.WriteFile(droidSettingsFile(), strings.Replace(raw, `"`+want+`"`, `"`+stale+`"`, 1)); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			if changed, _ := ConfigureDroidProxy(); changed {
+				t.Fatal("repeat configure must not change the settings")
+			}
+			if raw, _ := util.ReadFileSafe(droidSettingsFile()); !RemoveDroidProxy() {
+				t.Fatalf("remove failed:\n%s", raw)
+			}
+			if raw, _ := util.ReadFileSafe(droidSettingsFile()); !strings.Contains(raw, `"baseUrl": "`+base+`"`) {
+				t.Fatalf("provider URL not restored:\n%s", raw)
+			}
+		})
+	}
+}

@@ -315,6 +315,15 @@ func normalizedHeadroomUpstream(baseURL, api string) string {
 	return baseURL
 }
 
+// byokGatewayBase keeps the provider's /v1, which the registered upstream drops.
+func byokGatewayBase(base string) string {
+	gateway := util.BYOKGatewayEndpoint()
+	if sameProxyBase(base, normalizedHeadroomUpstream(base, "openai-completions")) {
+		return gateway
+	}
+	return gateway + "/v1"
+}
+
 func proxyEndpointForAPI(api string) string {
 	if api == "anthropic-messages" {
 		return util.HeadroomProxyURL()

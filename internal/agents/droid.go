@@ -864,11 +864,15 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 		}
 		upstream := normalizedHeadroomUpstream(base, "openai-completions")
 		endpoint := ProxyEndpointFor("droid")
-		if droidGatewayBase(base) {
+		if isBYOKGatewayBase(base) {
 			if route, exists := util.ReadBYOKRoute("droid:" + id); exists {
 				if current, exists := headers.Get("X-Tokless-Route"); exists && current == util.BYOKRouteHeader(route) {
 					routed[id] = true
 					found = true
+					if entry := stash[id]; entry.BaseURL != "" && !sameProxyBase(base, byokGatewayBase(entry.BaseURL)) {
+						model.Set("baseUrl", byokGatewayBase(entry.BaseURL))
+						changed = true
+					}
 					continue
 				}
 			}
@@ -896,7 +900,7 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 			routed[id] = true
 			continue
 		}
-		routeEndpoint, routeHeader, previousRoute, routeOK := registerBYOKRoute("droid", id, "openai-completions", upstream)
+		_, routeHeader, previousRoute, routeOK := registerBYOKRoute("droid", id, "openai-completions", upstream)
 		if strings.HasPrefix(strings.ToLower(upstream), "https://") && !routeOK {
 			for _, route := range registeredRoutes {
 				_ = rollbackBYOKRoute("droid", route.id, route.previous)
@@ -904,7 +908,7 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 			return false, true, nil
 		}
 		if routeOK {
-			endpoint = routeEndpoint
+			endpoint = byokGatewayBase(base)
 			registeredRoutes = append(registeredRoutes, byokRouteRollback{id: id, previous: previousRoute})
 		}
 		hadHeader, header := false, ""
@@ -951,8 +955,8 @@ func droidNativeRoutes(cfg *util.OrderedMap, stash map[string]proxyRouteStashEnt
 
 func droidSettingsFile() string { return filepath.Join(droidDir(), "settings.json") }
 
-// droidGatewayBase reports the tokless BYOK gateway (droid stores /v1 form; registry the bare host).
-func droidGatewayBase(base string) bool {
+// isBYOKGatewayBase reports the tokless BYOK gateway, with or without /v1.
+func isBYOKGatewayBase(base string) bool {
 	gateway := util.BYOKGatewayEndpoint()
 	return sameProxyBase(base, gateway) || sameProxyBase(base, gateway+"/v1")
 }
@@ -1257,7 +1261,7 @@ func removeDroidProxyLocked() bool {
 			routeHeader, routeHeaderOK := headers.Get("X-Tokless-Route")
 			matchesProxy := sameProxyBase(base, ProxyEndpointFor("droid")) && headerOK
 			route, routeExists := util.ReadBYOKRoute("droid:" + id)
-			matchesBYOK := routeExists && droidGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
+			matchesBYOK := routeExists && isBYOKGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
 			if !matchesProxy && !matchesBYOK {
 				remaining[id] = entry
 				continue
@@ -1404,7 +1408,7 @@ func DroidProxyWired() bool {
 				routeHeader, routeHeaderOK := headers.Get("X-Tokless-Route")
 				matchesProxy := sameProxyBase(base, ProxyEndpointFor("droid")) && headerOK && upstream == entry.Upstream
 				route, routeExists := util.ReadBYOKRoute("droid:" + id)
-				matchesBYOK := routeExists && droidGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
+				matchesBYOK := routeExists && isBYOKGatewayBase(base) && routeHeaderOK && routeHeader == util.BYOKRouteHeader(route)
 				if matchesProxy || matchesBYOK {
 					found = true
 				}
