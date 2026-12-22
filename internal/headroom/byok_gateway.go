@@ -247,14 +247,12 @@ func LoadBYOKRoutes() error {
 }
 
 // BYOKRoutesConfigured reports whether a valid route registry has entries.
+// It rereads the file, since wiring adds routes after init's first start.
 func BYOKRoutesConfigured() bool {
-	tbl := activeBYOKRoutes.Load()
-	if tbl == nil {
-		if err := LoadBYOKRoutes(); err != nil {
-			return false
-		}
-		tbl = activeBYOKRoutes.Load()
+	if err := LoadBYOKRoutes(); err != nil {
+		return false
 	}
+	tbl := activeBYOKRoutes.Load()
 	return tbl != nil && len(tbl.items) > 0
 }
 

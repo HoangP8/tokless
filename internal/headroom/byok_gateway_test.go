@@ -829,6 +829,22 @@ func TestBYOKGatewayVirtualPathPrefixRouting(t *testing.T) {
 	}
 }
 
+func TestBYOKRoutesConfiguredSeesRoutesAddedAfterFirstCheck(t *testing.T) {
+	home := t.TempDir()
+	util.SetHomeOverride(home)
+	t.Cleanup(func() { util.SetHomeOverride(""); activeBYOKRoutes.Store(nil) })
+	activeBYOKRoutes.Store(nil)
+	if BYOKRoutesConfigured() {
+		t.Fatal("routes configured before any wiring")
+	}
+	if _, _, err := util.UpsertBYOKRoute("codex:x", "openai-responses", "https://api.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if !BYOKRoutesConfigured() {
+		t.Fatal("route added by wiring not seen, so the gateway would never start")
+	}
+}
+
 func TestBYOKGatewayFailsClosedOnDeletedRegistry(t *testing.T) {
 	home := t.TempDir()
 	util.SetHomeOverride(home)
