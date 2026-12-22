@@ -27,6 +27,9 @@ import (
 
 const byokRouteHeader = "X-Tokless-Route"
 
+// byokLaneAuthHeader carries the route token from the gateway to its lane.
+const byokLaneAuthHeader = "X-Tokless-Lane-Auth"
+
 type BYOKRoute = util.BYOKRoute
 
 type byokGatewayOwnership struct {
@@ -494,7 +497,7 @@ func RunBYOKGatewayServe() error {
 	laneServers := make([]*http.Server, 0, len(routes))
 	laneErrors := make(chan error, len(routes))
 	for i, route := range routes {
-		laneServer := &http.Server{Handler: byokProxy(route.ID, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+		laneServer := &http.Server{Handler: byokLaneHandler(route, targets[i]), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 		laneServers = append(laneServers, laneServer)
 		go func(errors chan<- error, server *http.Server, listener net.Listener) {
 			errors <- server.Serve(listener)
@@ -589,7 +592,7 @@ func RunBYOKGatewayServe() error {
 					util.L.Warn("rebuild BYOK routes: invalid upstream for " + route.ID)
 					break
 				}
-				laneServer := &http.Server{Handler: byokProxy(route.ID, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+				laneServer := &http.Server{Handler: byokLaneHandler(route, target), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 				nextServers = append(nextServers, laneServer)
 				go func(errors chan<- error, s *http.Server, l net.Listener) { errors <- s.Serve(l) }(nextErrors, laneServer, nextListeners[i])
 			}
@@ -1141,6 +1144,7 @@ func byokGatewayHandler(coordinator *util.RoutingCoordinator) http.Handler {
 			stop := context.AfterFunc(coordinatorContext, cancel)
 			defer func() { stop(); cancel() }()
 			r = r.WithContext(requestContext)
+			r.Header.Set(byokLaneAuthHeader, route.Token)
 		}
 		target, err := url.Parse(proxyTarget)
 		if err != nil {
@@ -1189,4 +1193,17 @@ func byokProxy(id string, target *url.URL) *httputil.ReverseProxy {
 		tbl.proxyMu.Unlock()
 	}
 	return proxy
+}
+
+// byokLaneHandler refuses local processes that bypass the gateway.
+func byokLaneHandler(route BYOKRoute, target *url.URL) http.Handler {
+	proxy := byokProxy(route.ID, target)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if route.Token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get(byokLaneAuthHeader)), []byte(route.Token)) != 1 {
+			http.Error(w, "unknown BYOK route", http.StatusBadGateway)
+			return
+		}
+		r.Header.Del(byokLaneAuthHeader)
+		proxy.ServeHTTP(w, r)
+	})
 }
