@@ -841,16 +841,13 @@ func StopBYOKGateway() error {
 		defer cancel()
 		return server.Shutdown(ctx)
 	}
-	if !byokGatewayOwnerLive() {
-		_ = os.Remove(byokGatewayPIDPath())
+	record, ok := byokGatewayOwned()
+	if !ok {
 		if byokGatewayLive() {
 			return fmt.Errorf("BYOK gateway is running but ownership cannot be verified")
 		}
+		_ = os.Remove(byokGatewayPIDPath())
 		return nil
-	}
-	record, ok := byokGatewayOwned()
-	if !ok {
-		return fmt.Errorf("BYOK gateway ownership record unavailable")
 	}
 	proc, err := os.FindProcess(record.PID)
 	if err != nil {
