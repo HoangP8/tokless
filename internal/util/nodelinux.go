@@ -192,6 +192,17 @@ func extractTarGz(path, dest string, stripRoot bool) error {
 	if err != nil {
 		return err
 	}
+	// Canonicalise dest before any containment comparison: on Windows the
+	// temp dir can carry an 8.3 short name (RUNNER~1) while EvalSymlinks
+	// returns the long form, and on macOS /var resolves to /private/var.
+	// Comparing a resolved link target against the uncanonicalised dest
+	// then reads a contained link as escaping.
+	if err := os.MkdirAll(destAbs, 0o755); err != nil {
+		return err
+	}
+	if canonical, err := filepath.EvalSymlinks(destAbs); err == nil {
+		destAbs = canonical
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
