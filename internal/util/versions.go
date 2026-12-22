@@ -2,6 +2,7 @@ package util
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -529,6 +530,9 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 
 func parseSemverParts(s string) []int {
 	s = strings.TrimPrefix(s, "v")
+	if i := strings.IndexAny(s, "-+"); i >= 0 {
+		s = s[:i]
+	}
 	parts := strings.Split(s, ".")
 	out := make([]int, len(parts))
 	for i, p := range parts {
@@ -569,7 +573,33 @@ func SemverCompare(a, b *string) int {
 			return -1
 		}
 	}
-	return 0
+	return comparePrerelease(prerelease(*a), prerelease(*b))
+}
+
+func prerelease(v string) string {
+	v, _, _ = strings.Cut(v, "+")
+	_, pre, _ := strings.Cut(v, "-")
+	return pre
+}
+
+// comparePrerelease follows semver precedence; "" means a release, which sorts last.
+func comparePrerelease(a, b string) int {
+	if a == "" || b == "" {
+		return cmp.Compare(len(b), len(a))
+	}
+	return slices.CompareFunc(strings.Split(a, "."), strings.Split(b, "."), func(x, y string) int {
+		nx, errX := strconv.Atoi(x)
+		ny, errY := strconv.Atoi(y)
+		switch {
+		case errX == nil && errY == nil:
+			return cmp.Compare(nx, ny)
+		case errX == nil:
+			return -1
+		case errY == nil:
+			return 1
+		}
+		return strings.Compare(x, y)
+	})
 }
 
 func SemverGte(a, b string) bool { return SemverCompare(&a, &b) >= 0 }
