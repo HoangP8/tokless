@@ -1,6 +1,7 @@
 package util
 
 import (
+	"net"
 	"os"
 	"sync"
 	"testing"
@@ -86,6 +87,47 @@ func TestRoutingCoordinatorCloseAllowsImmediateRestart(t *testing.T) {
 	second, err := NewRoutingCoordinator(time.Minute)
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer second.Close()
+	if _, err := second.Acquire(state, state.Lanes[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRoutingCoordinatorTakesOverOnlyDeadOwner(t *testing.T) {
+	SetHomeOverride(t.TempDir())
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	state := committedRoutingState()
+	state.PreviousGeneration = state.Generation - 1
+	state.Lanes[0].Listener = listener.Addr().String()
+	state.Lanes[0].Port = listener.Addr().(*net.TCPAddr).Port
+	if err := publishCommittedForCoordinatorTest(state); err != nil {
+		t.Fatal(err)
+	}
+	first, err := NewRoutingCoordinator(time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := NewRoutingCoordinator(time.Minute); err == nil {
+		_ = second.Close()
+		t.Fatal("took over an owner that has no lanes yet")
+	}
+	if _, err := first.Acquire(state, state.Lanes[0]); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := NewRoutingCoordinator(time.Minute); err == nil {
+		_ = second.Close()
+		t.Fatal("took over an owner that is still listening")
+	}
+	first.fence()
+	_ = listener.Close()
+	second, err := NewRoutingCoordinator(time.Minute)
+	if err != nil {
+		t.Fatalf("dead owner blocked restart: %v", err)
 	}
 	defer second.Close()
 	if _, err := second.Acquire(state, state.Lanes[0]); err != nil {

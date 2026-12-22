@@ -57,7 +57,7 @@ func claimRoutingCoordinator(nonce, owner string, ttl time.Duration) error {
 	}
 	defer release()
 	current, err := readRoutingOwnershipUnlocked()
-	if err == nil && coordinatorLive(current, time.Now()) {
+	if err == nil && coordinatorLive(current, time.Now()) && !coordinatorGone(current) {
 		return fmt.Errorf("routing coordinator is already owned")
 	}
 	if err != nil && !os.IsNotExist(err) {
@@ -123,6 +123,18 @@ func writeRoutingOwnershipUnlocked(ownership routingOwnershipFile) error {
 func coordinatorLive(claim routingOwnershipFile, now time.Time) bool {
 	expires, err := time.Parse(time.RFC3339Nano, claim.ExpiresAt)
 	return err == nil && expires.After(now)
+}
+
+// A live owner keeps its lane listeners open, so free addresses mean it died.
+func coordinatorGone(claim routingOwnershipFile) bool {
+	for _, lease := range claim.Leases {
+		listener, err := net.Listen("tcp", lease.Listener)
+		if err != nil {
+			return false
+		}
+		_ = listener.Close()
+	}
+	return len(claim.Leases) > 0
 }
 
 func renewRoutingCoordinator(nonce, owner string, ttl time.Duration) error {
