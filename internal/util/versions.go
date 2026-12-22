@@ -27,8 +27,9 @@ type VersionInfo struct {
 }
 
 type cacheShape struct {
-	Ts  int64                  `json:"ts"`
-	Map map[string]VersionInfo `json:"map"`
+	Ts      int64                  `json:"ts"`
+	Map     map[string]VersionInfo `json:"map"`
+	EntryTs map[string]int64       `json:"entryTs,omitempty"`
 }
 
 func cachePath() string {
@@ -44,33 +45,25 @@ func VersionCachePath() string { return cachePath() }
 
 const cacheTTL = 6 * time.Hour
 
-func loadCache() (*cacheShape, bool) {
-	p := cachePath()
-	if p == "" {
-		return nil, false
+func loadCache() cacheShape {
+	var c cacheShape
+	b, err := os.ReadFile(cachePath())
+	if err != nil || json.Unmarshal(b, &c) != nil {
+		return cacheShape{}
 	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return nil, false
-	}
-	var obj cacheShape
-	if json.Unmarshal(b, &obj) != nil {
-		return nil, false
-	}
-	fresh := time.Since(time.UnixMilli(obj.Ts)) <= cacheTTL
-	return &obj, fresh
+	return c
 }
 
 // VersionCacheReadOnly makes saveCache a no-op for doctor and --dry-run.
 var VersionCacheReadOnly bool
 
-func saveCache(m map[string]VersionInfo) {
+func saveCache(m map[string]VersionInfo, entryTs map[string]int64) {
 	p := cachePath()
 	if p == "" || VersionCacheReadOnly {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	b, _ := json.MarshalIndent(cacheShape{Ts: time.Now().UnixMilli(), Map: m}, "", "  ")
+	b, _ := json.MarshalIndent(cacheShape{Ts: time.Now().UnixMilli(), Map: m, EntryTs: entryTs}, "", "  ")
 	_ = os.WriteFile(p, b, 0o644)
 }
 
@@ -473,13 +466,17 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 		return m
 	}
 
-	cache, fresh := loadCache()
+	cache := loadCache()
 	result := map[string]*string{}
-	if cache != nil {
-		for k, v := range cache.Map {
-			if v.Latest != nil {
-				result[k] = v.Latest
-			}
+	entryTs := map[string]int64{}
+	for k, v := range cache.Map {
+		if v.Latest == nil {
+			continue
+		}
+		result[k] = v.Latest
+		entryTs[k] = cache.Ts
+		if ts, ok := cache.EntryTs[k]; ok {
+			entryTs[k] = ts
 		}
 	}
 
@@ -487,7 +484,7 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 	// wall-clock time rather than once per tool.
 	var todo []string
 	for _, id := range ids {
-		if result[id] != nil && fresh && !force {
+		if result[id] != nil && !force && time.Since(time.UnixMilli(entryTs[id])) <= cacheTTL {
 			continue
 		}
 		todo = append(todo, id)
@@ -511,19 +508,19 @@ func cachedLatestFor(force bool, ids []string) map[string]*string {
 		wg.Wait()
 		for id, v := range got {
 			result[id] = v
+			entryTs[id] = time.Now().UnixMilli()
 			fetched = true
 		}
 	}
 
-	// Persist on any successful fetch, or when forced.
-	if fetched || force {
+	if fetched {
 		store := map[string]VersionInfo{}
 		for k, v := range result {
 			if v != nil {
 				store[k] = VersionInfo{Latest: v}
 			}
 		}
-		saveCache(store)
+		saveCache(store, entryTs)
 	}
 	return result
 }

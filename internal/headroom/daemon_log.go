@@ -15,5 +15,11 @@ func openDaemonLog(path string) (*os.File, error) {
 		_ = os.Remove(path + ".1")
 		_ = os.Rename(path, path+".1")
 	}
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	// Older releases created this log world-readable.
+	_ = f.Chmod(0o600)
+	return f, nil
 }
