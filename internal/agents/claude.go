@@ -489,6 +489,9 @@ func DisallowClaudeMcpTool(toolID string) {
 	if toolID == "context-mode" {
 		wants["mcp__context-mode__.*"] = true
 	}
+	if toolID == "codegraph" {
+		wants["mcp__codegraph__*"] = true // added by codegraph's own installer
+	}
 	kept := make([]any, 0, len(allow))
 	changed := false
 	for _, x := range allow {
@@ -502,6 +505,12 @@ func DisallowClaudeMcpTool(toolID string) {
 		return
 	}
 	pm.Set("allow", kept)
+	if len(kept) == 0 {
+		pm.Delete("allow")
+	}
+	if len(pm.Keys()) == 0 {
+		cfg.Delete("permissions")
+	}
 	_ = util.WriteJSONC(p.Settings, raw, cfg)
 }
 
@@ -645,7 +654,9 @@ func RemoveClaudeMcp(toolID string) bool {
 			if servers, ok := cfg.Get("mcpServers"); ok {
 				if sm, ok := servers.(*util.OrderedMap); ok {
 					if existing, has := sm.Get(toolID); has {
-						if !claudeMcpEqual(existing, claudeMcpDesired(toolID)) && !ClaudeMcpOwned(toolID, existing) {
+						em, _ := existing.(*util.OrderedMap)
+						upstream := toolID == "codegraph" && em != nil && bareCodegraphEntry(em)
+						if !upstream && !claudeMcpEqual(existing, claudeMcpDesired(toolID)) && !ClaudeMcpOwned(toolID, existing) {
 							return removed
 						}
 						sm.Delete(toolID)

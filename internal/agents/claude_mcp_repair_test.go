@@ -209,6 +209,30 @@ func TestClaudeMcpCodegraphExactOnly(t *testing.T) {
 	}
 }
 
+func TestRemoveClaudeMcpRemovesUpstreamCodegraph(t *testing.T) {
+	path := claudeMcpRepairHome(t)
+	settings := util.ClaudeCodePaths().Settings
+	for _, tc := range []struct{ entry, allow, wantServers, wantSettings string }{
+		{`{"type":"stdio","command":"codegraph","args":["serve","--mcp"],"alwaysLoad":true}`, `["mcp__codegraph__*"]`, `{}`, `{"theme":"dark"}`},
+		{`{"type":"stdio","command":"codegraph","args":["serve","--mcp"]}`, `["Bash(ls)","mcp__codegraph__*"]`, `{}`, `{"theme":"dark","permissions":{"allow":["Bash(ls)"]}}`},
+		{`{"command":"my-wrapper","args":["serve","--mcp"]}`, `["mcp__codegraph__*"]`, `{"codegraph":{"command":"my-wrapper","args":["serve","--mcp"]}}`, `{"theme":"dark","permissions":{"allow":["mcp__codegraph__*"]}}`},
+	} {
+		if err := util.WriteFile(path, `{"mcpServers":{"codegraph":`+tc.entry+`}}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(settings, `{"theme":"dark","permissions":{"allow":`+tc.allow+`}}`); err != nil {
+			t.Fatal(err)
+		}
+		RemoveClaudeMcp("codegraph")
+		for file, want := range map[string]string{path: `{"mcpServers":` + tc.wantServers + `}`, settings: tc.wantSettings} {
+			raw, _ := util.ReadFileSafe(file)
+			if !util.JSONEqual(util.TryParseJsonc(raw), util.TryParseJsonc(want)) {
+				t.Errorf("%s: got %s, want %s", tc.entry, raw, want)
+			}
+		}
+	}
+}
+
 func TestClaudeMcpRepairsProjectmemDrift(t *testing.T) {
 	path := claudeMcpRepairHome(t)
 	want := util.McpSpawnForAgent("claude", "projectmem")
