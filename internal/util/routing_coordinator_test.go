@@ -20,6 +20,7 @@ func TestRoutingCoordinatorRecoversCommittedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer coordinator.Close()
 	snapshot, ok := coordinator.Current()
 	if !ok {
 		t.Fatal("missing recovered snapshot")
@@ -44,6 +45,7 @@ func TestRoutingCoordinatorOwnsMultipleLanesAndExactLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer coordinator.Close()
 	first, err := coordinator.Acquire(state, state.Lanes[0])
 	if err != nil {
 		t.Fatal(err)
@@ -413,6 +415,64 @@ func TestRoutingCoordinatorRejectsLeaseAfterPublishedGenerationChanges(t *testin
 	selection := RouteSelection{LaneID: lease.LaneID, LaneInstanceNonce: lease.LaneInstanceNonce, CoordinatorNonce: lease.CoordinatorNonce, Listener: lease.Listener, Generation: lease.Generation, LeaseNonce: lease.LeaseNonce}
 	if _, err := coordinator.Authorize(selection); err == nil {
 		t.Fatal("stale lease authorized after generation publication")
+	}
+}
+
+func TestRoutingCoordinatorRenewsSoonAfterClockJumps(t *testing.T) {
+	t.Cleanup(func() { SetHomeOverride("") })
+	for name, shift := range map[string]time.Duration{"sleep": -time.Hour, "clock set back": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			SetHomeOverride(t.TempDir())
+			state := committedRoutingState()
+			state.PreviousGeneration = state.Generation - 1
+			if err := publishCommittedForCoordinatorTest(state); err != nil {
+				t.Fatal(err)
+			}
+			coordinator, err := NewRoutingCoordinator(30 * time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer coordinator.Close()
+			lease, err := coordinator.Acquire(state, state.Lanes[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			authorize := func() error {
+				_, err := coordinator.Authorize(RouteSelection{LaneID: lease.LaneID, LaneInstanceNonce: lease.LaneInstanceNonce, CoordinatorNonce: lease.CoordinatorNonce, Listener: lease.Listener, Generation: lease.Generation, LeaseNonce: lease.LeaseNonce})
+				return err
+			}
+			jump := func() error {
+				coordinator.closeMu.Lock()
+				defer coordinator.closeMu.Unlock()
+				claim, err := readRoutingOwnershipUnlocked()
+				if err != nil {
+					return err
+				}
+				coordinator.renewedAt = coordinator.renewedAt.Add(shift)
+				lease.ExpiresAt = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+				claim.ExpiresAt = coordinator.renewedAt.UTC().Add(coordinator.leaseTTL).Format(time.RFC3339Nano)
+				claim.Leases = []RoutingLease{lease}
+				if err := writeRoutingOwnershipUnlocked(claim); err != nil {
+					return err
+				}
+				coordinator.mu.Lock()
+				coordinator.leases[lease.LaneID] = lease
+				coordinator.mu.Unlock()
+				if authorize() == nil {
+					return errors.New("expired lease authorized")
+				}
+				return nil
+			}
+			if err := jump(); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if err = authorize(); err == nil {
+					return
+				}
+			}
+			t.Fatalf("lease not renewed: %v", err)
+		})
 	}
 }
 

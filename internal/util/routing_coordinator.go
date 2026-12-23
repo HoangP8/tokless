@@ -21,6 +21,8 @@ type RoutingCoordinator struct {
 	cancel   context.CancelFunc
 	closeMu  sync.Mutex
 	closed   bool
+	// renewedAt is the wall time of the last renewal.
+	renewedAt time.Time
 }
 
 func NewRoutingCoordinator(ttl time.Duration) (*RoutingCoordinator, error) {
@@ -46,7 +48,7 @@ func NewRoutingCoordinator(ttl time.Duration) (*RoutingCoordinator, error) {
 	if err != nil {
 		return nil, err
 	}
-	coordinator := &RoutingCoordinator{nonce: nonce, owner: owner, leaseTTL: ttl, leases: make(map[string]RoutingLease)}
+	coordinator := &RoutingCoordinator{nonce: nonce, owner: owner, leaseTTL: ttl, leases: make(map[string]RoutingLease), renewedAt: time.Now().Round(0)}
 	if err := claimRoutingCoordinator(nonce, owner, ttl); err != nil {
 		return nil, err
 	}
@@ -81,7 +83,8 @@ func (coordinator *RoutingCoordinator) Close() error {
 }
 
 func (coordinator *RoutingCoordinator) heartbeat() {
-	interval := coordinator.leaseTTL / 3
+	// Tickers stop while the machine sleeps, so check the wall clock often.
+	interval := coordinator.leaseTTL / 30
 	if interval < time.Millisecond {
 		interval = time.Millisecond
 	}
@@ -94,6 +97,12 @@ func (coordinator *RoutingCoordinator) heartbeat() {
 			if !coordinator.active.Load() {
 				coordinator.closeMu.Unlock()
 				return
+			}
+			now := time.Now().Round(0)
+			// A negative age means the clock was set back.
+			if age := now.Sub(coordinator.renewedAt); age >= 0 && age < coordinator.leaseTTL/3 {
+				coordinator.closeMu.Unlock()
+				continue
 			}
 			coordinator.mu.RLock()
 			leases := make([]RoutingLease, 0, len(coordinator.leases))
@@ -110,6 +119,7 @@ func (coordinator *RoutingCoordinator) heartbeat() {
 				}
 				continue
 			}
+			coordinator.renewedAt = now
 			coordinator.mu.Lock()
 			for _, lease := range renewed {
 				coordinator.leases[lease.LaneID] = lease
