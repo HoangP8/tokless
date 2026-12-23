@@ -594,8 +594,8 @@ func codegraphWire(agent string) core.AgentFn {
 		if util.BunOnlyUnix() {
 			// Upstream writes a bare `codegraph` entry and hook; their node shebang cannot start without node.
 			util.L.Debug("no Node.js: writing the run-mcp entry instead of codegraph's own installer")
-			if agent == "claude" {
-				removeClaudeCodegraphPromptHook()
+			if agent == "claude" || agent == "codex" {
+				removeCodegraphPromptHook(agent)
 			}
 		} else {
 			before := codegraphUserConfigs(agent)
@@ -764,6 +764,7 @@ var codegraph = &core.ToolManifest{
 		"claude": func(core.RunOpts) (bool, error) {
 			agents.RemoveClaudeMcp("codegraph")
 			unwireAutoIndex("claude")
+			removeCodegraphPromptHook("claude")
 			RemoveOwner("claude", "codegraph")
 			return true, nil
 		},
@@ -788,6 +789,7 @@ var codegraph = &core.ToolManifest{
 				}
 			}
 			unwireAutoIndex("codex")
+			removeCodegraphPromptHook("codex")
 			RemoveOwner("codex", "codegraph")
 			return true, nil
 		},

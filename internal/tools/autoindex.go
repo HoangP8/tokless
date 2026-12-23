@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/HoangP8/tokless/internal/util"
@@ -182,17 +183,17 @@ func removeAutoIndexGroups(hooks *util.OrderedMap) bool {
 	return true
 }
 
-// removeClaudeCodegraphPromptHook drops upstream's `codegraph prompt-hook` hooks; they need node.
-func removeClaudeCodegraphPromptHook() {
-	cp := util.ClaudeCodePaths()
-	if !util.Exists(cp.Settings) {
+// removeCodegraphPromptHook drops the `codegraph prompt-hook` hooks that codegraph's installer adds.
+func removeCodegraphPromptHook(agent string) {
+	path := util.ClaudeCodePaths().Settings
+	if agent == "codex" {
+		path = filepath.Join(util.CodexPathsResolved().Dir, "hooks.json")
+	}
+	if !util.Exists(path) {
 		return
 	}
-	cfg := loadOrdered(cp.Settings)
-	hv, ok := cfg.Get("hooks")
-	if !ok {
-		return
-	}
+	cfg := loadOrdered(path)
+	hv, _ := cfg.Get("hooks")
 	hooks, ok := hv.(*util.OrderedMap)
 	if !ok {
 		return
@@ -200,21 +201,27 @@ func removeClaudeCodegraphPromptHook() {
 	changed := false
 	for _, ev := range append([]string(nil), hooks.Keys()...) {
 		v, _ := hooks.Get(ev)
-		arr, _ := v.([]any)
+		groups, _ := v.([]any)
 		var kept []any
-		for _, g := range arr {
-			if gm, ok := g.(*util.OrderedMap); ok && groupHasCommand(gm, "codegraph prompt-hook") {
-				changed = true
-				continue
+		for _, g := range groups {
+			if gm, ok := g.(*util.OrderedMap); ok {
+				hv, _ := gm.Get("hooks")
+				all, _ := hv.([]any)
+				rest := slices.DeleteFunc(slices.Clone(all), isCodegraphPromptHook)
+				if len(rest) < len(all) {
+					changed = true
+					if len(rest) == 0 {
+						continue
+					}
+					gm.Set("hooks", rest)
+				}
 			}
 			kept = append(kept, g)
 		}
-		switch {
-		case len(kept) == len(arr):
-		case len(kept) == 0:
-			hooks.Delete(ev)
-		default:
+		if len(kept) > 0 {
 			hooks.Set(ev, kept)
+		} else if len(groups) > 0 {
+			hooks.Delete(ev)
 		}
 	}
 	if !changed {
@@ -223,20 +230,19 @@ func removeClaudeCodegraphPromptHook() {
 	if hooks.Len() == 0 {
 		cfg.Delete("hooks")
 	}
-	_ = saveOrdered(cp.Settings, cfg)
+	if agent == "codex" && cfg.Len() == 0 {
+		_ = os.Remove(path)
+		return
+	}
+	_ = saveOrdered(path, cfg)
 }
 
-func groupHasCommand(g *util.OrderedMap, sub string) bool {
-	hv, _ := g.Get("hooks")
-	inner, _ := hv.([]any)
-	for _, h := range inner {
-		if hm, ok := h.(*util.OrderedMap); ok {
-			if c, _ := hm.Get("command"); strings.Contains(asString(c), sub) {
-				return true
-			}
-		}
+func isCodegraphPromptHook(v any) bool {
+	if !codegraphOwnedHook(v) {
+		return false
 	}
-	return false
+	c, _ := v.(*util.OrderedMap).Get("command")
+	return strings.HasSuffix(strings.TrimSpace(asString(c)), " prompt-hook")
 }
 
 func asString(v any) string {
