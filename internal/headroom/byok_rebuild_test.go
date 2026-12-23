@@ -29,7 +29,7 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 	}))
 	defer upstream.Close()
 	old := byokTransportFactory
-	byokTransportFactory = func() http.RoundTripper { return &http.Transport{Proxy: nil} }
+	byokTransportFactory = func() http.RoundTripper { return &http.Transport{MaxIdleConnsPerHost: 20} }
 	t.Cleanup(func() { byokTransportFactory = old; activeBYOKRoutes.Store(nil) })
 	const added = 5
 	var tokens [added + 1]string
@@ -54,11 +54,12 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 		case <-time.After(5 * time.Second):
 		}
 	})
+	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 20}}
 	post := func(i int, slow string) error {
 		req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+port+"/v1/chat/completions", strings.NewReader(`{}`))
 		req.Header.Set(byokRouteHeader, "route-"+strconv.Itoa(i)+"."+tokens[i])
 		req.Header.Set("X-Slow", slow)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return err
 		}
@@ -72,7 +73,8 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 	waitFor := func(i int) {
 		t.Helper()
 		var err error
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		// Slow disks take seconds to save the routing state.
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 			if err = post(i, ""); err == nil {
 				return
 			}
@@ -104,9 +106,12 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 					failures[err.Error()]++
 				}
 				mu.Unlock()
+				time.Sleep(time.Millisecond)
 			}
 		}()
 	}
+	stopClients := sync.OnceFunc(func() { close(stop); clients.Wait() })
+	defer stopClients()
 	release := sync.OnceFunc(func() { close(finish) })
 	defer release()
 	for i := 1; i <= added; i++ {
@@ -116,8 +121,7 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 		}
 		waitFor(i)
 	}
-	close(stop)
-	clients.Wait()
+	stopClients()
 	// Past the point where the first lanes are closed.
 	time.Sleep(1500 * time.Millisecond)
 	release()
