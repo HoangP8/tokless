@@ -107,6 +107,8 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 			}
 		}()
 	}
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
 	for i := 1; i <= added; i++ {
 		routes = append(routes, BYOKRoute{ID: "route-" + strconv.Itoa(i), Token: tokens[i], Protocol: "openai-chat", Upstream: upstream.URL})
 		if err := SaveBYOKRoutes(routes); err != nil {
@@ -118,13 +120,36 @@ func TestBYOKGatewayServesExistingRoutesDuringRebuild(t *testing.T) {
 	clients.Wait()
 	// Past the point where the first lanes are closed.
 	time.Sleep(1500 * time.Millisecond)
-	close(finish)
+	release()
 	if err := <-slow; err != nil {
 		t.Errorf("stream opened before the changes: %v", err)
 	}
 	t.Logf("%d requests", total)
 	if len(failures) != 0 {
 		t.Fatalf("requests failed while routes were added: %v", failures)
+	}
+}
+
+func TestBYOKWatcherAppliesRoutesWrittenBeforeItStarts(t *testing.T) {
+	util.SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { util.SetHomeOverride(""); activeBYOKRoutes.Store(nil) })
+	token, err := util.NewRoutingToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveBYOKRoutes([]BYOKRoute{{ID: "route", Token: token, Protocol: "openai-chat", Upstream: "http://127.0.0.1:1"}}); err != nil {
+		t.Fatal(err)
+	}
+	stop, done, changed := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	go func() {
+		defer close(done)
+		runBYOKWatcher(byokRoutesPath(), stop, 5*time.Millisecond, changed)
+	}()
+	defer func() { close(stop); <-done }()
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("routes written before the watcher started were not applied")
 	}
 }
 

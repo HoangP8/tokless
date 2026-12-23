@@ -571,6 +571,7 @@ func RunBYOKGatewayServe() error {
 			return fmt.Errorf("BYOK lane stopped: %w", err)
 		case <-routesChanged:
 			if err := LoadBYOKRoutes(); err != nil {
+				retry.Reset(time.Second)
 				continue
 			}
 			nextRoutes := configuredBYOKRoutes()
@@ -651,19 +652,6 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 	var lastHash [32]byte
 	var hasHash bool
 
-	// Initialize hash baseline immediately before entering loop
-	if initialData, err := util.ReadFileRetry(routesPath); err == nil {
-		lastHash = sha256.Sum256(initialData)
-		hasHash = true
-	} else {
-		reloadErrStr := fmt.Sprintf("failed reading BYOK routes: %v", err)
-		if os.IsNotExist(err) {
-			reloadErrStr = "BYOK route registry not found"
-		}
-		byokReloadErr.Store(&reloadErrStr)
-		_ = LoadBYOKRoutes()
-	}
-
 	for {
 		select {
 		case <-stop:
@@ -684,8 +672,7 @@ func runBYOKWatcher(routesPath string, stop <-chan struct{}, interval time.Durat
 			h := sha256.Sum256(data)
 			if !hasHash || h != lastHash {
 				lastHash = h
-				hasHash = true
-				if LoadBYOKRoutes() == nil {
+				if hasHash = LoadBYOKRoutes() == nil; hasHash {
 					signalBYOKRoutesChanged(routesChanged)
 				}
 			}
