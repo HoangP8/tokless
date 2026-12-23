@@ -22,25 +22,30 @@ func TestRunPurgeSkipsRemoveAllWhenStopFails(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	removed := 0
-	if got := runPurgeWith(purgeOps{
-		proxyRunning:                 func() bool { return false },
-		proxyAutostartEnabled:        func() bool { return false },
-		startProxy:                   func() error { return nil },
-		enableAutostart:              func() error { return nil },
-		copilotRunning:               func() bool { return false },
-		startCopilotProxy:            func() error { return nil },
-		acquireLifecycle:             func() (func(), error) { return func() {}, nil },
-		stopProxyPreservingAutostart: func() error { return errors.New("stop boom") },
-		stopCopilotProxy:             func() error { return nil },
-		disableAutostart:             func() error { return nil },
-		removeAll:                    func(string) error { removed++; return nil },
-		removeFile:                   os.Remove,
-	}); got != 1 {
-		t.Fatalf("exit = %d, want 1", got)
-	}
-	if removed != 0 {
-		t.Fatalf("RemoveAll called %d times after stop failure", removed)
+	boom := func() error { return errors.New("stop boom") }
+	ok := func() error { return nil }
+	for _, tc := range []struct{ proxy, copilot, gateway func() error }{{boom, ok, ok}, {ok, boom, ok}, {ok, ok, boom}} {
+		removed := 0
+		if got := runPurgeWith(purgeOps{
+			proxyRunning:                 func() bool { return false },
+			proxyAutostartEnabled:        func() bool { return false },
+			startProxy:                   func() error { return nil },
+			enableAutostart:              func() error { return nil },
+			copilotRunning:               func() bool { return false },
+			startCopilotProxy:            func() error { return nil },
+			acquireLifecycle:             func() (func(), error) { return func() {}, nil },
+			stopProxyPreservingAutostart: tc.proxy,
+			stopCopilotProxy:             tc.copilot,
+			stopGateway:                  tc.gateway,
+			disableAutostart:             func() error { return nil },
+			removeAll:                    func(string) error { removed++; return nil },
+			removeFile:                   os.Remove,
+		}); got != 1 {
+			t.Fatalf("exit = %d, want 1", got)
+		}
+		if removed != 0 {
+			t.Fatalf("RemoveAll called %d times after stop failure", removed)
+		}
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("headroom root must survive stop failure: %v", err)
@@ -53,6 +58,7 @@ func TestRunPurgeRemovesRootWhenStopsSucceed(t *testing.T) {
 	t.Setenv("PATH", home) // no real rtk/npm/pi
 	t.Cleanup(func() { util.SetHomeOverride("") })
 	var removedPath string
+	gatewayStopped := false
 	if got := runPurgeWith(purgeOps{
 		proxyRunning:                 func() bool { return false },
 		proxyAutostartEnabled:        func() bool { return false },
@@ -63,9 +69,16 @@ func TestRunPurgeRemovesRootWhenStopsSucceed(t *testing.T) {
 		acquireLifecycle:             func() (func(), error) { return func() {}, nil },
 		stopProxyPreservingAutostart: func() error { return nil },
 		stopCopilotProxy:             func() error { return nil },
+		stopGateway:                  func() error { gatewayStopped = true; return nil },
 		disableAutostart:             func() error { return nil },
-		removeAll:                    func(path string) error { removedPath = path; return nil },
-		removeFile:                   os.Remove,
+		removeAll: func(path string) error {
+			if !gatewayStopped {
+				t.Fatalf("removed %s while the gateway was running", path)
+			}
+			removedPath = path
+			return nil
+		},
+		removeFile: os.Remove,
 	}); got != 0 {
 		t.Fatalf("exit = %d, want 0", got)
 	}
@@ -94,6 +107,7 @@ func TestRunPurgeFailsWhenRtkBinaryRemovalFails(t *testing.T) {
 		acquireLifecycle:             func() (func(), error) { return func() {}, nil },
 		stopProxyPreservingAutostart: func() error { return nil },
 		stopCopilotProxy:             func() error { return nil },
+		stopGateway:                  func() error { return nil },
 		disableAutostart:             func() error { return nil },
 		removeAll:                    func(string) error { removedRoot = true; return nil },
 		removeFile:                   func(string) error { return errors.New("remove boom") },

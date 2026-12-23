@@ -19,6 +19,7 @@ type purgeOps struct {
 	acquireLifecycle             func() (func(), error)
 	stopProxyPreservingAutostart func() error
 	stopCopilotProxy             func() error
+	stopGateway                  func() error
 	disableAutostart             func() error
 	removeAll                    func(string) error
 	removeFile                   func(string) error
@@ -64,6 +65,7 @@ func runPurge() int {
 		acquireLifecycle:             headroompkg.AcquireProxyLifecycleLock,
 		stopProxyPreservingAutostart: headroompkg.StopProxyPreservingAutostart,
 		stopCopilotProxy:             headroompkg.StopCopilotProxy,
+		stopGateway:                  headroompkg.StopBYOKGateway,
 		disableAutostart:             headroompkg.DisableProxyAutostart,
 		removeAll:                    os.RemoveAll,
 		removeFile:                   os.Remove,
@@ -107,6 +109,10 @@ func runPurgeWith(ops purgeOps) int {
 	}
 	if err := ops.stopCopilotProxy(); err != nil {
 		util.L.Sub("Copilot proxy: " + err.Error())
+		stopErrs = append(stopErrs, err)
+	}
+	if err := ops.stopGateway(); err != nil {
+		util.L.Sub("BYOK gateway: " + err.Error())
 		stopErrs = append(stopErrs, err)
 	}
 	if len(stopErrs) > 0 {
