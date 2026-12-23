@@ -1,6 +1,7 @@
 package util
 
 import (
+	"errors"
 	"net"
 	"os"
 	"sync"
@@ -412,6 +413,87 @@ func TestRoutingCoordinatorRejectsLeaseAfterPublishedGenerationChanges(t *testin
 	selection := RouteSelection{LaneID: lease.LaneID, LaneInstanceNonce: lease.LaneInstanceNonce, CoordinatorNonce: lease.CoordinatorNonce, Listener: lease.Listener, Generation: lease.Generation, LeaseNonce: lease.LeaseNonce}
 	if _, err := coordinator.Authorize(selection); err == nil {
 		t.Fatal("stale lease authorized after generation publication")
+	}
+}
+
+func TestRoutingCoordinatorKeepsServingAfterFailedReplace(t *testing.T) {
+	t.Cleanup(func() { SetHomeOverride(""); SetWriteFileOverride(nil) })
+	first := committedRoutingState()
+	first.PreviousGeneration = first.Generation - 1
+	second := first.Lanes[0]
+	second.ID, second.InstanceNonce, second.ProviderInstanceID, second.UpstreamID = "lane-2", "instance-2", "provider-2", "upstream-2"
+	second.Listener, second.Port = "127.0.0.1:38789", 38789
+	secondRoute := first.Routes[0]
+	secondRoute.ID, secondRoute.Token = "route-2", "AgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICE"
+	secondRoute.LaneID, secondRoute.LaneInstanceNonce, secondRoute.ProviderInstanceID, secondRoute.UpstreamID = second.ID, second.InstanceNonce, second.ProviderInstanceID, second.UpstreamID
+	statesAfter := func(generation uint64) (RoutingState, RoutingState) {
+		build := func(state string, commit string, previous uint64) RoutingState {
+			next := first
+			next.State, next.CommitNonce, next.PreviousGeneration, next.Generation = state, commit, previous, previous+1
+			next.Lanes = []LaneBinding{first.Lanes[0], second}
+			next.Routes = []RouteBinding{first.Routes[0], secondRoute}
+			for i := range next.Lanes {
+				next.Lanes[i].Generation, next.Lanes[i].Ready = next.Generation, commit != ""
+				next.Routes[i].Generation, next.Routes[i].Revoked = next.Generation, commit == ""
+				if commit == "" {
+					next.Routes[i].RevokedGeneration = next.Generation
+				}
+			}
+			return next
+		}
+		return build(RoutingStatePreparing, "", generation), build(RoutingStateCommitted, "commit-2", generation+1)
+	}
+	authorize := func(coordinator *RoutingCoordinator, route RouteBinding) error {
+		_, _, err := coordinator.ResolveAndAuthorize(RouteRequest{Credential: route.ID + "." + route.Token, Protocol: route.Protocol, Method: "POST", Path: "/v1/chat/completions"})
+		return err
+	}
+
+	for failAt := 1; ; failAt++ {
+		SetWriteFileOverride(nil)
+		SetHomeOverride(t.TempDir())
+		if err := publishCommittedForCoordinatorTest(first); err != nil {
+			t.Fatal(err)
+		}
+		coordinator, err := NewRoutingCoordinator(time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := coordinator.Acquire(first, first.Lanes[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		writes := 0
+		SetWriteFileOverride(func(path, content string) error {
+			if writes++; writes == failAt {
+				return errors.New("disk full")
+			}
+			return writeFileAtomic(path, content, 0o600)
+		})
+		preparing, committed := statesAfter(first.Generation)
+		err = coordinator.Replace(preparing, committed)
+		if err == nil {
+			_ = coordinator.Close()
+			if failAt < 4 {
+				t.Fatalf("Replace succeeded with write %d failing", failAt)
+			}
+			return
+		}
+		if err := authorize(coordinator, first.Routes[0]); err != nil {
+			t.Errorf("write %d failed: old route: %v", failAt, err)
+		}
+		if _, err := coordinator.Renew(lease); err != nil {
+			t.Errorf("write %d failed: renew old lease: %v", failAt, err)
+		}
+		saved, err := ReadRoutingState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := coordinator.Replace(statesAfter(saved.Generation)); err != nil {
+			t.Errorf("write %d failed: retry: %v", failAt, err)
+		} else if err := errors.Join(authorize(coordinator, first.Routes[0]), authorize(coordinator, secondRoute)); err != nil {
+			t.Errorf("write %d failed: routes after retry: %v", failAt, err)
+		}
+		_ = coordinator.Close()
 	}
 }
 

@@ -21,6 +21,7 @@ func TestBYOKLaneRequiresRouteToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	activeBYOKRoutes.Store(nil)
 	lane := byokLaneHandler(BYOKRoute{ID: "openai-a", Token: "token-a"}, target)
 	for token, want := range map[string]int{"": http.StatusBadGateway, "token-b": http.StatusBadGateway, "token-a": http.StatusCreated} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)

@@ -234,7 +234,7 @@ func ValidateRoutingStateTransition(previous, next RoutingState) error {
 		return fmt.Errorf("routing generation is not monotonic")
 	}
 	allowed := map[string]map[string]bool{
-		RoutingStatePreparing: {RoutingStateCommitted: true, RoutingStateDegraded: true, RoutingStateStopped: true},
+		RoutingStatePreparing: {RoutingStatePreparing: true, RoutingStateCommitted: true, RoutingStateDegraded: true, RoutingStateStopped: true},
 		RoutingStateCommitted: {RoutingStatePreparing: true, RoutingStateRevoking: true, RoutingStateDegraded: true, RoutingStateStopped: true},
 		RoutingStateRevoking:  {RoutingStateStopped: true, RoutingStatePreparing: true, RoutingStateDegraded: true},
 		RoutingStateDegraded:  {RoutingStatePreparing: true, RoutingStateStopped: true},

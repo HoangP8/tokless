@@ -299,84 +299,99 @@ func CreateRoutingLease(state RoutingState, lane LaneBinding, ttl time.Duration)
 }
 
 func createRoutingLease(state RoutingState, lane LaneBinding, ttl time.Duration, coordinatorNonce, ownerNonce string) (RoutingLease, error) {
-	if err := ValidateRoutingState(state); err != nil {
-		return RoutingLease{}, fmt.Errorf("invalid routing state: %w", err)
-	}
-	if state.State != RoutingStateCommitted || state.Generation == 0 {
-		return RoutingLease{}, fmt.Errorf("routing lease requires committed state")
-	}
-	if lane.Generation != state.Generation || lane.CoordinatorNonce != state.CoordinatorNonce || !lane.Ready {
-		return RoutingLease{}, fmt.Errorf("lane does not belong to committed routing state")
-	}
-	if ttl <= 0 {
-		return RoutingLease{}, fmt.Errorf("routing lease TTL must be positive")
-	}
-	nonce, err := newRoutingNonce()
+	leases, err := createRoutingLeases(state, []LaneBinding{lane}, ttl, coordinatorNonce, ownerNonce)
 	if err != nil {
 		return RoutingLease{}, err
 	}
-	lease := RoutingLease{
-		Version: RoutingStateVersion, CoordinatorNonce: state.CoordinatorNonce,
-		Generation: state.Generation, LaneID: lane.ID, LaneInstanceNonce: lane.InstanceNonce,
-		Listener: lane.Listener, LeaseNonce: nonce, ExpiresAt: time.Now().UTC().Add(ttl).Format(time.RFC3339Nano),
+	return leases[0], nil
+}
+
+// createRoutingLeases saves every lease in one write, so a failure leaves the
+// earlier leases in place.
+func createRoutingLeases(state RoutingState, lanes []LaneBinding, ttl time.Duration, coordinatorNonce, ownerNonce string) ([]RoutingLease, error) {
+	if err := ValidateRoutingState(state); err != nil {
+		return nil, fmt.Errorf("invalid routing state: %w", err)
 	}
-	if err := validateRoutingLease(lease); err != nil {
-		return RoutingLease{}, err
+	if state.State != RoutingStateCommitted || state.Generation == 0 {
+		return nil, fmt.Errorf("routing lease requires committed state")
+	}
+	if ttl <= 0 {
+		return nil, fmt.Errorf("routing lease TTL must be positive")
+	}
+	created := make([]RoutingLease, 0, len(lanes))
+	for _, lane := range lanes {
+		if lane.Generation != state.Generation || lane.CoordinatorNonce != state.CoordinatorNonce || !lane.Ready {
+			return nil, fmt.Errorf("lane does not belong to committed routing state")
+		}
+		nonce, err := newRoutingNonce()
+		if err != nil {
+			return nil, err
+		}
+		lease := RoutingLease{
+			Version: RoutingStateVersion, CoordinatorNonce: state.CoordinatorNonce,
+			Generation: state.Generation, LaneID: lane.ID, LaneInstanceNonce: lane.InstanceNonce,
+			Listener: lane.Listener, LeaseNonce: nonce, ExpiresAt: time.Now().UTC().Add(ttl).Format(time.RFC3339Nano),
+		}
+		if err := validateRoutingLease(lease); err != nil {
+			return nil, err
+		}
+		created = append(created, lease)
 	}
 	routingStoreMu.Lock()
 	defer routingStoreMu.Unlock()
 	release, err := acquireRoutingStoreLock()
 	if err != nil {
-		return RoutingLease{}, err
+		return nil, err
 	}
 	defer release()
 	if coordinatorNonce != "" && !coordinatorClaimMatchesUnlocked(coordinatorNonce, ownerNonce) {
-		return RoutingLease{}, fmt.Errorf("coordinator claim is not owned")
+		return nil, fmt.Errorf("coordinator claim is not owned")
 	}
 	currentState, err := readRoutingStateUnlocked()
 	if err != nil {
-		return RoutingLease{}, fmt.Errorf("read routing state: %w", err)
+		return nil, fmt.Errorf("read routing state: %w", err)
 	}
 	if !sameRoutingState(currentState, state) {
-		return RoutingLease{}, fmt.Errorf("routing state is not currently published")
-	}
-	currentLane, ok := routingLane(currentState, lane.ID)
-	if !ok || !sameLaneIdentity(currentLane, lane) {
-		return RoutingLease{}, fmt.Errorf("lane is not currently published")
+		return nil, fmt.Errorf("routing state is not currently published")
 	}
 	ownership, err := readRoutingOwnershipUnlocked()
 	if err != nil && !os.IsNotExist(err) {
-		return RoutingLease{}, fmt.Errorf("read routing ownership: %w", err)
+		return nil, fmt.Errorf("read routing ownership: %w", err)
 	}
 	if os.IsNotExist(err) {
 		ownership = routingOwnershipFile{Version: RoutingStateVersion, CoordinatorNonce: state.CoordinatorNonce}
 	}
 	if coordinatorNonce != "" && (ownership.CoordinatorNonce != coordinatorNonce || ownership.OwnerNonce != ownerNonce || !coordinatorLive(ownership, time.Now())) {
-		return RoutingLease{}, fmt.Errorf("coordinator claim is not owned")
+		return nil, fmt.Errorf("coordinator claim is not owned")
 	}
-	leases := ownership.Leases
-	for _, existing := range leases {
-		if existing.LaneID == lease.LaneID && existing.Generation == lease.Generation && existing.CoordinatorNonce == lease.CoordinatorNonce && leaseLive(existing, time.Now()) {
-			return RoutingLease{}, fmt.Errorf("routing lease already owned")
-		}
-	}
-	kept := leases[:0]
-	for _, existing := range leases {
+	kept := ownership.Leases[:0]
+	for _, existing := range ownership.Leases {
 		if leaseLive(existing, time.Now()) && existing.Generation == currentState.Generation && existing.CoordinatorNonce == currentState.CoordinatorNonce {
 			kept = append(kept, existing)
 		}
 	}
-	leases = append(kept, lease)
+	for i, lane := range lanes {
+		currentLane, ok := routingLane(currentState, lane.ID)
+		if !ok || !sameLaneIdentity(currentLane, lane) {
+			return nil, fmt.Errorf("lane is not currently published")
+		}
+		for _, existing := range kept {
+			if existing.LaneID == lane.ID {
+				return nil, fmt.Errorf("routing lease already owned")
+			}
+		}
+		kept = append(kept, created[i])
+	}
 	ownership.Version = RoutingStateVersion
 	ownership.CoordinatorNonce = state.CoordinatorNonce
 	if ownership.ExpiresAt == "" {
-		ownership.ExpiresAt = lease.ExpiresAt
+		ownership.ExpiresAt = created[0].ExpiresAt
 	}
-	ownership.Leases = leases
+	ownership.Leases = kept
 	if err := writeRoutingOwnershipUnlocked(ownership); err != nil {
-		return RoutingLease{}, err
+		return nil, err
 	}
-	return lease, nil
+	return created, nil
 }
 
 func ReadRoutingLease(laneID ...string) (RoutingLease, error) {
