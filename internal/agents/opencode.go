@@ -423,7 +423,11 @@ func RemoveOpenCodeProxy() bool {
 	var removed bool
 	if err := withProxyRouteStashLock(func() error {
 		var err error
-		removed, err = removeOpenCodeProxyLocked()
+		if openCodeV2SharesV1Config() {
+			removed, err = removeOpenCodeProxySharedLocked()
+		} else {
+			removed, err = removeOpenCodeProxyLocked()
+		}
 		return err
 	}); err != nil {
 		util.L.Err("opencode proxy lock failed: " + err.Error())

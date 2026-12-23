@@ -333,6 +333,29 @@ func TestRunProxyDownRetainsDaemonWhenUnwireFails(t *testing.T) {
 	}
 }
 
+func TestRunProxyDownUnwiresSharedOpenCodeConfig(t *testing.T) {
+	proxyCmdTestHome(t)
+	oldStop, oldDisable := stopProxy, disableProxyAutostart
+	oldRemove, oldPresent := removeProxyAgent, proxyAgentPresent
+	t.Cleanup(func() {
+		stopProxy, disableProxyAutostart = oldStop, oldDisable
+		removeProxyAgent, proxyAgentPresent = oldRemove, oldPresent
+	})
+	stops, wired := 0, true
+	stopProxy = func() error { stops++; return nil }
+	disableProxyAutostart = func() error { return nil }
+	shared := func(id string) bool { return wired && (id == "opencode" || id == "opencode2") }
+	proxyAgentPresent = shared
+	removeProxyAgent = func(id string) bool {
+		removed := shared(id)
+		wired = wired && !removed
+		return removed
+	}
+	if got := RunProxyDown(InitOptions{}); got != 0 || stops != 1 {
+		t.Fatalf("exit = %d, proxy stops = %d, want 0 and 1", got, stops)
+	}
+}
+
 func setupOmpExactConfig(t *testing.T, preexistingState bool) (modelsPath, configPath, statePath string) {
 	t.Helper()
 	ompDir := agents.OmpAgentDirResolved()

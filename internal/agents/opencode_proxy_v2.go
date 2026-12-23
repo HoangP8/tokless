@@ -345,17 +345,18 @@ func RemoveOpenCodeProxyV2() bool {
 }
 
 // removeOpenCodeProxySharedLocked unwires both versions from their shared config.
+// v2 goes first, so a failed v2 cleanup leaves v1 wired and reports the failure.
 func removeOpenCodeProxySharedLocked() (bool, error) {
+	v2Removed := false
+	if util.Exists(byokStashPathFor("opencode2")) {
+		var err error
+		if v2Removed, err = removeOpenCodeProxyV2Locked(); err != nil {
+			return false, err
+		}
+	}
 	v1Removed, err := removeOpenCodeProxyLocked()
 	if err != nil {
 		return false, err
-	}
-	v2Removed := false
-	if util.Exists(byokStashPathFor("opencode2")) {
-		v2Removed, err = removeOpenCodeProxyV2Locked()
-		if err != nil {
-			return false, err
-		}
 	}
 	return v1Removed || v2Removed, nil
 }
@@ -435,8 +436,10 @@ func removeOpenCodeProxyV2Locked() (bool, error) {
 		}
 		mirrorRemoved = mirrorRemoved || removed
 	}
-	pluginRemoved := removeOpenCodeTransportPluginIn(target)
-	if !pluginRemoved && openCodeTransportPluginPresentIn(target) {
+	// The v1 unwire owns the transport of the v1 config, even when v2 mirrors into it.
+	manageTransport := openCodeCleanAbsPath(target.file) != openCodeCleanAbsPath(util.OpenCodePathsResolved().Config)
+	pluginRemoved := manageTransport && removeOpenCodeTransportPluginIn(target)
+	if manageTransport && !pluginRemoved && openCodeTransportPluginPresentIn(target) {
 		var errs []error
 		for path, raw := range providerFiles {
 			if err := util.WriteFile(path, raw); err != nil {

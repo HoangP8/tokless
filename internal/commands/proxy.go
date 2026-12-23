@@ -594,7 +594,8 @@ func RunProxyDown(opts InitOptions) int {
 			continue
 		}
 		switch {
-		case removeProxyAgent(id):
+		// OpenCode v1 and v2 can share a config, so removing one clears both.
+		case removeProxyAgent(id), wiredBefore[id] && !proxyAgentPresent(id):
 			util.L.Ok(id + ": proxy wiring removed")
 		case wiredBefore[id]:
 			util.L.Err(id + ": unwire failed — removal did not take effect; leaving config untouched")

@@ -2,9 +2,11 @@ package agents
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -367,6 +369,59 @@ func TestConfigureOpenCodeProxyV2DelegatesToSharedConfig(t *testing.T) {
 	}
 }
 
+func TestOpenCodeV2SharedConfigStaysPresentWhenCleanupFails(t *testing.T) {
+	opencodeProxyTestHome(t)
+	t.Setenv("HOME", util.Home())
+	if util.IsWin {
+		t.Setenv("USERPROFILE", util.Home())
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("OPENCODE_CONFIG_DIR_V2", "")
+	if !openCodeV2SharesV1Config() {
+		t.Skip("v2 config dir does not fall back to the v1 dir in this environment")
+	}
+	if err := util.WriteFile(util.OpenCodePathsResolved().Config, v2ProviderSeed); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureOpenCodeProxyV2(); !changed {
+		t.Fatal("configure reported no change")
+	}
+	stash := byokStashPathFor("opencode2")
+	valid, ok := util.ReadFileSafe(stash)
+	if !ok {
+		t.Fatal("no v2 stash after configure")
+	}
+	if err := util.WriteFile(stash, "{"); err != nil {
+		t.Fatal(err)
+	}
+	if RemoveOpenCodeProxy() || !ProxyAgentPresent("opencode") || !ProxyAgentPresent("opencode2") {
+		t.Fatal("failed v2 cleanup reported as unwired")
+	}
+	if err := util.WriteFile(stash, valid); err != nil {
+		t.Fatal(err)
+	}
+	if !RemoveOpenCodeProxy() || ProxyAgentPresent("opencode2") || util.Exists(stash) {
+		t.Fatal("removing v1 did not clean up v2 on the shared config")
+	}
+	assertSharedConfigRestored(t)
+}
+
+func assertSharedConfigRestored(t *testing.T) {
+	t.Helper()
+	raw, _ := util.ReadFileSafe(util.OpenCodePathsResolved().Config)
+	var got, want map[string]any
+	if json.Unmarshal([]byte(raw), &got) != nil || json.Unmarshal([]byte(v2ProviderSeed), &want) != nil {
+		t.Fatalf("invalid config: %s", raw)
+	}
+	delete(got, "$schema")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("shared config not restored: %s", raw)
+	}
+	if util.Exists(openCodeRetrieveStatePath()) || util.Exists(openCodeBYOKPluginPath()) {
+		t.Fatal("tokless files left behind")
+	}
+}
+
 func TestConfigureOpenCodeProxyV2SharedConfigMirrorsProviders(t *testing.T) {
 	opencodeProxyTestHome(t)
 	t.Setenv("HOME", util.Home())
@@ -420,13 +475,7 @@ func TestConfigureOpenCodeProxyV2SharedConfigMirrorsProviders(t *testing.T) {
 	if !RemoveOpenCodeProxyV2() {
 		t.Fatal("remove failed")
 	}
-	after, _ := util.ReadFileSafe(shared)
-	if strings.Contains(after, `"providers"`) || strings.Contains(after, "X-Tokless-Route") {
-		t.Fatalf("v2 mirror survived remove: %s", after)
-	}
-	if !strings.Contains(after, "https://api.acme.test/v1") {
-		t.Fatalf("v1 provider was not restored: %s", after)
-	}
+	assertSharedConfigRestored(t)
 	if _, ok := util.ReadBYOKRoute("opencode2:acme"); ok {
 		t.Fatal("opencode2 route survived remove")
 	}
