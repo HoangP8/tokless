@@ -518,7 +518,7 @@ func upstreamCodegraphArgv(toolID string, argv []string) bool {
 // upstreamCodegraphEntry is upstreamCodegraphArgv for a JSON entry without user keys.
 func upstreamCodegraphEntry(toolID string, v any) bool {
 	m, ok := v.(*util.OrderedMap)
-	if !ok || slices.ContainsFunc(m.Keys(), func(k string) bool { return k != "type" && k != "command" && k != "args" }) {
+	if !ok || slices.ContainsFunc(m.Keys(), func(k string) bool { return k != "type" && k != "command" && k != "args" && k != "alwaysLoad" }) {
 		return false
 	}
 	return upstreamCodegraphArgv(toolID, mcpEntryCommand(m))

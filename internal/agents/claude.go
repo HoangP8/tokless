@@ -31,7 +31,7 @@ func claudeMcpDesired(toolID string) *util.OrderedMap {
 func ClaudeMcpOwned(toolID string, existing any) bool {
 	em, ok := existing.(*util.OrderedMap)
 	if ok && toolID == "codegraph" && util.BunOnlyUnix() {
-		return bareCodegraphEntry(em)
+		return upstreamCodegraphEntry(toolID, em)
 	}
 	// Codegraph stays exact-only by design (see TestClaudeMcpCodegraphExactOnly).
 	if !ok || (toolID != "context-mode" && toolID != "projectmem") {
@@ -654,9 +654,7 @@ func RemoveClaudeMcp(toolID string) bool {
 			if servers, ok := cfg.Get("mcpServers"); ok {
 				if sm, ok := servers.(*util.OrderedMap); ok {
 					if existing, has := sm.Get(toolID); has {
-						em, _ := existing.(*util.OrderedMap)
-						upstream := toolID == "codegraph" && em != nil && bareCodegraphEntry(em)
-						if !upstream && !claudeMcpEqual(existing, claudeMcpDesired(toolID)) && !ClaudeMcpOwned(toolID, existing) {
+						if !upstreamCodegraphEntry(toolID, existing) && !claudeMcpEqual(existing, claudeMcpDesired(toolID)) && !ClaudeMcpOwned(toolID, existing) {
 							return removed
 						}
 						sm.Delete(toolID)
@@ -980,13 +978,4 @@ func orEmptyObj(v any) any {
 		return map[string]any{}
 	}
 	return v
-}
-
-// bareCodegraphEntry matches the `codegraph serve --mcp` entry upstream's installer writes.
-func bareCodegraphEntry(em *util.OrderedMap) bool {
-	cmd, _ := em.Get("command")
-	args, _ := em.Get("args")
-	list, _ := args.([]any)
-	c, _ := cmd.(string)
-	return filepath.Base(c) == "codegraph" && argsEq(list, []string{"serve", "--mcp"})
 }

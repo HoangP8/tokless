@@ -212,11 +212,19 @@ func TestClaudeMcpCodegraphExactOnly(t *testing.T) {
 func TestRemoveClaudeMcpRemovesUpstreamCodegraph(t *testing.T) {
 	path := claudeMcpRepairHome(t)
 	settings := util.ClaudeCodePaths().Settings
-	for _, tc := range []struct{ entry, allow, wantServers, wantSettings string }{
+	type test struct{ entry, allow, wantServers, wantSettings string }
+	tests := []test{
 		{`{"type":"stdio","command":"codegraph","args":["serve","--mcp"],"alwaysLoad":true}`, `["mcp__codegraph__*"]`, `{}`, `{"theme":"dark"}`},
 		{`{"type":"stdio","command":"codegraph","args":["serve","--mcp"]}`, `["Bash(ls)","mcp__codegraph__*"]`, `{}`, `{"theme":"dark","permissions":{"allow":["Bash(ls)"]}}`},
-		{`{"command":"my-wrapper","args":["serve","--mcp"]}`, `["mcp__codegraph__*"]`, `{"codegraph":{"command":"my-wrapper","args":["serve","--mcp"]}}`, `{"theme":"dark","permissions":{"allow":["mcp__codegraph__*"]}}`},
+	}
+	for _, custom := range []string{
+		`{"command":"my-wrapper","args":["serve","--mcp"]}`,
+		`{"command":"/home/me/codegraph/bin/codegraph","args":["serve","--mcp"]}`,
+		`{"command":"codegraph","args":["serve","--mcp"],"env":{"A":"1"}}`,
 	} {
+		tests = append(tests, test{custom, `["mcp__codegraph__*"]`, `{"codegraph":` + custom + `}`, `{"theme":"dark","permissions":{"allow":["mcp__codegraph__*"]}}`})
+	}
+	for _, tc := range tests {
 		if err := util.WriteFile(path, `{"mcpServers":{"codegraph":`+tc.entry+`}}`); err != nil {
 			t.Fatal(err)
 		}

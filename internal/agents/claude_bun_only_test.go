@@ -32,6 +32,11 @@ func TestClaudeOwnsBareCodegraphOnlyWithoutNode(t *testing.T) {
 	if ClaudeMcpOwned("codegraph", other) {
 		t.Fatal("foreign codegraph args treated as tokless-owned")
 	}
+	custom := bareCodegraph()
+	custom.Set("command", "/home/me/codegraph/bin/codegraph")
+	if ClaudeMcpOwned("codegraph", custom) {
+		t.Fatal("custom codegraph path treated as tokless-owned")
+	}
 }
 
 func TestClaudeMcpHasRejectsBareCodegraphWithoutNode(t *testing.T) {
