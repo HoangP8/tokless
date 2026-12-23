@@ -54,6 +54,11 @@ func RunUpdate(opts InitOptions) int {
 	scoped := len(opts.Tools) > 0
 	if !scoped {
 		MaybeSelfUpdate(opts)
+		if !opts.DryRun {
+			if err := restartOutdatedBYOKGateway(); err != nil {
+				util.L.Warn("BYOK gateway restart: " + err.Error())
+			}
+		}
 	}
 
 	cmdHeader("update", "refresh tools to latest")

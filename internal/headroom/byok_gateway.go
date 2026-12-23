@@ -37,6 +37,7 @@ type byokGatewayOwnership struct {
 	Executable string   `json:"executable"`
 	Args       []string `json:"args"`
 	Start      string   `json:"start_fingerprint"`
+	Version    string   `json:"version,omitempty"`
 }
 
 type byokRouteTable struct {
@@ -139,7 +140,7 @@ func byokGatewayOwned() (byokGatewayOwnership, bool) {
 // persistByokGatewayOwnership records the running gateway process itself so
 // ownership holds whether spawned by the CLI or supervised by a service manager.
 func persistByokGatewayOwnership(identity processIdentityInfo) error {
-	record := byokGatewayOwnership{PID: os.Getpid(), Executable: identity.Executable, Args: identity.Args, Start: identity.Start}
+	record := byokGatewayOwnership{PID: os.Getpid(), Executable: identity.Executable, Args: identity.Args, Start: identity.Start, Version: util.ToklessVersion()}
 	b, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -288,10 +289,6 @@ func reclaimStaleBYOKOwner() {
 	if record.PID == os.Getpid() {
 		return
 	}
-	proc, err := os.FindProcess(record.PID)
-	if err != nil {
-		return
-	}
 	identity, err := proxyIdentity(record.PID)
 	if err != nil || !sameExecutablePath(identity.Executable, record.Executable) || !equalStrings(record.Args, identity.Args) || identity.Start != record.Start {
 		return
@@ -301,30 +298,37 @@ func reclaimStaleBYOKOwner() {
 	if !shouldReclaimBYOKOwner(true, live, listenerOwnership == inspectedOwned || listenerOwnership == inspectionUnavailable) {
 		return
 	}
-	if err := stopByokGatewaySupervisor(); err != nil {
-		util.L.Warn("stop BYOK gateway supervisor: " + err.Error())
-	}
-	_ = proxyKill(proc)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if proxyGone(proc) && !byokGatewayLive() {
-			_ = os.Remove(byokGatewayPIDPath())
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	_ = stopOwnedBYOKGateway(record)
 }
 
 func shouldReclaimBYOKOwner(fingerprintMatched, healthy, ownsListener bool) bool {
 	return fingerprintMatched && !healthy && ownsListener
 }
 
-func byokGatewayOwnerLive() bool {
+func byokGatewayOwnerLive() (byokGatewayOwnership, bool) {
 	record, owned := byokGatewayOwned()
 	if !owned || !byokGatewayLive() {
-		return false
+		return record, false
 	}
-	return byokGatewayListenerOwned(record.PID) != inspectedNotOwned
+	return record, byokGatewayListenerOwned(record.PID) != inspectedNotOwned
+}
+
+// outdated is false for a newer gateway, so a process left over from before an update never replaces it.
+func (r byokGatewayOwnership) outdated() bool {
+	return !util.SemverGte(r.Version, util.ToklessVersion())
+}
+
+// RestartOutdatedBYOKGateway moves a running gateway onto this tokless version.
+func RestartOutdatedBYOKGateway() error {
+	release, err := acquireProxyStartLock(proxyNow)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if record, live := byokGatewayOwnerLive(); !live || !record.outdated() || !BYOKRoutesConfigured() {
+		return nil
+	}
+	return StartBYOKGateway()
 }
 
 const (
@@ -382,8 +386,13 @@ func StartBYOKGateway() error {
 	if localRunning {
 		return nil
 	}
-	if byokGatewayOwnerLive() {
-		return nil
+	if record, live := byokGatewayOwnerLive(); live {
+		if !record.outdated() {
+			return nil
+		}
+		if err := stopOwnedBYOKGateway(record); err != nil {
+			return err
+		}
 	}
 	reclaimStaleBYOKOwner()
 	if err := LoadBYOKRoutes(); err != nil {
@@ -423,7 +432,7 @@ func StartBYOKGateway() error {
 		_ = proxyKill(cmd.Process)
 		return err
 	}
-	record := byokGatewayOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start}
+	record := byokGatewayOwnership{PID: cmd.Process.Pid, Executable: identity.Executable, Args: identity.Args, Start: identity.Start, Version: util.ToklessVersion()}
 	b, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -819,6 +828,10 @@ func StopBYOKGateway() error {
 		_ = os.Remove(byokGatewayPIDPath())
 		return nil
 	}
+	return stopOwnedBYOKGateway(record)
+}
+
+func stopOwnedBYOKGateway(record byokGatewayOwnership) error {
 	proc, err := os.FindProcess(record.PID)
 	if err != nil {
 		return err
@@ -829,6 +842,7 @@ func StopBYOKGateway() error {
 	_ = proxyKill(proc)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		proxyChildExited(proc) // macOS reports an unreaped child as running
 		if proxyGone(proc) && !byokGatewayLive() {
 			_ = os.Remove(byokGatewayPIDPath())
 			return nil
