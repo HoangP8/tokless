@@ -185,6 +185,8 @@ func RTKLocationFor(agentID string) (path, label string) {
 		return clineRtkHookPath(), "PreToolUse hook"
 	case "grok":
 		return agents.GrokRtkHookPath(), "PreToolUse hook"
+	case "kimi":
+		return util.KimiPathsResolved().Config, "PreToolUse hook"
 	default:
 		return "", ""
 	}
@@ -1459,6 +1461,7 @@ var rtkWiredAny = map[string]core.VerifyFn{
 	},
 	"cursor":    func() *bool { return core.BoolPtr(agents.HasCursorRtkHookOwned()) },
 	"zcode":     func() *bool { return core.BoolPtr(zcodeRtkVerify(false)) },
+	"kimi":      func() *bool { return core.BoolPtr(agents.HasKimiRtkHook()) },
 	"cline":     func() *bool { return core.BoolPtr(clineRtkVerify(false)) },
 	"kilo":      func() *bool { return core.BoolPtr(kiloRtkOwned()) },
 	"pi":        func() *bool { return core.BoolPtr(piRtkWired(false)) },
@@ -1536,6 +1539,13 @@ var rtk = &core.ToolManifest{
 			}
 			return zcodeWireRtk()
 		},
+		"kimi": func(opts core.RunOpts) (bool, error) {
+			if opts.DryRun {
+				util.L.Sub("[dry-run] would install Kimi PreToolUse hook (~/.kimi-code/config.toml [[hooks]])")
+				return true, nil
+			}
+			return agents.InstallKimiRtkHook(), nil
+		},
 		"dsh": func(opts core.RunOpts) (bool, error) {
 			if opts.DryRun {
 				util.L.Sub("[dry-run] would install dsh RTK rewrite plugin (~/.dsh/plugins/tokless-rtk.mjs + cordis.patch.yml insert row)")
@@ -1560,6 +1570,7 @@ var rtk = &core.ToolManifest{
 			return true, nil
 		},
 		"zcode": func(core.RunOpts) (bool, error) { return zcodeUnwireRtk() },
+		"kimi":  func(core.RunOpts) (bool, error) { return agents.RemoveKimiRtkHook(), nil },
 		"dsh":   func(core.RunOpts) (bool, error) { return agents.RemoveDshRtk(), nil },
 		"claude": func(core.RunOpts) (bool, error) {
 			removeClaudeRtkHookGroup()
@@ -1646,6 +1657,7 @@ var rtk = &core.ToolManifest{
 		"zcode": func() *bool {
 			return core.BoolPtr(zcodeRtkVerify(true))
 		},
+		"kimi": func() *bool { return core.BoolPtr(agents.HasKimiRtkHookCanonical()) },
 		"dsh": func() *bool {
 			return core.BoolPtr(agents.DshRtkWired())
 		},

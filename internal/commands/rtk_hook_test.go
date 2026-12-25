@@ -1338,46 +1338,172 @@ func TestRunRtkHookDshDeniesRawGit(t *testing.T) {
 	}
 }
 
-func TestRunRtkHookCmdKimiDeniesRawGit(t *testing.T) {
+func TestRunRtkHookKimi(t *testing.T) {
+	installFakeRtk(t, `printf 'rtk %s\n' "$2"`)
+	home, project := t.TempDir(), t.TempDir()
+	t.Setenv("KIMI_CODE_HOME", home)
+	writeRule := func(path, decision, pattern string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("[[permission.rules]]\ndecision = \""+decision+"\"\npattern = \""+pattern+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(tool, command string) string {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"tool_name": tool, "cwd": project, "tool_input": map[string]any{"command": command, "timeout": 60}})
+		out := runRtkHookInput(t, string(payload), RunRtkHookKimi)
+		if out == "" {
+			return ""
+		}
+		var resp struct {
+			HookSpecificOutput struct {
+				PermissionDecision string         `json:"permissionDecision"`
+				UpdatedInput       map[string]any `json:"updatedInput"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal([]byte(out), &resp); err != nil {
+			t.Fatalf("bad payload %q: %v", out, err)
+		}
+		if resp.HookSpecificOutput.PermissionDecision != "" || resp.HookSpecificOutput.UpdatedInput["timeout"] != float64(60) {
+			t.Fatalf("payload decides permission or drops input: %s", out)
+		}
+		return resp.HookSpecificOutput.UpdatedInput["command"].(string)
+	}
+	if got := run("Bash", "git status"); got != "rtk git status" {
+		t.Fatalf("rewrite = %q", got)
+	}
+	if got := run("Read", "git status"); got != "" {
+		t.Fatalf("non-shell tool rewritten: %q", got)
+	}
+	if out := runRtkHookInput(t, "not json", RunRtkHookKimi); out != "" {
+		t.Fatalf("malformed payload answered: %q", out)
+	}
+	for _, path := range []string{filepath.Join(home, "config.toml"), filepath.Join(project, ".kimi-code", "local.toml")} {
+		for _, tc := range []struct {
+			decision, pattern, command string
+			rewritten                  bool
+		}{
+			{"deny", "Bash(git push*)", "git push origin main", false},
+			{"ask", "Bash(git push*)", "git push", false},
+			{"deny", "Bash(*push*--force*)", "git push --force", false},
+			{"deny", "Bash(!git status)", "git log", false},
+			{"deny", "Bash(git @(push|reset)*)", "git reset --hard", false},
+			{"deny", "Bash(git push*)", "git status", true},
+			{"deny", "Bash(*sudo*)", "git status", true},
+			{"deny", "Bash", "git status", true},
+			{"deny", "Read(**/.env)", "git status", true},
+			{"allow", "Bash(git *)", "git status", true},
+			{"deny", "Bash(grep * secrets/**)", "grep -r key secrets", false},
+			{"ask", "Bash(git add src/**)", "git add src", false},
+			{"deny", "Bash(cat secrets/**|cat keys/**)", "cat secrets/a", false},
+			{"deny", "Bash(cat secrets/**|cat keys/**)", "cat keys/a", false},
+			{"deny", "Bash(cat secrets/**|cat keys/**)", "git status", true},
+			{"deny", "Bash(git push*)", "npm test", true},
+			{"allow", "Bash(npm test)", "npm test", false},
+			{"allow", "Bash(npm test)", "npm run build", true},
+		} {
+			writeRule(path, tc.decision, tc.pattern)
+			if got := run("Bash", tc.command); (got != "") != tc.rewritten {
+				t.Errorf("%s %s: %q gave %q, want rewritten=%v", tc.decision, tc.pattern, tc.command, got, tc.rewritten)
+			}
+		}
+		// The other two rule shapes Kimi accepts.
+		for _, rule := range []string{
+			"[[permission.rules]]\ndecision = \"deny\"\ntool = \"Bash\"\nmatch = \"git push*\"\n",
+			"[[permission.deny]]\ntool = \"Bash\"\nmatch = \"git push*\"\n",
+			"[[permission.ask]]\npattern = \"Bash(git push*)\"\n",
+		} {
+			if err := os.WriteFile(path, []byte(rule), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := run("Bash", "git push"); got != "" {
+				t.Errorf("rule bypassed by %q:\n%s", got, rule)
+			}
+			if got := run("Bash", "git status"); got != "rtk git status" {
+				t.Errorf("unrelated command not rewritten: %q\n%s", got, rule)
+			}
+		}
+		for _, quote := range []string{`"""`, "'''"} {
+			if err := os.WriteFile(path, []byte("[[permission.rules]]\ndecision = \"deny\"\npattern = "+quote+"Bash(git push*)"+quote+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := run("Bash", "git push"); got != "" {
+				t.Errorf("rule in %s quotes bypassed by %q", quote, got)
+			}
+		}
+		_ = os.Remove(path)
+	}
+}
+
+// A rewrite may neither add a prompt nor hide one.
+func TestRunRtkHookKimiKeepsPrompts(t *testing.T) {
+	installFakeRtk(t, `printf 'rtk %s\n' "$2"`)
+	t.Setenv("KIMI_CODE_HOME", t.TempDir())
+	project := t.TempDir()
+	for _, dir := range []string{"src", ".git", "bare/objects"} {
+		if err := os.MkdirAll(filepath.Join(project, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{".env", "a.txt", "bare/HEAD"} {
+		if err := os.WriteFile(filepath.Join(project, file), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"notes.txt": ".env", "b.txt": "a.txt"} {
+		if err := os.Symlink(filepath.Join(project, target), filepath.Join(project, link)); err != nil {
+			t.Skip(err)
+		}
+	}
 	for _, tc := range []struct {
-		name    string
-		payload string
-		deny    bool
+		command, cwd string
+		rewritten    bool
 	}{
-		{"raw git", `{"tool_name":"shell","tool_input":{"command":"git status"}}`, true},
-		{"compound raw git", `{"tool_name":"shell","tool_input":{"command":"ls && git log"}}`, true},
-		{"kimi Bash key", `{"tool_name":"Bash","tool_input":{"command":"git diff"}}`, true},
-		{"rtk git passes", `{"tool_name":"shell","tool_input":{"command":"rtk git status"}}`, false},
-		{"non-git passes", `{"tool_name":"shell","tool_input":{"command":"ls -la"}}`, false},
-		{"non-bash tool", `{"tool_name":"read","tool_input":{"path":"x"}}`, false},
-		{"empty command", `{"tool_name":"shell","tool_input":{}}`, false},
-		{"malformed", `not json`, false},
+		// Kimi approves these, and the rule approves the rtk form.
+		{"git status", "", true},
+		{"git log -3", "src", true},
+		{"ls b.txt", "", true},
+		// Kimi approves these, but the rule does not know the rtk form.
+		{"jq . a.json", "", false},
+		{"LANG=C git status", "", false},
+		{"timeout 5 git --no-pager blame a", "", false},
+		{"command -v go", "", false},
+		{"# state\ngit tag", "", false},
+		{"sed -n 1,5p a.txt", "", false},
+		// Kimi asks about these either way.
+		{"git push", "", true},
+		{"go test ./...", "", true},
+		{"CGO_ENABLED=0 go test ./...", "", true},
+		{"cd src && git status", "", true},
+		{"python3 -m pytest", "", true},
+		{"sed -i s/a/b/ a.txt", "", true},
+		// Kimi asks about these because of what the path leads to.
+		{"ls notes.txt", "", false},
+		{"ls 'notes.txt'", "", false},
+		{"git status", ".git", false},
+		{"git status", "bare", false},
+		{"git status", filepath.Join(project, "bare"), false},
+		{"git status", "~/x", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out := runRtkHookInput(t, tc.payload, RunRtkHookCmdKimi)
-			if tc.deny {
-				var resp struct {
-					HookSpecificOutput struct {
-						HookEventName            string `json:"hookEventName"`
-						PermissionDecision       string `json:"permissionDecision"`
-						PermissionDecisionReason string `json:"permissionDecisionReason"`
-					} `json:"hookSpecificOutput"`
-				}
-				if json.Unmarshal([]byte(out), &resp) != nil {
-					t.Fatalf("deny payload not JSON: %s", out)
-				}
-				if resp.HookSpecificOutput.PermissionDecision != "deny" {
-					t.Fatalf("decision = %q, want deny", resp.HookSpecificOutput.PermissionDecision)
-				}
-				if resp.HookSpecificOutput.PermissionDecisionReason == "" {
-					t.Fatal("deny without reason")
-				}
-				return
-			}
-			if out != "" {
-				t.Fatalf("expected passthrough, got: %s", out)
-			}
-		})
+		input := map[string]any{"command": tc.command}
+		if tc.cwd != "" {
+			input["cwd"] = tc.cwd
+		}
+		payload, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": project, "tool_input": input})
+		if out := runRtkHookInput(t, string(payload), RunRtkHookKimi); (out != "") != tc.rewritten {
+			t.Errorf("%q in %q gave %q, want rewritten=%v", tc.command, tc.cwd, out, tc.rewritten)
+		}
+	}
+}
+
+func TestRunRtkHookKimiSilentWithoutRewrite(t *testing.T) {
+	installFakeRtk(t, "exit 1")
+	t.Setenv("KIMI_CODE_HOME", t.TempDir())
+	if out := runRtkHookInput(t, `{"tool_name":"Bash","tool_input":{"command":"make"}}`, RunRtkHookKimi); out != "" {
+		t.Fatalf("unchanged command echoed: %s", out)
 	}
 }
 

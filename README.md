@@ -241,13 +241,12 @@ Without tokless, the harness re-reads the raw tree every session, Bash output la
     <tr><td nowrap><b>Grok Build</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP + Hook</td><td align="center">MCP</td><td align="center">BYOK + OAuth</td><td align="center">MCP + Rule</td></tr>
     <tr><td nowrap><b>Kilo Code</b></td><td align="center">Instruction</td><td align="center">Plugin</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP + Plugin</td></tr>
     <tr><td nowrap><b>Amp</b></td><td align="center">Instruction</td><td align="center">Plugin</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">—</td><td align="center">MCP</td></tr>
-    <tr><td nowrap><b>Kimi Code</b></td><td align="center">Instruction</td><td align="center">—</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
+    <tr><td nowrap><b>Kimi Code</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
     <tr><td nowrap><b>ZCode</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
     <tr><td nowrap><b>DeepSeek</b></td><td align="center">Instruction</td><td align="center">Patch</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
   </tbody>
 </table>
 
-- Kimi Code has no rtk mechanism yet (its CLI exposes no PreToolUse hook) — rtk skipped, all other tools wired.
 - Grok is routed, Cursor's route is deprecated, and Amp is never auto-wired — see [Headroom](#headroom--the-local-proxy).
 
 ### Per-harness config locations
@@ -269,7 +268,7 @@ Where each tool lands. `mcp.json`-style shapes hold MCP server entries; instruct
 | Grok Build | `~/.grok/config.toml` (`[mcp_servers.*]`, hooks) | `~/.grok/rules/AGENTS.md` |
 | Kilo Code | `~/.config/kilo/kilo.jsonc` (`mcp.*`) | harness instructions block |
 | Amp | `~/.config/amp/settings.json` (`amp.mcpServers.*`) | `~/.config/amp/AGENTS.md` |
-| Kimi Code | `~/.kimi-code/mcp.json` (+ `~/.kimi-code/config.toml`) | `~/.kimi-code/AGENTS.md` |
+| Kimi Code | `~/.kimi-code/mcp.json` (+ `~/.kimi-code/config.toml` for hooks, permissions, routes) | `~/.kimi-code/AGENTS.md` |
 | ZCode | `~/.zcode/cli/config.json` (`mcp.servers.*`, plugin `tokless-mcp`) | `~/.zcode/AGENTS.md` |
 | DeepSeek | `~/.dsh/cordis.patch.yml` (`mcp_servers.*` insert rows) | `~/.dsh/AGENTS.md` |
 

@@ -7,9 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -841,9 +844,115 @@ func RunRtkHookDsh() int {
 	return 0
 }
 
-// RunRtkHookCmdKimi delegates to RunRtkHookDsh.
-func RunRtkHookCmdKimi() int {
-	return RunRtkHookDsh()
+// RunRtkHookKimi rewrites Kimi Bash commands. It stays silent without a change,
+// since an echo would undo another hook's rewrite.
+func RunRtkHookKimi() int {
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil || len(input) == 0 {
+		return 0
+	}
+	var req struct {
+		SessionID string         `json:"session_id"`
+		Cwd       string         `json:"cwd"`
+		ToolName  string         `json:"tool_name"`
+		ToolInput map[string]any `json:"tool_input"`
+	}
+	if json.Unmarshal(input, &req) != nil || !isBashLikeToolName(req.ToolName) {
+		return 0
+	}
+	cmdLine, _ := req.ToolInput["command"].(string)
+	if cmdLine == "" || agents.KimiRemoteSession(req.SessionID) || agents.KimiRestrictsCommand(cmdLine, req.Cwd) {
+		return 0
+	}
+	newCmd, changed := rtkRewrite(cmdLine)
+	if !changed || kimiPromptChanges(cmdLine, newCmd, req.Cwd, req.ToolInput["cwd"]) {
+		return 0
+	}
+	updated := cloneMap(req.ToolInput)
+	updated["command"] = newCmd
+	resp := map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName": "PreToolUse",
+			"updatedInput":  updated,
+		},
+	}
+	if out, err := json.Marshal(resp); err == nil {
+		fmt.Println(string(out))
+	}
+	return 0
+}
+
+// kimiPromptChanges reports whether the rewrite could add or hide a prompt.
+func kimiPromptChanges(plain, rewritten, cwd string, toolCwd any) bool {
+	if !agents.KimiRtkRuleAllows(rewritten) {
+		return kimiMayApprove(plain) || agents.KimiAllowsCommand(plain, cwd)
+	}
+	dir, _ := toolCwd.(string)
+	switch {
+	case strings.HasPrefix(dir, "~"):
+		return true
+	case !filepath.IsAbs(dir):
+		dir = filepath.Join(cwd, dir)
+	}
+	return !kimiMayApprove(plain) || agents.KimiGuardsPath(rewritten, dir)
+}
+
+// Programs Kimi may run without asking, with the first arguments that qualify
+// (empty means any).
+var kimiReadOnlyPrograms = func() map[string]string {
+	programs := map[string]string{
+		"git":     "status diff log show branch tag rev-parse ls-files blame remote stash worktree merge-base describe shortlog rev-list",
+		"docker":  "ps images",
+		"sed":     "-n -e --quiet --silent --expression",
+		"node":    "-v --version",
+		"python":  "--version",
+		"python3": "--version",
+		"kimi":    "-h --help -v --version",
+		"ip":      "addr",
+	}
+	for _, name := range strings.Fields("ls cat head tail wc stat diff du df strings hexdump od nl cut column tac rev cmp" +
+		" basename dirname realpath readlink sha256sum sha1sum md5sum paste fold expand unexpand fmt comm" +
+		" pwd whoami alias true false cd history arch ifconfig echo find rg fd fdfind grep egrep fgrep uniq" +
+		" sort file base64 tree jq uname id uptime nproc free locale groups hostname date which type seq tr") {
+		programs[name] = ""
+	}
+	return programs
+}()
+
+var envAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// kimiMayApprove over-approximates what Kimi runs without asking.
+func kimiMayApprove(command string) bool {
+	segments := shellCommandSegments(strings.ReplaceAll(command, "\n", ";"))
+	for _, segment := range segments {
+		words := strings.Fields(segment)
+	unwrap:
+		for len(words) > 1 {
+			switch {
+			case words[0] == "timeout" && len(words) > 2:
+				words = words[2:]
+			case words[0] == "command" && strings.HasPrefix(words[1], "-"):
+				words = []string{"true"}
+			case words[0] == "command" || words[0] == "!" || envAssignment.MatchString(words[0]):
+				words = words[1:]
+			case words[0] == "git" && words[1] == "--no-pager":
+				words = append([]string{"git"}, words[2:]...)
+			default:
+				break unwrap
+			}
+		}
+		if strings.HasPrefix(words[0], "#") {
+			continue
+		}
+		first, known := kimiReadOnlyPrograms[words[0]]
+		if !known || (words[0] == "cd" && len(segments) > 1) {
+			return false
+		}
+		if first != "" && (len(words) < 2 || !slices.Contains(strings.Fields(first), words[1])) {
+			return false
+		}
+	}
+	return true
 }
 
 // isBashLikeToolName reports whether the tool name refers to a shell execution tool.

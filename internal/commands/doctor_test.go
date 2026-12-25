@@ -363,12 +363,12 @@ func TestDoctorManualHeadroomDoesNotInventEndpoint(t *testing.T) {
 	}
 }
 
-func TestDoctorKimiRTKNotWired(t *testing.T) {
+func TestDoctorKimiOffersRTK(t *testing.T) {
 	util.SetHomeOverride(t.TempDir())
 	t.Cleanup(func() { util.SetHomeOverride("") })
 	rows := strings.Join(doctorAgentRows(agentReport{id: "kimi", label: "Kimi Code", installed: true}), "\n")
-	if !strings.Contains(rows, "○ RTK — not wired for this harness") {
-		t.Fatalf("missing Kimi RTK not-wired row: %s", rows)
+	if strings.Contains(rows, "RTK — not wired for this harness") || !strings.Contains(rows, "RTK") {
+		t.Fatalf("Kimi RTK row does not offer the hook: %s", rows)
 	}
 }
 

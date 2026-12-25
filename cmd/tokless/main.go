@@ -454,6 +454,8 @@ func run() int {
 			return commands.RunRtkHook()
 		case "codex", "claude", "omp", "zcode":
 			return commands.RunRtkHookCodex()
+		case "kimi":
+			return commands.RunRtkHookKimi()
 		case "dsh":
 			return commands.RunRtkHookDsh()
 		case "copilot":

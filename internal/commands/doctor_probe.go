@@ -429,6 +429,8 @@ func managedHookCommands(agentID string) []string {
 			grokDir = filepath.Join(util.Home(), ".grok")
 		}
 		raws = append(raws, readFileOrEmpty(filepath.Join(grokDir, "hooks", "tokless-rtk.json")))
+	case "kimi":
+		direct = agents.KimiRtkHookCommands()
 	case "cline":
 		path := filepath.Join(util.ClinePathsResolved().HooksDir, "PreToolUse")
 		if util.IsWin {
