@@ -3,10 +3,12 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/core"
 )
@@ -197,4 +199,57 @@ func codegraphLogHas(t *testing.T, path, want string) bool {
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func shortCodegraphWait(t *testing.T) {
+	old := codegraphIndexTimeout
+	codegraphIndexTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { codegraphIndexTimeout = old })
+}
+
+func TestRunCodegraphIndexLeavesSlowBuildRunning(t *testing.T) {
+	shortCodegraphWait(t)
+	_, log := writeCodegraphIndexScript(t, "if [ \"$1\" = status ]; then [ -f .codegraph/done ] || exit 1; echo '{\"initialized\":true,\"index\":{\"state\":\"complete\"}}'; exit 0; fi\n"+
+		"[ \"$CODEGRAPH_PPID_POLL_MS\" = 0 ] || exit 1\nsleep 1; : > .codegraph/codegraph.db; : > .codegraph/done")
+	project := t.TempDir()
+
+	for call := 1; call <= 2; call++ {
+		if ok, err := RunCodegraphIndex(project, core.RunOpts{}); ok || !errors.Is(err, errCodegraphBuilding) {
+			t.Fatalf("call %d: ok=%v err=%v, want still building", call, ok, err)
+		}
+	}
+	for end := time.Now().Add(20 * time.Second); codegraphBuildRunning(project) && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ok, err := RunCodegraphIndex(project, core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("after the build: ok=%v err=%v", ok, err)
+	}
+	if got := readCodegraphLog(t, log); got != "init\nstatus --json\n" {
+		t.Fatalf("calls = %q, want one build", got)
+	}
+}
+
+func TestRunCodegraphIndexDoesNotRepeatFailedBuild(t *testing.T) {
+	_, log := writeCodegraphIndexScript(t, "exit 1")
+	project := t.TempDir()
+
+	for call := 1; call <= 3; call++ {
+		if ok, err := RunCodegraphIndex(project, core.RunOpts{}); ok || err == nil {
+			t.Fatalf("call %d: ok=%v err=%v", call, ok, err)
+		}
+	}
+	if got := readCodegraphLog(t, log); got != "init\n" {
+		t.Fatalf("calls = %q, want one attempt", got)
+	}
+}
+
+func TestManualIndexRetriesAfterFailedBuild(t *testing.T) {
+	_, log := writeCodegraphIndexScript(t, "exit 1")
+	project := t.TempDir()
+
+	_, _ = RunCodegraphIndex(project, core.RunOpts{})
+	_, _ = codegraphIndexProject(project, core.RunOpts{})
+	if got := readCodegraphLog(t, log); got != "init\ninit\n" {
+		t.Fatalf("calls = %q, want a second init", got)
+	}
 }

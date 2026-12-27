@@ -16,7 +16,8 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
-const codegraphIndexTimeout = 60 * time.Second
+// How long a caller waits for a build. A slower build keeps running.
+var codegraphIndexTimeout = 60 * time.Second
 
 func codegraphEnsureInstalled(opts core.RunOpts) (bool, error) {
 	if isTest() {
@@ -322,6 +323,10 @@ func codegraphVerifyExtras(agent string) bool {
 }
 
 func codegraphIndexProject(dir string, opts core.RunOpts) (bool, error) {
+	// A manual run retries at once. Only a build that is still running holds it back.
+	if !opts.DryRun && !codegraphBuildRunning(dir) {
+		_ = util.RemoveLockFile(codegraphBuildMarker(dir))
+	}
 	return RunCodegraphIndex(dir, opts)
 }
 
@@ -383,7 +388,11 @@ func RunCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
 		util.L.Sub("[dry-run] would run codegraph in " + dir)
 		return true, nil
 	}
+	if codegraphBuildRunning(dir) {
+		return false, errCodegraphBuilding
+	}
 	if CodegraphIndexHealthy(dir) {
+		_ = util.RemoveLockFile(codegraphBuildMarker(dir))
 		return true, nil
 	}
 	if HasCodegraphIndex(dir) {
@@ -414,22 +423,7 @@ func RebuildCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
 		util.L.Sub("[dry-run] would rebuild codegraph in " + dir)
 		return true, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), codegraphIndexTimeout)
-	defer cancel()
-	command, args, _ := resolveCodegraphCommand("index", "--quiet")
-	result := util.Run(command, args, util.RunOptions{
-		Cwd:     dir,
-		Capture: true,
-		Ctx:     ctx,
-		Env:     []string{"CODEGRAPH_DIR="},
-	})
-	if result.Code != 0 {
-		if ctx.Err() != nil {
-			return false, fmt.Errorf("codegraph rebuild failed: timed out")
-		}
-		return false, fmt.Errorf("codegraph rebuild failed%s", codegraphFailure(result.Stderr))
-	}
-	return true, nil
+	return codegraphBuild(dir, "rebuild", "index", "--quiet")
 }
 
 // EnsureCodegraphIndex makes CodeGraph ready before an MCP client can call it.
@@ -438,17 +432,7 @@ func EnsureCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
 }
 
 func initializeCodegraphIndex(dir string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), codegraphIndexTimeout)
-	defer cancel()
-	command, args, _ := resolveCodegraphCommand("init")
-	result := util.Run(command, args, util.RunOptions{Cwd: dir, Capture: true, Ctx: ctx, Env: []string{"CODEGRAPH_DIR="}})
-	if result.Code == 0 {
-		return true, nil
-	}
-	if ctx.Err() != nil {
-		return false, fmt.Errorf("codegraph init failed: timed out")
-	}
-	return false, fmt.Errorf("codegraph init failed%s", codegraphFailure(result.Stderr))
+	return codegraphBuild(dir, "init", "init")
 }
 
 // resolveCodegraphCommand returns the installed binary or the package-local

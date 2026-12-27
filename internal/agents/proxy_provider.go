@@ -193,7 +193,7 @@ func withProxyRouteStashLock(fn func() error) error {
 			}
 			live := false
 			if rerr == nil && perr == nil && pid > 0 {
-				live = proxyProcessAlive(pid)
+				live = ProcessAlive(pid)
 			}
 			if !live {
 				stale := fmt.Sprintf("%s.stale.%d", path, time.Now().UnixNano())

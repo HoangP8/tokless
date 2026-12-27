@@ -420,7 +420,7 @@ func TestProxyStashLockDeadPIDTakenOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadPID := dead.Process.Pid
-	if proxyProcessAlive(deadPID) {
+	if ProcessAlive(deadPID) {
 		t.Skipf("exited child PID %d unexpectedly still alive (recycled?)", deadPID)
 	}
 	writeStashLock(t, lockPath, deadPID, 15*time.Second)

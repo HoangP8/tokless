@@ -16,7 +16,7 @@ var (
 	closeProcessHandle = agentKernel32.NewProc("CloseHandle")
 )
 
-func proxyProcessAlive(pid int) bool {
+func ProcessAlive(pid int) bool {
 	handle, _, _ := openProcess.Call(processQueryLimitedInformation, 0, uintptr(pid))
 	if handle == 0 {
 		return false
