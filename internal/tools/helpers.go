@@ -28,7 +28,7 @@ func getOrCreateMapT(m *util.OrderedMap, key string) *util.OrderedMap {
 func clip(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) > 200 {
-		return s[:200]
+		return strings.ToValidUTF8(s[len(s)-200:], "")
 	}
 	return s
 }

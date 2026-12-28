@@ -295,14 +295,17 @@ func humanCount(n int64) string {
 
 func humanUSD(n float64) string { return fmt.Sprintf("$%.2f", n) }
 
-func runDoctorCommand(binary string, args ...string) (string, error) {
-	return runDoctorCommandTimeout(4*time.Second, binary, args...)
+func runDoctorCommandTimeout(d time.Duration, binary string, args ...string) (string, error) {
+	return runDoctorCommandEnv(d, nil, binary, args...)
 }
 
-func runDoctorCommandTimeout(d time.Duration, binary string, args ...string) (string, error) {
+func runDoctorCommandEnv(d time.Duration, env []string, binary string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.WaitDelay = time.Second
 	util.HideWindow(cmd)
 	out, err := util.CappedOutput(cmd)
@@ -352,6 +355,7 @@ func doctorOneToolStats(tool, projectDir string, isProject bool) []string {
 		return nil
 	}
 	var args []string
+	var env []string
 	switch tool {
 	case "headroom":
 		return headroomStatsSummary()
@@ -364,8 +368,9 @@ func doctorOneToolStats(tool, projectDir string, isProject bool) []string {
 			return nil
 		}
 		args = []string{"status", "--json", projectDir}
+		env = []string{"CODEGRAPH_DIR="}
 	}
-	out, err := runDoctorCommand(bin, args...)
+	out, err := runDoctorCommandEnv(4*time.Second, env, bin, args...)
 	if err != nil {
 		return []string{statusInfo("unavailable")}
 	}

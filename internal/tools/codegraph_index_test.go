@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +115,46 @@ func TestRunCodegraphIndexRebuildsRecommendedIndex(t *testing.T) {
 	}
 }
 
+func TestRunCodegraphIndexInitializesDatabaseWithoutSchema(t *testing.T) {
+	_, log := writeCodegraphIndexScript(t, "if [ \"$1\" = status ]; then echo '{\"initialized\":false}'; exit 0; fi\n[ \"$1\" = init ] || exit 1")
+	project := t.TempDir()
+	dir := filepath.Join(project, ".codegraph")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if ok, err := RunCodegraphIndex(project, core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("RunCodegraphIndex: ok=%v err=%v", ok, err)
+	}
+	if got := readCodegraphLog(t, log); got != "status --json\ninit\n" {
+		t.Fatalf("calls = %q, want status then init", got)
+	}
+}
+
+func TestUnhealthyCompleteIndexBacksOffAfterFailedRebuild(t *testing.T) {
+	_, log := writeCodegraphIndexScript(t, "if [ \"$1\" = status ]; then echo '{\"initialized\":true,\"index\":{\"state\":\"complete\",\"pendingRefs\":3}}'; exit 0; fi\nexit 1")
+	project := t.TempDir()
+	dir := filepath.Join(project, ".codegraph")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for call := 1; call <= 2; call++ {
+		if ok, err := RunCodegraphIndex(project, core.RunOpts{}); ok || err == nil {
+			t.Fatalf("call %d: ok=%v err=%v", call, ok, err)
+		}
+	}
+	if got := readCodegraphLog(t, log); got != "status --json\nindex --quiet\nstatus --json\nstatus --json\n" {
+		t.Fatalf("calls = %q, want one rebuild attempt", got)
+	}
+}
+
 func TestRunCodegraphIndexUsesPlainInit(t *testing.T) {
 	_, log := writeCodegraphIndexScript(t, "[ \"$1\" = init ] && [ \"$2\" = '' ] || exit 1\nmkdir -p .codegraph\ntouch .codegraph/codegraph.db")
 
@@ -139,7 +181,7 @@ func TestRunCodegraphIndexInitializesEmptyIndexDir(t *testing.T) {
 	}
 }
 
-func TestHasCodegraphIndexHonorsOverride(t *testing.T) {
+func TestHasCodegraphIndexIgnoresOverride(t *testing.T) {
 	project := t.TempDir()
 	indexDir := filepath.Join(project, ".custom-codegraph")
 	if err := os.Mkdir(indexDir, 0o755); err != nil {
@@ -149,8 +191,17 @@ func TestHasCodegraphIndexHonorsOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CODEGRAPH_DIR", ".custom-codegraph")
+	if HasCodegraphIndex(project) {
+		t.Fatal("CODEGRAPH_DIR index detected")
+	}
+	if err := os.Mkdir(filepath.Join(project, ".codegraph"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".codegraph", "codegraph.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if !HasCodegraphIndex(project) {
-		t.Fatal("CODEGRAPH_DIR index not detected")
+		t.Fatal("default index not detected")
 	}
 }
 
@@ -251,5 +302,138 @@ func TestManualIndexRetriesAfterFailedBuild(t *testing.T) {
 	_, _ = codegraphIndexProject(project, core.RunOpts{})
 	if got := readCodegraphLog(t, log); got != "init\ninit\n" {
 		t.Fatalf("calls = %q, want a second init", got)
+	}
+}
+
+func TestManualIndexWaitsForSlowBuild(t *testing.T) {
+	shortCodegraphWait(t)
+	_, log := writeCodegraphIndexScript(t, "[ \"$1\" = init ] || exit 1\nmkdir -p .codegraph\nsleep 0.6\ntouch .codegraph/codegraph.db")
+	project := t.TempDir()
+
+	if ok, err := codegraphIndexProject(project, core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("manual index: ok=%v err=%v", ok, err)
+	}
+	if got := readCodegraphLog(t, log); got != "init\n" {
+		t.Fatalf("calls = %q, want one init", got)
+	}
+	for _, name := range []string{"tokless-build.pid", "tokless-build.log"} {
+		if _, err := os.Stat(filepath.Join(project, ".codegraph", name)); !os.IsNotExist(err) {
+			t.Fatalf("%s left behind: %v", name, err)
+		}
+	}
+}
+
+func TestManualIndexWaitsForBackgroundBuild(t *testing.T) {
+	shortCodegraphWait(t)
+	_, log := writeCodegraphIndexScript(t, "if [ \"$1\" = status ]; then [ -f .codegraph/done ] || exit 1; echo '{\"initialized\":true,\"index\":{\"state\":\"complete\"}}'; exit 0; fi\n"+
+		"[ \"$CODEGRAPH_PPID_POLL_MS\" = 0 ] || exit 1\nsleep 0.6; : > .codegraph/codegraph.db; : > .codegraph/done")
+	project := t.TempDir()
+
+	if ok, err := RunCodegraphIndex(project, core.RunOpts{}); ok || !errors.Is(err, errCodegraphBuilding) {
+		t.Fatalf("background build: ok=%v err=%v, want still building", ok, err)
+	}
+	if ok, err := codegraphIndexProject(project, core.RunOpts{}); err != nil || !ok {
+		t.Fatalf("manual index: ok=%v err=%v", ok, err)
+	}
+	if got := readCodegraphLog(t, log); got != "init\nstatus --json\n" {
+		t.Fatalf("calls = %q, want one build", got)
+	}
+}
+
+func TestRunCodegraphIndexSeesIndexWithCodegraphDirSet(t *testing.T) {
+	_, log := writeCodegraphIndexScript(t, "if [ \"$1\" = status ]; then echo '{\"initialized\":true,\"index\":{\"state\":\"complete\"}}'; exit 0; fi\n"+
+		"[ \"$1\" = init ] || exit 1\nmkdir -p .codegraph\ntouch .codegraph/codegraph.db")
+	t.Setenv("CODEGRAPH_DIR", ".custom-codegraph")
+	project := t.TempDir()
+
+	for call := 1; call <= 2; call++ {
+		if ok, err := RunCodegraphIndex(project, core.RunOpts{}); err != nil || !ok {
+			t.Fatalf("call %d: ok=%v err=%v", call, ok, err)
+		}
+	}
+	if got := readCodegraphLog(t, log); got != "init\nstatus --json\n" {
+		t.Fatalf("calls = %q, want init then health probe", got)
+	}
+}
+
+func TestCodegraphBuildRunningUsesActivity(t *testing.T) {
+	project := t.TempDir()
+	dir := filepath.Join(project, ".codegraph")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "tokless-build.pid")
+	if err := os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if codegraphBuildRunning(project) {
+		t.Fatal("crashed build treated as running")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db-wal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !codegraphBuildRunning(project) {
+		t.Fatal("active build treated as stale")
+	}
+}
+
+func TestOldFailedBuildBacksOffFromActivity(t *testing.T) {
+	_, log := writeCodegraphIndexScript(t, "exit 1")
+	project := t.TempDir()
+	dir := filepath.Join(project, ".codegraph")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "tokless-build.pid")
+	if err := os.WriteFile(marker, []byte("999999999"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db-wal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := RunCodegraphIndex(project, core.RunOpts{}); ok || !errors.Is(err, errCodegraphBackoff) {
+		t.Fatalf("RunCodegraphIndex: ok=%v err=%v, want backoff", ok, err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("build ran during backoff: %v", err)
+	}
+}
+
+func TestSlowStatusDoesNotRebuild(t *testing.T) {
+	old := codegraphStatusTimeout
+	codegraphStatusTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { codegraphStatusTimeout = old })
+	_, log := writeCodegraphIndexScript(t, "if [ \"$1\" = status ]; then sleep 1; echo '{\"initialized\":true,\"index\":{\"state\":\"complete\"}}'; exit 0; fi\nexit 1")
+	project := t.TempDir()
+	dir := filepath.Join(project, ".codegraph")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := RunCodegraphIndex(project, core.RunOpts{}); ok || !errors.Is(err, errCodegraphStatusPending) {
+		t.Fatalf("RunCodegraphIndex: ok=%v err=%v, want pending", ok, err)
+	}
+	if got := readCodegraphLog(t, log); got != "status --json\n" {
+		t.Fatalf("calls = %q, want only status", got)
+	}
+}
+
+func TestWSLIndexDir(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("WSL is linux only")
+	}
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	if got := codegraphIndexDir("/mnt/c/tokless-missing-project"); got != ".codegraph-wsl" {
+		t.Fatalf("WSL index dir = %q", got)
 	}
 }

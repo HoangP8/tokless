@@ -323,32 +323,42 @@ func codegraphVerifyExtras(agent string) bool {
 }
 
 func codegraphIndexProject(dir string, opts core.RunOpts) (bool, error) {
-	// A manual run retries at once. Only a build that is still running holds it back.
-	if !opts.DryRun && !codegraphBuildRunning(dir) {
-		_ = util.RemoveLockFile(codegraphBuildMarker(dir))
-	}
-	return RunCodegraphIndex(dir, opts)
+	return runCodegraphIndex(dir, opts, true)
 }
 
 // HasCodegraphIndex reports whether CodeGraph has an initialized project database.
 func HasCodegraphIndex(dir string) bool {
-	indexDir := strings.TrimSpace(os.Getenv("CODEGRAPH_DIR"))
-	if indexDir == "" || indexDir == "." || strings.Contains(indexDir, "..") || strings.ContainsAny(indexDir, `/\`) {
-		indexDir = ".codegraph"
-	}
-	return util.Exists(filepath.Join(dir, indexDir, "codegraph.db"))
+	return codegraphIndexExists(dir)
 }
 
-// CodegraphIndexHealthy reports if CodeGraph can open and use its index.
-func CodegraphIndexHealthy(dir string) bool {
-	if !HasCodegraphIndex(dir) {
-		return false
-	}
+var (
+	codegraphStatusTimeout       = 10 * time.Second
+	codegraphManualStatusTimeout = 5 * time.Minute
+)
+
+type codegraphStatusState int
+
+const (
+	codegraphStatusFailed codegraphStatusState = iota
+	codegraphStatusOK
+	codegraphStatusTimedOut
+)
+
+type codegraphStatus struct {
+	Initialized bool `json:"initialized"`
+	Index       struct {
+		State              string `json:"state"`
+		PendingRefs        int    `json:"pendingRefs"`
+		ReindexRecommended bool   `json:"reindexRecommended"`
+	} `json:"index"`
+}
+
+func readCodegraphStatus(dir string, timeout time.Duration) (codegraphStatus, codegraphStatusState) {
 	command, args, ok := resolveCodegraphCommand("status", "--json")
 	if !ok {
-		return false
+		return codegraphStatus{}, codegraphStatusFailed
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	result := util.Run(command, args, util.RunOptions{
 		Cwd:     dir,
@@ -356,29 +366,47 @@ func CodegraphIndexHealthy(dir string) bool {
 		Ctx:     ctx,
 		Env:     []string{"CODEGRAPH_DIR="},
 	})
+	if ctx.Err() == context.DeadlineExceeded {
+		return codegraphStatus{}, codegraphStatusTimedOut
+	}
 	if result.Code != 0 {
-		return false
+		return codegraphStatus{}, codegraphStatusFailed
 	}
-	var status struct {
-		Initialized bool `json:"initialized"`
-		Index       struct {
-			State              string `json:"state"`
-			PendingRefs        int    `json:"pendingRefs"`
-			ReindexRecommended bool   `json:"reindexRecommended"`
-		} `json:"index"`
-	}
+	var status codegraphStatus
 	if json.Unmarshal([]byte(result.Stdout), &status) != nil {
-		return false
+		return codegraphStatus{}, codegraphStatusFailed
 	}
-	return status.Initialized && !status.Index.ReindexRecommended && status.Index.State == "complete" && status.Index.PendingRefs == 0
+	return status, codegraphStatusOK
+}
+
+func codegraphIndexCheck(dir string, timeout time.Duration) (codegraphStatus, codegraphStatusState, bool) {
+	if !codegraphIndexExists(dir) {
+		return codegraphStatus{}, codegraphStatusFailed, false
+	}
+	status, state := readCodegraphStatus(dir, timeout)
+	if state != codegraphStatusOK {
+		return codegraphStatus{}, state, false
+	}
+	healthy := status.Initialized && !status.Index.ReindexRecommended && status.Index.State == "complete" && status.Index.PendingRefs == 0
+	return status, state, healthy
+}
+
+// CodegraphIndexHealthy reports if CodeGraph can open and use its index.
+func CodegraphIndexHealthy(dir string) bool {
+	_, _, healthy := codegraphIndexCheck(dir, codegraphStatusTimeout)
+	return healthy
 }
 
 // RunCodegraphIndex initializes missing or rebuilds unusable CodeGraph indexes.
 func RunCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
+	return runCodegraphIndex(dir, opts, false)
+}
+
+func runCodegraphIndex(dir string, opts core.RunOpts, wait bool) (bool, error) {
 	codegraphIndexMu.Lock()
 	defer codegraphIndexMu.Unlock()
 	if isTest() {
-		_ = os.MkdirAll(filepath.Join(dir, ".codegraph"), 0o755)
+		_ = os.MkdirAll(filepath.Join(dir, codegraphIndexDir(dir)), 0o755)
 		return true, nil
 	}
 	if _, _, ok := resolveCodegraphCommand(); !ok {
@@ -388,32 +416,42 @@ func RunCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
 		util.L.Sub("[dry-run] would run codegraph in " + dir)
 		return true, nil
 	}
-	if codegraphBuildRunning(dir) {
+	if wait {
+		for codegraphBuildRunning(dir) {
+			time.Sleep(200 * time.Millisecond)
+		}
+	} else if codegraphBuildRunning(dir) {
 		return false, errCodegraphBuilding
 	}
-	if CodegraphIndexHealthy(dir) {
-		_ = util.RemoveLockFile(codegraphBuildMarker(dir))
+	timeout := codegraphStatusTimeout
+	if wait {
+		timeout = codegraphManualStatusTimeout
+	}
+	status, state, healthy := codegraphIndexCheck(dir, timeout)
+	if state == codegraphStatusTimedOut {
+		return false, errCodegraphStatusPending
+	}
+	if healthy {
+		cleanupCodegraphBuild(dir)
 		return true, nil
 	}
-	if HasCodegraphIndex(dir) {
-		ok, err := RebuildCodegraphIndex(dir, opts)
-		if !ok && CodegraphIndexHealthy(dir) {
+	if codegraphIndexExists(dir) && !(state == codegraphStatusOK && !status.Initialized) {
+		ok, err := rebuildCodegraphIndex(dir, opts, wait)
+		if !ok && !CodegraphBuildPending(err) && CodegraphIndexHealthy(dir) {
 			return true, nil
 		}
 		return ok, err
 	}
-	ok, err := initializeCodegraphIndex(dir)
-	if !ok && CodegraphIndexHealthy(dir) {
+	ok, err := initializeCodegraphIndex(dir, wait)
+	if !ok && !CodegraphBuildPending(err) && CodegraphIndexHealthy(dir) {
 		return true, nil
 	}
 	return ok, err
 }
 
-// RebuildCodegraphIndex replaces an unusable existing index with a fresh one.
-// `sync` cannot recover a database whose schema is missing or corrupt.
-func RebuildCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
+func rebuildCodegraphIndex(dir string, opts core.RunOpts, wait bool) (bool, error) {
 	if isTest() {
-		_ = os.MkdirAll(filepath.Join(dir, ".codegraph"), 0o755)
+		_ = os.MkdirAll(filepath.Join(dir, codegraphIndexDir(dir)), 0o755)
 		return true, nil
 	}
 	if _, _, ok := resolveCodegraphCommand(); !ok {
@@ -423,7 +461,7 @@ func RebuildCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
 		util.L.Sub("[dry-run] would rebuild codegraph in " + dir)
 		return true, nil
 	}
-	return codegraphBuild(dir, "rebuild", "index", "--quiet")
+	return codegraphBuild(dir, "rebuild", wait, "index", "--quiet")
 }
 
 // EnsureCodegraphIndex makes CodeGraph ready before an MCP client can call it.
@@ -431,8 +469,8 @@ func EnsureCodegraphIndex(dir string, opts core.RunOpts) (bool, error) {
 	return RunCodegraphIndex(dir, opts)
 }
 
-func initializeCodegraphIndex(dir string) (bool, error) {
-	return codegraphBuild(dir, "init", "init")
+func initializeCodegraphIndex(dir string, wait bool) (bool, error) {
+	return codegraphBuild(dir, "init", wait, "init")
 }
 
 // resolveCodegraphCommand returns the installed binary or the package-local

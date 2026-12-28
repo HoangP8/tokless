@@ -135,6 +135,9 @@ func RunIndex(opts InitOptions, auto bool) int {
 			failed++
 			continue
 		}
+		if !auto {
+			util.L.Raw("  " + util.C.Gray("• ") + t.Label + util.C.Gray("  indexing..."))
+		}
 		ok, ierr := t.IndexProject(dir, ro)
 		if auto {
 			if ierr != nil {
@@ -178,7 +181,9 @@ func RunIndex(opts InitOptions, auto bool) int {
 func runCodegraphAutoIndex(dir string) int {
 	ok, err := tools.RunCodegraphIndex(dir, core.RunOpts{})
 	if err != nil {
-		util.L.Err("CodeGraph index: " + err.Error())
+		if !tools.CodegraphBuildPending(err) {
+			util.L.Err("CodeGraph index: " + err.Error())
+		}
 		return 0
 	}
 	if !ok {

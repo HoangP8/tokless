@@ -80,7 +80,9 @@ command:
 		if root := codegraphWorkspace(workspace); root != "" {
 			background = append(background, func() {
 				if ok, err := tools.EnsureCodegraphIndex(root, core.RunOpts{}); err != nil {
-					util.L.Err("CodeGraph index: " + err.Error())
+					if !tools.CodegraphBuildPending(err) {
+						util.L.Err("CodeGraph index: " + err.Error())
+					}
 				} else if !ok {
 					util.L.Err("CodeGraph index: not ready")
 				}
@@ -146,9 +148,13 @@ command:
 	})
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "PROJECTMEM_ROOT=") {
-			env = append(env, e)
+		if strings.HasPrefix(e, "PROJECTMEM_ROOT=") {
+			continue
 		}
+		if codegraphPath != "" && strings.HasPrefix(e, "CODEGRAPH_DIR=") {
+			continue
+		}
+		env = append(env, e)
 	}
 	env = append(env, projectmemEnv...)
 	var afterStart func()
