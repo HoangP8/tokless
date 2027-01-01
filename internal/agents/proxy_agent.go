@@ -2,6 +2,7 @@ package agents
 
 import (
 	"os"
+	"strings"
 
 	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
@@ -132,8 +133,70 @@ func ProxyAgentPresent(id string) bool {
 		return OmpProxyPresent()
 	case id == "copilot":
 		return CopilotProxyPresent()
+	case id == "kimi":
+		return KimiProxyPresent()
+	case id == "zcode":
+		return ZcodeProxyPresent()
 	}
 	return ProxyAgentWired(id)
+}
+
+// ProxyAgentHadWiring reports any prior wiring, which a failed run must keep.
+func ProxyAgentHadWiring(id string) bool {
+	return ProxyAgentPresent(id) || len(loadProxyRouteStash(id)) > 0
+}
+
+// ProxyPartiallyWired reports whether only some providers or models are routed.
+func ProxyPartiallyWired(id string) bool {
+	return (id == "kimi" || id == "zcode") && ProxyAgentPresent(id) && !ProxyAgentWired(id)
+}
+
+// ProxyNotWiredReason returns "" when the cause is unknown.
+func ProxyNotWiredReason(id string) string {
+	if id == "kimi" {
+		return kimiNotWiredReason()
+	}
+	if ProxyNothingToWire(id) {
+		return "no supported provider"
+	}
+	return ""
+}
+
+// ProxyNothingToWire reports no routable provider, for example OAuth-only.
+func ProxyNothingToWire(id string) bool {
+	switch id {
+	case "kimi":
+		raw, _ := util.ReadFileSafe(util.KimiPathsResolved().Config)
+		return proxyRouteStashValid(id) && len(DiscoverKimiBYOK()) == 0 &&
+			!KimiProxyPresent() && !kimiHasGatewayProvider(raw)
+	case "zcode":
+		if raw, ok := util.ReadFileSafe(zcodeProviderConfigPath()); ok {
+			cfg := util.TryParseJsonc(raw)
+			if util.HasJSONCComments(raw) || cfg == nil {
+				return false
+			}
+			for _, rule := range zcodeScanProviderRules(cfg) {
+				if api, ok := zcodeRuleAPI(rule); ok && zcodeProxyBase(zcodeBaseURL(api)) {
+					return false
+				}
+			}
+		}
+		return proxyRouteStashValid(id) && len(DiscoverZcodeBYOK()) == 0 && !ZcodeProxyPresent()
+	case "dsh":
+		raw, _ := util.ReadFileSafe(dshPatchFile())
+		lines := strings.Split(raw, "\n")
+		if start, end, ok := dshFindPluginBlock(lines, "llm-pi-ai"); ok {
+			for _, provider := range dshProviderIDs(lines, start, end) {
+				if _, line, last, ok := dshProviderSpan(lines, start, end, provider); ok {
+					if base, _, _ := dshProviderField(lines, line, last, "baseURL"); dshProxyBase(base) {
+						return false
+					}
+				}
+			}
+		}
+		return proxyRouteStashValid(id) && len(DiscoverDshBYOK()) == 0
+	}
+	return false
 }
 
 // ProxyReadiness classifies why an agent is or is not proxy-ready.
@@ -147,6 +210,7 @@ const (
 	ProxyReadyManual        // amp/cursor: intentionally not auto-wired
 	ProxyReadyByokExcluded  // grok: routes through its own launcher, not the shared daemon
 	ProxyReadyNotApplicable // unknown or unsupported agent ID
+	ProxyReadyNoProvider    // no provider that tokless can route
 )
 
 // ProxyReadinessFor reports whether id is ready for shared proxy routing.
@@ -179,6 +243,9 @@ func ProxyReadinessFor(id string) ProxyReadiness {
 		return ProxyReady
 	}
 	if !ProxyAgentWired(id) {
+		if ProxyNothingToWire(id) {
+			return ProxyReadyNoProvider
+		}
 		return ProxyReadyAgentUnwired
 	}
 	return ProxyReady

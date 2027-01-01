@@ -241,7 +241,7 @@ Without tokless, the harness re-reads the raw tree every session, Bash output la
     <tr><td nowrap><b>Grok Build</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP + Hook</td><td align="center">MCP</td><td align="center">BYOK + OAuth</td><td align="center">MCP + Rule</td></tr>
     <tr><td nowrap><b>Kilo Code</b></td><td align="center">Instruction</td><td align="center">Plugin</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP + Plugin</td></tr>
     <tr><td nowrap><b>Amp</b></td><td align="center">Instruction</td><td align="center">Plugin</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">—</td><td align="center">MCP</td></tr>
-    <tr><td nowrap><b>Kimi Code</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
+    <tr><td nowrap><b>Kimi Code</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">BYOK</td><td align="center">MCP</td></tr>
     <tr><td nowrap><b>ZCode</b></td><td align="center">Instruction</td><td align="center">Hook</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
     <tr><td nowrap><b>DeepSeek</b></td><td align="center">Instruction</td><td align="center">Patch</td><td align="center">MCP</td><td align="center">MCP</td><td align="center">openai-compatible</td><td align="center">MCP</td></tr>
   </tbody>

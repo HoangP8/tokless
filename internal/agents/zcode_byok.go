@@ -431,9 +431,6 @@ func configureZcodeProxyLocked() (changed bool, file string) {
 		return false, file
 	}
 	discovered := DiscoverZcodeBYOK()
-	if len(discovered) == 0 {
-		return false, file
-	}
 	stash := loadProxyRouteStashLocked("zcode")
 	stashRaw, stashExists := util.ReadFileSafe(proxyRouteStashPath("zcode"))
 	var routeChanges []byokRouteRollback
@@ -451,6 +448,21 @@ func configureZcodeProxyLocked() (changed bool, file string) {
 
 	headroomBase := ProxyEndpointFor("zcode")
 	changedAny := false
+	found := map[string]bool{}
+	for _, provider := range discovered {
+		found[provider.ID] = true
+	}
+	var released []string
+	for id, entry := range stash {
+		if found[id] {
+			continue
+		}
+		if _, release := zcodeReleaseEntry(cfg, id, entry); release {
+			delete(stash, id)
+			released = append(released, id)
+			changedAny = true
+		}
+	}
 	for _, provider := range discovered {
 		rule, found := zcodeFindProviderRule(cfg, provider.ID)
 		if !found {
@@ -553,9 +565,16 @@ func configureZcodeProxyLocked() (changed bool, file string) {
 		rollback()
 		return false, file
 	}
-	if err := util.WriteFileAtomic(file, util.StringifyJSON(cfg), 0o600); err != nil {
-		rollback()
-		return false, file
+	if next := util.StringifyJSON(cfg); next != raw {
+		if err := util.WriteFileAtomic(file, next, 0o600); err != nil {
+			rollback()
+			return false, file
+		}
+	}
+	for _, id := range released {
+		if err := deleteBYOKRoute("zcode", id); err != nil {
+			util.L.Warn("zcode: stale route not removed: " + err.Error())
+		}
 	}
 	return true, file
 }
@@ -593,47 +612,27 @@ func removeZcodeProxyLocked() bool {
 	remaining := map[string]proxyRouteStashEntry{}
 	var deletedRoutes []BYOKRoute
 	var deletedIDs []string
+	editedAny := false
 	for id, entry := range stash {
-		rule, found := zcodeFindProviderRule(cfg, id)
-		if !found {
-			remaining[id] = entry
-			continue
-		}
-		api, ok := zcodeRuleAPI(rule)
-		if !ok {
-			remaining[id] = entry
-			continue
-		}
 		route, routeExists := util.ReadBYOKRoute("zcode:" + id)
-		headers, _, value, hdrOK := zcodeHeaders(api)
-		matches := routeExists && hdrOK && headers != nil && zcodeProxyBase(zcodeBaseURL(api)) &&
-			value == util.BYOKRouteHeader(route)
-		if !matches {
+		edited, release := zcodeReleaseEntry(cfg, id, entry)
+		editedAny = editedAny || edited
+		if !release {
 			remaining[id] = entry
 			continue
 		}
-		zcodeRestoreBase(api, entry.BaseURL)
-		// A poisoned stash may claim tokless's own route header (current or
-		// stale token) was the user's original; never restore that header.
-		if entry.HadHeader && !strings.HasPrefix(entry.Header, route.ID+".") {
-			headers.Set(byokRouteHeaderKey, entry.Header)
-		} else {
-			headers.Delete(byokRouteHeaderKey)
+		if routeExists {
+			deletedRoutes = append(deletedRoutes, route)
 		}
-		// The headroom-front headers were added by tokless; drop them.
-		headers.Delete(zcodeHeadroomBaseURLHeader)
-		headers.Delete(zcodeHeadroomOriginalPathHdr)
-		if headers.Len() == 0 {
-			api.Delete("headers")
-		}
-		deletedRoutes = append(deletedRoutes, route)
 		deletedIDs = append(deletedIDs, id)
 	}
 	if len(deletedIDs) == 0 {
 		return false
 	}
-	if err := util.WriteFileAtomic(file, util.StringifyJSON(cfg), 0o600); err != nil {
-		return false
+	if editedAny {
+		if err := util.WriteFileAtomic(file, util.StringifyJSON(cfg), 0o600); err != nil {
+			return false
+		}
 	}
 	for _, id := range deletedIDs {
 		if err := deleteBYOKRoute("zcode", id); err != nil {
@@ -647,6 +646,64 @@ func removeZcodeProxyLocked() bool {
 		return false
 	}
 	return true
+}
+
+func zcodeOwnedHeaders(cfg *util.OrderedMap, id string) (api, headers *util.OrderedMap, route BYOKRoute, ok bool) {
+	rule, found := zcodeFindProviderRule(cfg, id)
+	if !found {
+		return nil, nil, route, false
+	}
+	api, ok = zcodeRuleAPI(rule)
+	if !ok {
+		return nil, nil, route, false
+	}
+	route, exists := util.ReadBYOKRoute("zcode:" + id)
+	headers, _, value, hdrOK := zcodeHeaders(api)
+	return api, headers, route, exists && hdrOK && headers != nil && value == util.BYOKRouteHeader(route)
+}
+
+func zcodeReleaseEntry(cfg *util.OrderedMap, id string, entry proxyRouteStashEntry) (edited, release bool) {
+	api, headers, route, owned := zcodeOwnedHeaders(cfg, id)
+	if !owned {
+		rule, found := zcodeFindProviderRule(cfg, id)
+		if !found {
+			return false, true
+		}
+		current, ok := zcodeRuleAPI(rule)
+		return false, !ok || !zcodeProxyBase(zcodeBaseURL(current))
+	}
+	if zcodeProxyBase(zcodeBaseURL(api)) {
+		zcodeRestoreBase(api, entry.BaseURL)
+	}
+	if entry.HadHeader && !strings.HasPrefix(entry.Header, route.ID+".") {
+		headers.Set(byokRouteHeaderKey, entry.Header)
+	} else {
+		headers.Delete(byokRouteHeaderKey)
+	}
+	headers.Delete(zcodeHeadroomBaseURLHeader)
+	headers.Delete(zcodeHeadroomOriginalPathHdr)
+	if headers.Len() == 0 {
+		api.Delete("headers")
+	}
+	return true, true
+}
+
+// ZcodeProxyPresent reports any leftover tokless wiring, even partial.
+func ZcodeProxyPresent() bool {
+	raw, ok := util.ReadFileSafe(zcodeProviderConfigPath())
+	if !ok || util.HasJSONCComments(raw) {
+		return false
+	}
+	cfg := util.TryParseJsonc(raw)
+	if cfg == nil {
+		return false
+	}
+	for id := range loadProxyRouteStash("zcode") {
+		if _, _, _, owned := zcodeOwnedHeaders(cfg, id); owned {
+			return true
+		}
+	}
+	return false
 }
 
 // ZcodeProxyWired reports whether every stashed provider still points

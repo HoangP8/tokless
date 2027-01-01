@@ -524,6 +524,101 @@ func TestRunProxyUpKeepsSuccessfulWiringOnAgentFailure(t *testing.T) {
 	}
 }
 
+// Rollback removes this run's partial changes but keeps earlier wiring.
+func TestRunProxyUpRollsBackOnlyNewWiring(t *testing.T) {
+	proxyCmdTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	oldStart, oldStop := startProxy, stopProxy
+	oldRunning := proxyRunning
+	oldConfigure, oldRemove, oldWired, oldPresent := configureProxyAgent, removeProxyAgent, proxyAgentWired, proxyAgentPresent
+	t.Cleanup(func() {
+		startProxy, stopProxy, proxyRunning = oldStart, oldStop, oldRunning
+		configureProxyAgent, removeProxyAgent, proxyAgentWired, proxyAgentPresent = oldConfigure, oldRemove, oldWired, oldPresent
+	})
+	startProxy = func() error { return nil }
+	stopProxy = func() error { return nil }
+	proxyRunning = func() bool { return true }
+	configureProxyAgent = func(id string) bool { return id == "claude" }
+	var removed []string
+	removeProxyAgent = func(id string) bool { removed = append(removed, id); return true }
+	proxyAgentWired = func(string) bool { return false }
+	proxyAgentPresent = func(id string) bool { return id == "claude" }
+
+	if got := RunProxyUp(InitOptions{Agents: []string{"claude", "codex"}}); got != 1 {
+		t.Fatalf("exit = %d, want 1", got)
+	}
+	if strings.Join(removed, ",") != "codex" {
+		t.Fatalf("removed = %v, want only codex", removed)
+	}
+}
+
+// Fails only when no agent at all could be wired.
+func TestRunProxyUpSkipsAgentWithNothingToWire(t *testing.T) {
+	for name, tc := range map[string]struct {
+		agents  []string
+		exit    int
+		removed string
+	}{
+		"with another agent": {agents: []string{"claude", "kimi"}, exit: 0},
+		"alone":              {agents: []string{"kimi"}, exit: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxyCmdTestHome(t)
+			t.Setenv("TOKLESS_TEST", "1")
+			oldStart, oldStop, oldRunning, oldEnable := startProxy, stopProxy, proxyRunning, enableProxyAutostart
+			oldConfigure, oldRemove, oldWired, oldNothing := configureProxyAgent, removeProxyAgent, proxyAgentWired, proxyNothingToWire
+			t.Cleanup(func() {
+				startProxy, stopProxy, proxyRunning, enableProxyAutostart = oldStart, oldStop, oldRunning, oldEnable
+				configureProxyAgent, removeProxyAgent, proxyAgentWired, proxyNothingToWire = oldConfigure, oldRemove, oldWired, oldNothing
+			})
+			startProxy = func() error { return nil }
+			stopProxy = func() error { return nil }
+			proxyRunning = func() bool { return true }
+			enableProxyAutostart = func() error { return nil }
+			configureProxyAgent = func(id string) bool { return id == "claude" }
+			var removed []string
+			removeProxyAgent = func(id string) bool { removed = append(removed, id); return true }
+			proxyAgentWired = func(string) bool { return false }
+			proxyNothingToWire = func(id string) bool { return id == "kimi" }
+
+			got := RunProxyUp(InitOptions{Agents: tc.agents})
+			if got != tc.exit || len(removed) != 0 {
+				t.Fatalf("exit = %d, want %d; removed = %v", got, tc.exit, removed)
+			}
+		})
+	}
+}
+
+// A stale stash must not protect wiring added by this run.
+func TestRunProxyUpRollsBackWiringOverStaleStash(t *testing.T) {
+	proxyCmdTestHome(t)
+	t.Setenv("TOKLESS_TEST", "1")
+	oldStart, oldStop, oldRunning := startProxy, stopProxy, proxyRunning
+	oldConfigure, oldRemove, oldWired := configureProxyAgent, removeProxyAgent, proxyAgentWired
+	oldHad, oldPresent := proxyAgentHadWiring, proxyAgentPresent
+	t.Cleanup(func() {
+		startProxy, stopProxy, proxyRunning = oldStart, oldStop, oldRunning
+		configureProxyAgent, removeProxyAgent, proxyAgentWired = oldConfigure, oldRemove, oldWired
+		proxyAgentHadWiring, proxyAgentPresent = oldHad, oldPresent
+	})
+	startProxy = func() error { return nil }
+	stopProxy = func() error { return nil }
+	proxyRunning = func() bool { return true }
+	configureProxyAgent = func(id string) bool { return id == "claude" }
+	var removed []string
+	removeProxyAgent = func(id string) bool { removed = append(removed, id); return true }
+	proxyAgentWired = func(string) bool { return false }
+	proxyAgentPresent = func(string) bool { return false }
+	proxyAgentHadWiring = func(string) bool { return true }
+
+	if got := RunProxyUp(InitOptions{Agents: []string{"claude", "codex"}}); got != 1 {
+		t.Fatalf("exit = %d, want 1", got)
+	}
+	if strings.Join(removed, ",") != "claude" {
+		t.Fatalf("removed = %v, want only claude", removed)
+	}
+}
+
 func TestRunProxyUpReportsRollbackFailure(t *testing.T) {
 	proxyCmdTestHome(t)
 	t.Setenv("TOKLESS_TEST", "1")

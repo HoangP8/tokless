@@ -390,7 +390,7 @@ func detectKimiProxy(cap ProxyCapability) ProxyDetection {
 		return proxyDetection(cap.ID, "config empty", ProxyStateUnconfigured)
 	}
 	if kimiHasGatewayProvider(raw) {
-		return proxyDetection(cap.ID, "provider points at BYOK gateway without a verified stash", ProxyStateConflict)
+		return proxyDetection(cap.ID, "provider base_url points at the proxy but tokless did not set it; restore the real base_url, then run `tokless proxy up`", ProxyStateConflict)
 	}
 	return proxyDetection(cap.ID, "OpenAI-compatible provider not routed through BYOK gateway", ProxyStateUnconfigured)
 }

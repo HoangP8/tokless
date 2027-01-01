@@ -495,3 +495,63 @@ func TestHeadroomWireRefusesWhenBinMissing(t *testing.T) {
 		t.Fatal("config written despite missing headroom bin")
 	}
 }
+
+// Deselect sees partial Kimi wiring; OAuth-only Kimi does not fail install.
+func TestHeadroomKimiPartialAndNothingToWire(t *testing.T) {
+	setupHeadroomHome(t)
+	path := util.KimiPathsResolved().Config
+	oauth := "[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\napi_key = \"\"\nbase_url = \"https://api.kimi.com/coding/v1\"\n"
+	if err := util.WriteFile(path, oauth); err != nil {
+		t.Fatal(err)
+	}
+	WireHeadroomTools()
+	if done, err := headroomWire("kimi")(core.RunOpts{}); !done || err != nil || !headroomVerify("kimi") {
+		t.Fatalf("OAuth-only wire = %v, %v", done, err)
+	}
+	seed := "[providers.mine]\napi_key = \"k\"\nbase_url = \"https://api.mine.example/v1\"\n"
+	if err := util.WriteFile(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := agents.ConfigureKimiProxy(); !changed {
+		t.Fatal("not wired")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	// A second provider loses its wiring: Kimi is now partly routed.
+	if err := util.WriteFile(path, strings.Replace(raw, "x-headroom-original-path", "x-removed", 1)); err != nil {
+		t.Fatal(err)
+	}
+	verify := headroom.WiredAnyFor["kimi"]
+	if agents.KimiProxyWired() || verify == nil || !*verify() {
+		t.Fatal("partial wiring must count as wired for removal")
+	}
+	if done, err := headroomUnwire("kimi")(core.RunOpts{}); !done || err != nil {
+		t.Fatalf("unwire = %v, %v", done, err)
+	}
+	raw, _ = util.ReadFileSafe(path)
+	if strings.Contains(raw, "X-Tokless-Route") || !strings.Contains(raw, "https://api.mine.example/v1") {
+		t.Fatalf("wiring left:\n%s", raw)
+	}
+}
+
+// A provider that turns unsupported is released, not reported as failed.
+func TestHeadroomKimiSkipsProviderTurnedUnsupported(t *testing.T) {
+	setupHeadroomHome(t)
+	path := util.KimiPathsResolved().Config
+	if err := util.WriteFile(path, "[providers.mine]\napi_key = \"k\"\nbase_url = \"https://api.mine.example/v1\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := agents.ConfigureKimiProxy(); !changed {
+		t.Fatal("not wired")
+	}
+	raw, _ := util.ReadFileSafe(path)
+	if err := util.WriteFile(path, strings.Replace(raw, "api_key", "type = \"anthropic\"\napi_key", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := headroomWire("kimi")(core.RunOpts{}); !done || err != nil {
+		t.Fatalf("wire = %v, %v", done, err)
+	}
+	raw, _ = util.ReadFileSafe(path)
+	if agents.KimiProxyPresent() || !strings.Contains(raw, "https://api.mine.example/v1") {
+		t.Fatalf("provider not released:\n%s", raw)
+	}
+}

@@ -162,6 +162,9 @@ func proxyAgentWiredImpl(id string) bool {
 	return agents.ProxyAgentWired(id)
 }
 
+var proxyAgentHadWiring = agents.ProxyAgentHadWiring
+var proxyNothingToWire = agents.ProxyNothingToWire
+
 var proxyAgentPresent = proxyAgentPresentImpl
 
 func proxyAgentPresentImpl(id string) bool {
@@ -262,8 +265,9 @@ func RunProxyUp(opts InitOptions) int {
 		}
 		sharedStarted = !wasRunning
 	}
-	wired, failed := 0, 0
+	wired, failed, skipped := 0, 0, 0
 	configured := make([]string, 0)
+	partial := make([]string, 0) // failed agents whose changes rollback must remove
 	agentsBefore := make(map[string]bool)
 	grokConfigured := false
 	grokStarted := false
@@ -328,6 +332,8 @@ func RunProxyUp(opts InitOptions) int {
 		} else {
 			agentsBefore[id] = proxyAgentWired(id)
 		}
+		present := agentsBefore[id] || (id != "copilot" && proxyAgentPresent(id))
+		hadWiring := present || (id != "copilot" && proxyAgentHadWiring(id))
 		switch {
 		case configureProxyAgent(id):
 			if id == "copilot" {
@@ -336,15 +342,27 @@ func RunProxyUp(opts InitOptions) int {
 				util.L.Ok(id + ": wired to " + agents.ProxyEndpointFor(id))
 			}
 			wired++
-			if !agentsBefore[id] {
+			if !present {
 				configured = append(configured, id)
 			}
 		default:
 			if agentsBefore[id] {
 				continue
 			}
-			util.L.Err(id + ": not wired (differing existing config value, or write failed)")
+			reason := agents.ProxyNotWiredReason(id)
+			if reason == "" {
+				reason = "differing existing config value, or write failed"
+			}
+			if proxyNothingToWire(id) {
+				util.L.Sub(id + ": skipped (" + reason + ")")
+				skipped++
+				continue
+			}
+			util.L.Err(id + ": not wired (" + reason + ")")
 			failed++
+			if !present && (!hadWiring || proxyAgentPresent(id)) {
+				partial = append(partial, id)
+			}
 		}
 	}
 	rollback := func() {
@@ -365,13 +383,18 @@ func RunProxyUp(opts InitOptions) int {
 			}
 			util.L.Sub("agent rollback failed: " + id)
 		}
+		for _, id := range partial {
+			if !removeProxyAgent(id) && proxyAgentPresent(id) {
+				util.L.Sub("agent rollback failed: " + id)
+			}
+		}
 		if sharedStarted {
 			if err := stopProxy(); err != nil {
 				util.L.Sub("proxy rollback failed: " + err.Error())
 			}
 		}
 	}
-	if failed > 0 {
+	if failed > 0 || (skipped > 0 && wired == 0 && !grokSelected) {
 		rollback()
 		logProxyRollbackError("proxy preference rollback", restoreProxyPreference(preferenceSet, preferenceEnabled))
 		return 1
@@ -818,6 +841,8 @@ func proxyReadinessLabel(r agents.ProxyReadiness) string {
 		return "headroom not installed"
 	case agents.ProxyReadyAgentUnwired:
 		return "not wired"
+	case agents.ProxyReadyNoProvider:
+		return "no supported provider"
 	case agents.ProxyReadyRoutingDisabled:
 		return "routing disabled"
 	case agents.ProxyReadyManual:

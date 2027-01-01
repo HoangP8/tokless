@@ -622,7 +622,9 @@ func doctorAgentRows(r agentReport) []string {
 					nonStale = true
 				}
 			}
-			if stale {
+			if agents.ProxyPartiallyWired(r.id) {
+				rows = append(rows, util.C.Yellow(util.Sym.Warn)+" "+tool.Label+util.C.Yellow(" — partly routed; run `tokless proxy up`"))
+			} else if stale {
 				rows = append(rows, util.C.Yellow(util.Sym.Warn)+" "+tool.Label+util.C.Yellow(" — BYOK registered but not applied"))
 			} else if configured && agents.ProxyReadinessFor(r.id) == agents.ProxyReady && agents.ProxyAgentWired(r.id) || nonStale {
 				endpoint := agents.ProxyEndpointFor(r.id)

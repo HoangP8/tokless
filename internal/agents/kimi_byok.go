@@ -44,7 +44,11 @@ type kimiProviderBlock struct {
 
 // kimiScanProviders returns every [providers.<id>] table in file order.
 func kimiScanProviders(raw string) []kimiProviderBlock {
-	locs := reKimiProviderHeader.FindAllStringSubmatchIndex(raw, -1)
+	return kimiScanTables(raw, reKimiProviderHeader)
+}
+
+func kimiScanTables(raw string, header *regexp.Regexp) []kimiProviderBlock {
+	locs := header.FindAllStringSubmatchIndex(raw, -1)
 	out := make([]kimiProviderBlock, 0, len(locs))
 	for _, loc := range locs {
 		id := ""
@@ -96,7 +100,7 @@ func kimiBlockField(block, key string) string {
 // are eligible for base-URL rewriting.
 func kimiProviderProtocol(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", "openai", "openai-chat", "openai-completions", "openai_chat", "openai_completions":
+	case "", "kimi", "openai", "openai-chat", "openai-completions", "openai_chat", "openai_completions":
 		return "openai-completions"
 	case "openai_responses", "openai-responses":
 		return "openai-responses"
@@ -131,7 +135,7 @@ func DiscoverKimiBYOK() []openCodeBYOK {
 	proxyBase := strings.TrimRight(ProxyEndpointFor("kimi"), "/")
 	gatewayBase := strings.TrimRight(util.BYOKGatewayEndpoint(), "/")
 	type acc struct {
-		base, key, proto string
+		base, key, proto, kind string
 	}
 	got := map[string]*acc{}
 	var order []string
@@ -148,7 +152,7 @@ func DiscoverKimiBYOK() []openCodeBYOK {
 		}
 		a, exists := got[p.id]
 		if !exists {
-			a = &acc{proto: proto}
+			a = &acc{proto: proto, kind: kimiBlockField(block, "type")}
 			got[p.id] = a
 			order = append(order, p.id)
 		}
@@ -169,7 +173,10 @@ func DiscoverKimiBYOK() []openCodeBYOK {
 				a.base = s.BaseURL
 			}
 		}
-		if a.base == "" || a.key == "" || a.proto == "" {
+		if a.base == "" || a.key == "" || a.proto == "" || !kimiTypeSupported(a.kind, a.base) {
+			continue
+		}
+		if kimiAliasWired(raw, id) && len(kimiEligibleAliases(raw, id)) == 0 {
 			continue
 		}
 		out = append(out, openCodeBYOK{ID: id, File: path, BaseURL: a.base, APIKey: a.key, Protocol: a.proto})
@@ -550,9 +557,6 @@ func configureKimiProxyLocked() (changed bool, file string) {
 		return false, file
 	}
 	providers := DiscoverKimiBYOK()
-	if len(providers) == 0 {
-		return false, file
-	}
 	stash := loadProxyRouteStashLocked("kimi")
 	stashRaw, stashExists := util.ReadFileSafe(proxyRouteStashPath("kimi"))
 	var routeChanges []byokRouteRollback
@@ -571,6 +575,24 @@ func configureKimiProxyLocked() (changed bool, file string) {
 	next := raw
 	changedAny := false
 	headroomBase := ProxyEndpointFor("kimi")
+	discovered := map[string]bool{}
+	for _, provider := range providers {
+		discovered[provider.ID] = true
+	}
+	var released []string
+	for id, entry := range stash {
+		if discovered[id] || kimiKeepUndiscovered(next, id, entry) {
+			continue
+		}
+		updated, release := kimiReleaseEntry(next, id, entry)
+		if !release {
+			continue
+		}
+		next = updated
+		delete(stash, id)
+		released = append(released, id)
+		changedAny = true
+	}
 	for _, provider := range providers {
 		if !isValidBYOKUpstream(provider.BaseURL) {
 			continue
@@ -592,16 +614,25 @@ func configureKimiProxyLocked() (changed bool, file string) {
 			currentBase = kimiBlockField(next[p.start:p.end], "base_url")
 		}
 		header, hadHeader := kimiProviderHeaderValue(next, provider.ID)
-		if prior, wasStashed := stash[provider.ID]; wasStashed && kimiProxyBase(currentBase) {
-			// Rewire of a wired row: the header currently in the config is
-			// tokless's, so preserve the stashed user original. (A row whose
-			// base_url drifted back to a real upstream is a fresh wire; its
-			// current header is the user's.)
+		ours := hadHeader && (header == routeHeader || (previous.ID != "" && header == util.BYOKRouteHeader(previous)))
+		if prior, wasStashed := stash[provider.ID]; wasStashed && (kimiProxyBase(currentBase) || ours) {
+			// Rewire: the current header is tokless's, so keep the stashed user header.
 			hadHeader, header = prior.HadHeader, prior.Header
-		} else if hadHeader && (header == routeHeader || (previous.ID != "" && header == util.BYOKRouteHeader(previous))) {
+		} else if ours {
 			hadHeader, header = false, ""
 		}
-		updated, ok := kimiApplyRoute(next, provider.ID, headroomBase, routeHeader)
+		var updated string
+		if kimiAliasWired(raw, provider.ID) {
+			updated, ok = next, true
+			if kimiProxyBase(currentBase) {
+				updated, ok = kimiSetBaseURL(updated, provider.ID, provider.BaseURL)
+			}
+			if ok {
+				updated, ok = kimiSetRouteHeaderValue(updated, provider.ID, routeHeader)
+			}
+		} else {
+			updated, ok = kimiApplyRoute(next, provider.ID, headroomBase, routeHeader)
+		}
 		if !ok {
 			rollback()
 			return false, file
@@ -617,6 +648,9 @@ func configureKimiProxyLocked() (changed bool, file string) {
 		if !ok {
 			rollback()
 			return false, file
+		}
+		if kimiAliasWired(raw, provider.ID) {
+			updated = kimiSetAliasBase(updated, provider.ID, headroomBase)
 		}
 		if updated != next {
 			changedAny = true
@@ -639,9 +673,16 @@ func configureKimiProxyLocked() (changed bool, file string) {
 		rollback()
 		return false, file
 	}
-	if err := util.WriteFileAtomic(file, next, 0o600); err != nil {
-		rollback()
-		return false, file
+	if next != raw {
+		if err := util.WriteFileAtomic(file, next, 0o600); err != nil {
+			rollback()
+			return false, file
+		}
+	}
+	for _, id := range released {
+		if err := deleteBYOKRoute("kimi", id); err != nil {
+			util.L.Warn("kimi: stale route not removed: " + err.Error())
+		}
 	}
 	return true, file
 }
@@ -677,37 +718,19 @@ func removeKimiProxyLocked() bool {
 	var deletedRoutes []BYOKRoute
 	var deletedIDs []string
 	for id, entry := range stash {
-		p, found := kimiFindProvider(next, id)
-		if !found {
-			remaining[id] = entry
-			continue
-		}
-		block := next[p.start:p.end]
-		base := kimiBlockField(block, "base_url")
 		route, routeExists := util.ReadBYOKRoute("kimi:" + id)
-		value, has := kimiProviderHeaderValue(next, id)
-		matches := routeExists && kimiProxyBase(base) && has && value == util.BYOKRouteHeader(route)
-		if !matches {
-			remaining[id] = entry
-			continue
-		}
-		// A poisoned stash may claim tokless's own route header (current or
-		// stale token) was the user's original; never restore that header.
-		restoreHeader := entry.HadHeader && !strings.HasPrefix(entry.Header, route.ID+".")
-		updated, ok := kimiRemoveHeader(next, id, restoreHeader, entry.Header)
-		if !ok {
-			updated = next
-		}
-		updated, ok = kimiSetBaseURL(updated, id, entry.BaseURL)
-		if !ok {
-			remaining[id] = entry
-			continue
-		}
+		updated, release := kimiReleaseEntry(next, id, entry)
 		next = updated
-		deletedRoutes = append(deletedRoutes, route)
+		if !release {
+			remaining[id] = entry
+			continue
+		}
+		if routeExists {
+			deletedRoutes = append(deletedRoutes, route)
+		}
 		deletedIDs = append(deletedIDs, id)
 	}
-	if len(deletedIDs) == 0 {
+	if len(deletedIDs) == 0 && next == raw {
 		return false
 	}
 	if err := util.WriteFileAtomic(file, next, 0o600); err != nil {
@@ -727,9 +750,7 @@ func removeKimiProxyLocked() bool {
 	return true
 }
 
-// KimiProxyWired reports whether every stashed provider still points at
-// the headroom front with the correct X-Tokless-Route header and the
-// headroom-forward headers.
+// KimiProxyWired reports whether every stashed provider is fully routed.
 func KimiProxyWired() bool {
 	stash := loadProxyRouteStash("kimi")
 	if len(stash) == 0 {
@@ -744,13 +765,24 @@ func KimiProxyWired() bool {
 		if !found {
 			return false
 		}
-		block := raw[p.start:p.end]
-		if !kimiHeadroomBase(kimiBlockField(block, "base_url")) {
+		if !kimiStillSupported(raw[p.start:p.end], stash[id]) {
 			return false
 		}
-		route, routeExists := util.ReadBYOKRoute("kimi:" + id)
-		value, has := kimiProviderHeaderValue(raw, id)
-		if !routeExists || !has || value != util.BYOKRouteHeader(route) {
+		base := kimiBlockField(raw[p.start:p.end], "base_url")
+		if kimiAliasWired(raw, id) {
+			aliases := kimiEligibleAliases(raw, id)
+			if !sameProxyBase(base, stash[id].BaseURL) || len(aliases) == 0 {
+				return false
+			}
+			for _, m := range aliases {
+				if !kimiHeadroomBase(kimiBlockField(raw[m.start:m.end], "base_url")) {
+					return false
+				}
+			}
+		} else if !kimiHeadroomBase(base) {
+			return false
+		}
+		if !kimiRouteHeaderOwned(raw, id) {
 			return false
 		}
 		origin, chatPath, ok := kimiHeadroomUpstream(stash[id].BaseURL)

@@ -84,7 +84,7 @@ func headroomWire(agent string) core.AgentFn {
 		wasWired := agents.ProxyAgentPresent(agent)
 		rollback := func() error {
 			var rollbackErrs []error
-			if !wasWired && agents.ProxyAgentWired(agent) && !agents.RemoveProxyAgent(agent) {
+			if !wasWired && agents.ProxyAgentPresent(agent) && !agents.RemoveProxyAgent(agent) && agents.ProxyAgentPresent(agent) {
 				rollbackErrs = append(rollbackErrs, fmt.Errorf("%s proxy wiring rollback failed", agent))
 			}
 			if !isTest() {
@@ -120,8 +120,19 @@ func headroomWire(agent string) core.AgentFn {
 			return errors.Join(rollbackErrs...)
 		}
 		if !agents.ConfigureProxyAgent(agent) {
+			if agents.ProxyNothingToWire(agent) {
+				util.L.Sub(agent + ": headroom skipped (" + agents.ProxyNotWiredReason(agent) + ")")
+				if err := rollback(); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			reason := agents.ProxyNotWiredReason(agent)
+			if reason == "" {
+				reason = "differing existing config value, or write failed"
+			}
 			return false, errors.Join(
-				fmt.Errorf("%s proxy wiring not applied (differing existing config value, or write failed)", agent),
+				fmt.Errorf("%s proxy wiring not applied (%s)", agent, reason),
 				rollback(),
 			)
 		}
@@ -178,7 +189,7 @@ func headroomUnwire(agent string) core.AgentFn {
 func headroomVerify(agent string) bool {
 	if !isTest() {
 		switch agents.ProxyReadinessFor(agent) {
-		case agents.ProxyReady, agents.ProxyReadyManual, agents.ProxyReadyByokExcluded, agents.ProxyReadyRoutingDisabled, agents.ProxyReadyNotApplicable:
+		case agents.ProxyReady, agents.ProxyReadyNoProvider, agents.ProxyReadyManual, agents.ProxyReadyByokExcluded, agents.ProxyReadyRoutingDisabled, agents.ProxyReadyNotApplicable:
 			return true
 		default:
 			return false
@@ -188,7 +199,7 @@ func headroomVerify(agent string) bool {
 	if util.ProxyRoutingPreferenceSet() && !util.ProxyRoutingEnabled() {
 		return true
 	}
-	if !headroomWired(agent) {
+	if !headroomWired(agent) || agents.ProxyNothingToWire(agent) {
 		return true
 	}
 	if agent == "opencode" {
@@ -216,8 +227,8 @@ func WireHeadroomTools() {
 		}(agent)
 	}
 	// Presence includes entries left on an older Python minor, so update resync rewrites them,
-	// and partial Copilot wiring (one surface of two) so removal still sees it.
-	for _, agent := range []string{"opencode", "opencode2", "kilo", "copilot"} {
+	// and partial wiring (Copilot surfaces, Kimi and ZCode providers) so removal still sees it.
+	for _, agent := range []string{"opencode", "opencode2", "kilo", "copilot", "kimi", "zcode"} {
 		headroom.WiredAnyFor[agent] = func(agent string) core.VerifyFn {
 			return func() *bool { return core.BoolPtr(agents.ProxyAgentPresent(agent)) }
 		}(agent)

@@ -355,3 +355,61 @@ func TestZcodePoisonedStashHeaderNotRestored(t *testing.T) {
 		t.Fatalf("base URL not restored:\n%s", restored)
 	}
 }
+
+func TestZcodeReleasesStaleStashEntry(t *testing.T) {
+	path := zcodeProxyTestHome(t)
+	if err := util.WriteFile(path, zcodeProxySeed); err != nil {
+		t.Fatal(err)
+	}
+	ConfigureZcodeProxy()
+	raw, _ := util.ReadFileSafe(path)
+	cfg := util.TryParseJsonc(raw)
+	rule, ok := zcodeFindProviderRule(cfg, "resp")
+	if !ok {
+		t.Fatal("seed provider resp missing")
+	}
+	rule.block.Set("providerId", "renamed-away")
+	api, _ := zcodeRuleAPI(rule)
+	api.Set("type", "unsupported")
+	api.Delete("baseUrl")
+	api.Delete("baseURL")
+	api.Delete("headers")
+	if err := util.WriteFile(path, util.StringifyJSON(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if ZcodeProxyWired() || !ZcodeProxyPresent() {
+		t.Fatal("stale entry must be present but not wired")
+	}
+	if changed, _ := ConfigureZcodeProxy(); !changed || !ZcodeProxyWired() {
+		t.Fatal("stale entry not released")
+	}
+	if _, ok := util.ReadBYOKRoute("zcode:resp"); ok {
+		t.Fatal("stale route kept")
+	}
+	if !RemoveZcodeProxy() || ZcodeProxyPresent() {
+		t.Fatal("remove failed")
+	}
+}
+
+// A wired provider that changes to an unsupported type gets its URL back.
+func TestZcodeReleasesProviderWithUnsupportedType(t *testing.T) {
+	path := zcodeProxyTestHome(t)
+	if err := util.WriteFile(path, zcodeProxySeed); err != nil {
+		t.Fatal(err)
+	}
+	ConfigureZcodeProxy()
+	raw, _ := util.ReadFileSafe(path)
+	if err := util.WriteFile(path, strings.Replace(raw, "openai-responses", "anthropic", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := ConfigureZcodeProxy(); !changed || !ZcodeProxyWired() {
+		t.Fatal("unsupported provider not released")
+	}
+	raw, _ = util.ReadFileSafe(path)
+	if !strings.Contains(raw, "https://api.resp.example/v1") {
+		t.Fatalf("base URL not restored:\n%s", raw)
+	}
+	if _, ok := util.ReadBYOKRoute("zcode:resp"); ok {
+		t.Fatal("stale route kept")
+	}
+}
