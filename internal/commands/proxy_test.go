@@ -565,6 +565,7 @@ func TestRunProxyUpSkipsAgentWithNothingToWire(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			proxyCmdTestHome(t)
 			t.Setenv("TOKLESS_TEST", "1")
+			util.EnsureDir(core.GetAgent("kimi").ConfigDir())
 			oldStart, oldStop, oldRunning, oldEnable := startProxy, stopProxy, proxyRunning, enableProxyAutostart
 			oldConfigure, oldRemove, oldWired, oldNothing := configureProxyAgent, removeProxyAgent, proxyAgentWired, proxyNothingToWire
 			t.Cleanup(func() {
